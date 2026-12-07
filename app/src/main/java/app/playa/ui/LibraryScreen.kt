@@ -1,0 +1,599 @@
+package app.playa.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
+import app.playa.data.Album
+import app.playa.data.PlaylistSummary
+import app.playa.data.Track
+import app.playa.importer.ImportResult
+import app.playa.importer.AppleMusicImport
+import app.playa.online.Online
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+
+/** One line of the feed. */
+private sealed interface Cell {
+    /** Up to two closed albums. */
+    data class Squares(val albums: List<Album>) : Cell
+    /** An open album: its cover with its details beside it; its tracks follow. */
+    data class Open(val album: Album) : Cell
+    data class AlbumTrack(val track: Track, val album: Album, val index: Int) : Cell
+    /** A track not in a complete album (an incomplete one, or none). */
+    data class Loose(val track: Track, val list: List<Track>, val index: Int) : Cell
+}
+
+/** The artist an album is filed under, without "The" for sorting. */
+private fun sortName(s: String) = s.trim().lowercase().removePrefix("the ").trim()
+/** The rail letter for an artist: accents dropped ("Ö" files under O), anything else under #. */
+private fun artistLetter(h: String) = java.text.Normalizer.normalize(sortName(h), java.text.Normalizer.Form.NFD)
+    .firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' }?.toString() ?: "#"
+private val HOME_SORTS = listOf("A–Z", "Released")
+
+/**
+ * The library, as one feed: a line of what's waiting, the playlists in a sideways row (tap
+ * PLAYLISTS to fold it), then the albums: by artist A–Z or by release year. Complete albums are
+ * squares that open in place to show their tracks; everything else follows as tracks, so every
+ * file appears. ★ narrows it to starred playlists and albums (starred tracks are in the
+ * "Starred tracks" playlist).
+ */
+@UnstableApi
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LibraryScreen(ui: PlayerUi) {
+    val a = LocalActions.current
+    val s = a.app.settings
+    val lib by a.app.library.library.collectAsState()
+    val starredOnly by s.starredOnly.collectAsState()
+    val playlistSort by s.playlistSort.collectAsState()
+    val homeSort by s.homeSort.collectAsState()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val addFolder = rememberAddFolder()
+    fun tick() = haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            StatusLine(lib, Modifier.weight(1f))
+            val sort = if (homeSort in HOME_SORTS) homeSort else HOME_SORTS[0]
+            Text("↕ $sort", style = Type.action.copy(color = P.ink), modifier = Modifier.tap {
+                tick(); s.setHomeSort(HOME_SORTS[(HOME_SORTS.indexOf(sort) + 1) % HOME_SORTS.size])
+            }.padding(horizontal = 8.dp, vertical = 10.dp))
+            Text(if (starredOnly) "★" else "☆", style = Type.body.copy(color = if (starredOnly) P.accent else P.graphite, fontSize = 18.sp),
+                modifier = Modifier.tap { tick(); s.setStarredOnly(!starredOnly) }.padding(horizontal = 8.dp, vertical = 10.dp))
+        }
+        Rule()
+        lib.scanning?.let { (d, n) ->
+            LinearProgressIndicator(progress = { if (n == 0) 0f else d / n.toFloat() }, modifier = Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
+            Text("Reading $d of $n new files", style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
+        }
+        val shelf: @Composable () -> Unit = { PlaylistShelf(playlistSort, starredOnly) }
+        if (lib.noFolders) {
+            shelf()
+            Column(Modifier.padding(18.dp)) {
+                Text("Choose your music folder", style = Type.headline)
+                Text("Playa reads only the folders you pick, and nothing else on the phone. You can add more, such as Seeker's downloads, in Settings.", style = Type.deck)
+                LinkText("Choose a folder") { addFolder() }
+            }
+            return@Column
+        }
+        LibraryFeed(lib.albums, lib.songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, shelf)
+    }
+}
+
+private val PLAYLIST_SORTS = listOf("Played", "Modified", "A–Z")
+
+/** What a group of the feed holds before any album is opened. */
+private class FeedGroup(val albums: List<Album>, val loose: List<Track>)
+
+private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolean, stars: Set<String>, sort: String): List<Pair<String, FeedGroup>> {
+    val albums = if (starredOnly) all.filter { "al:${it.id}" in stars } else all.filter { !it.partial }
+    val inSquares = HashSet<String>().apply { albums.forEach { al -> al.tracks.forEach { add(it.key) } } }
+    // Starred: only albums (starred tracks have their own playlist).
+    val rest = if (starredOnly) emptyList() else songs.filter { it.key !in inSquares }
+    val albumArtist = all.associate { it.id to it.artist }
+    fun artistOf(t: Track) = if (t.album != null) albumArtist[t.albumId] ?: t.artist else t.artist
+    val looseOrder = compareBy<Track> { it.album == null }.thenBy { if (it.year > 0) it.year else 9999 }
+        .thenBy { it.album?.lowercase() ?: "" }.thenBy { it.discNo }.thenBy { it.trackNo }.thenBy { it.title.lowercase() }
+    return if (sort == "Released") {
+        val years = (albums.map { it.year } + rest.map { it.year }).distinct().sortedBy { if (it > 0) it else 99999 }
+        val byYearA = albums.groupBy { it.year }; val byYearT = rest.groupBy { it.year }
+        years.map { y ->
+            (if (y > 0) y.toString() else "Year unknown") to FeedGroup(
+                byYearA[y].orEmpty().sortedWith(compareBy({ sortName(it.artist) }, { it.name.lowercase() })),
+                byYearT[y].orEmpty().sortedWith(compareBy<Track> { sortName(artistOf(it)) }.then(looseOrder)))
+        }
+    } else {
+        val byArtist = LinkedHashMap<String, Pair<MutableList<Album>, MutableList<Track>>>()
+        fun slot(n: String) = byArtist.getOrPut(n) { mutableListOf<Album>() to mutableListOf() }
+        albums.forEach { slot(it.artist).first += it }
+        rest.forEach { slot(artistOf(it)).second += it }
+        byArtist.toList().sortedBy { sortName(it.first) }.map { (artist, p) ->
+            artist to FeedGroup(p.first.sortedWith(compareBy({ if (it.year > 0) it.year else 9999 }, { it.name.lowercase() })), p.second.sortedWith(looseOrder))
+        }
+    }
+}
+
+@UnstableApi
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boolean, sort: String, ui: PlayerUi, top: @Composable () -> Unit) {
+    val a = LocalActions.current
+    val stars = a.stars
+    var open by rememberSaveable { mutableStateOf<Long?>(null) }
+    val base = remember(all, songs, starredOnly, stars, sort) { feedGroups(all, songs, starredOnly, stars, sort) }
+    val groups = remember(base, open) {
+        base.map { (head, g) ->
+            val cells = mutableListOf<Cell>()
+            // An open album takes its own line (cover and details), its tracks follow, then the rest of its row.
+            g.albums.chunked(2).forEach { row ->
+                val o = row.firstOrNull { it.id == open }
+                if (o == null) cells += Cell.Squares(row)
+                else {
+                    cells += Cell.Open(o)
+                    o.tracks.forEachIndexed { i, t -> cells += Cell.AlbumTrack(t, o, i) }
+                    row.filter { it.id != o.id }.takeIf { it.isNotEmpty() }?.let { cells += Cell.Squares(it) }
+                }
+            }
+            g.loose.forEachIndexed { i, t -> cells += Cell.Loose(t, g.loose, i) }
+            head to cells.toList()
+        }
+    }
+    if (starredOnly && groups.isEmpty()) {
+        Column { top(); Text("No starred albums. Hold an album and choose Star. Starred tracks are in the Starred tracks playlist.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        return
+    }
+    val toggle: (Album) -> Unit = { al -> open = if (open == al.id) null else al.id }
+    IndexedList(groups, key = { i, c ->
+        when (c) {
+            is Cell.Squares -> "s:" + c.albums.joinToString { it.id.toString() }
+            is Cell.Open -> "o:${c.album.id}"
+            is Cell.AlbumTrack -> "at:${c.album.id}:${c.index}"
+            is Cell.Loose -> "l:$i:${c.track.key}"
+        }
+    }, top = top, alwaysHeadings = true, onHeading = if (sort == "Released") null else ({ h -> a.nav.push(Route.ArtistPage(h)) }), railKey = if (sort == "Released") ::railLabel else ::artistLetter) { _, c ->
+        when (c) {
+            is Cell.Squares -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                c.albums.forEach { al -> AlbumSquare(al, Modifier.weight(1f)) { toggle(al) } }
+                if (c.albums.size == 1) Spacer(Modifier.weight(1f))
+            }
+            is Cell.Open -> OpenAlbum(c.album) { toggle(c.album) }
+            is Cell.AlbumTrack -> Box {
+                val t = c.track
+                // Under each title, only who else is on it (the album's artist goes without saying).
+                val feat = t.artist.takeIf { !it.equals(c.album.artist, true) }?.let { ar ->
+                    if (ar.startsWith(c.album.artist, true)) ar.substring(c.album.artist.length).trim().trimStart(',', '&', ' ').trim().ifBlank { null } else ar
+                }
+                TrackRow(t, c.album.tracks, c.index, ui.track?.key == t.key, number = if (t.trackNo > 0) "%02d".format(t.trackNo) else "–", sub = feat)
+            }
+            is Cell.Loose -> TrackRow(c.track, c.list, c.index, ui.track?.key == c.track.key)
+        }
+    }
+}
+
+/** An album as a square of art with "Name (year)" under it. Tap opens it in place, hold selects. */
+@Composable
+internal fun AlbumSquare(al: Album, modifier: Modifier, onOpen: () -> Unit) {
+    val a = LocalActions.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val pick = Pick("al:${al.id}", al.name, { al.tracks }, starKey = "al:${al.id}")
+    val selected = a.selection.has(pick.id)
+    Column(modifier.tapOrHold(onTap = { if (a.selection.active) a.selection.toggle(pick) else onOpen() },
+        onHold = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); a.selection.toggle(pick) })) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            Artwork(al.artUri, null, Modifier.fillMaxSize())
+            if ("al:${al.id}" in a.stars) Text("★", style = Type.body.copy(color = P.accent), modifier = Modifier.align(Alignment.TopEnd).background(androidx.compose.ui.graphics.Color(0xAA000000)).padding(horizontal = 5.dp))
+            if (selected) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.headline) }
+        }
+        Text(al.name + if (al.year > 0) " (${al.year})" else "", style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+    }
+}
+
+/** An open album: the cover (tap to close) with its details beside it. */
+@UnstableApi
+@Composable
+private fun OpenAlbum(al: Album, onClose: () -> Unit) {
+    val a = LocalActions.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val pick = Pick("al:${al.id}", al.name, { al.tracks }, starKey = "al:${al.id}")
+    // Full release date and genre come from the first file's tags.
+    var tags by remember(al.id) { mutableStateOf<app.playa.tagger.TagSet?>(null) }
+    LaunchedEffect(al.id) { tags = withContext(Dispatchers.IO) { runCatching { a.app.tagWriter.read(android.net.Uri.parse(al.tracks.first().uri)).tags }.getOrNull() } }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.weight(1f).aspectRatio(1f).tapOrHold(onTap = { if (a.selection.active) a.selection.toggle(pick) else onClose() },
+            onHold = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); a.selection.toggle(pick) })) {
+            Artwork(al.artUri, null, Modifier.fillMaxSize())
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(al.name, style = Type.name, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Mark(true, "al:${al.id}")
+            }
+            Text(al.artist, style = Type.nameSmall.copy(color = P.accent), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.tap { a.nav.push(Route.ArtistPage(al.artist)) }.padding(bottom = 6.dp))
+            Text(releaseDate(tags?.date, al.year), style = Type.meta)
+            Text("${al.tracks.size} tracks · ${fmt(al.durationMs)}", style = Type.meta)
+            tags?.genre?.takeIf { it.isNotBlank() }?.let { Text(it, style = Type.meta) }
+            Row {
+                LinkText("Play") { a.player.playTracks(al.tracks) }
+                LinkText("Shuffle") { a.player.playTracks(al.tracks, al.tracks.indices.random(), shuffled = true) }
+            }
+        }
+    }
+}
+
+/** Tracks under sticky sub-headings. Tapping one plays the whole list from there. */
+@UnstableApi
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun SectionedTracks(groups: List<Pair<String, List<Track>>>, flat: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Library) {
+    IndexedList(groups, key = { i, t -> "$i:${t.key}" }) { i, t ->
+        TrackRow(t, flat, i, ui.track?.key == t.key, place)
+    }
+}
+
+
+/** One square in the playlists row. [key] ("pl:12", "auto:most", "auto:folder:…") seeds its art and pins it. */
+private data class ListTile(val key: String, val name: String, val sub: String, val kind: String, val local: Boolean, val pick: Pick?, val open: Route,
+    /** Tapping does this instead of opening a page (Discover starts a mix). */
+    val run: (() -> Unit)? = null, val dot: Boolean = false)
+
+/** Import progress and its result, kept outside the feed so scrolling the row away doesn't stop an import. */
+private object ImportState {
+    var progress by mutableStateOf<String?>(null)
+    var result by mutableStateOf<ImportResult?>(null)
+}
+
+/**
+ * The playlists as one sideways row at the top of the library: every playlist, then the
+ * automatic ones. The order (Played / Modified / A–Z) cycles on tap. With ★ on, the row holds
+ * Starred tracks and the starred playlists.
+ */
+@UnstableApi
+@Composable
+private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
+    val a = LocalActions.current
+    val app = a.app
+    // Null until the database answers, so the row isn't drawn with only the automatic lists and
+    // then left scrolled sideways when the playlists arrive in front of them.
+    val loaded by a.dao.playlists().collectAsState(null)
+    val all = loaded ?: emptyList()
+    val lists = if (starredOnly) all.filter { "pl:${it.id}" in a.stars } else all
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var creating by remember { mutableStateOf<Boolean?>(null) }   // online or not
+    var newMenu by remember { mutableStateOf(false) }
+    var importMenu by remember { mutableStateOf(false) }
+    var pasting by remember { mutableStateOf(false) }
+    val im = ImportState
+
+    fun importText(text: String, name: String) {
+        im.progress = "Looking up links"
+        app.scope.launch {
+            try {
+                val apple = AppleMusicImport.linkIn(text)
+                im.result = if (apple != null) app.appleImport.import(apple, name) { d, n -> im.progress = "Finding songs  $d / $n" }
+                else app.newPipeImport.importLinks(text, name.ifBlank { "Imported" }) { d, n -> im.progress = "Looking up links  $d / $n" }
+            } catch (e: Exception) { a.snack(Online.explain(e)) }
+            im.progress = null
+        }
+    }
+    val zip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        im.progress = "Importing"
+        app.scope.launch {
+            try { im.result = withContext(Dispatchers.IO) { app.newPipeImport.import(uri, includeBookmarked = true) } }
+            catch (e: Exception) { a.snack(e.message ?: "Import failed") }
+            im.progress = null
+        }
+    }
+    val txt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val name = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()?.substringBeforeLast('.') ?: "Imported"
+        val text = runCatching { ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.getOrNull() ?: return@rememberLauncherForActivityResult
+        importText(text, name)
+    }
+
+    val shelfOpen by app.settings.playlistsOpen.collectAsState()
+    val pinned by app.settings.pinned.collectAsState()
+    val folders by app.settings.folderPlaylists.collectAsState()
+    val lib by app.library.library.collectAsState()
+    val most by a.dao.mostPlayed(50).collectAsState(emptyList())
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Tap PLAYLISTS to fold the row away (or bring it back).
+            Text((if (shelfOpen) "PLAYLISTS ▾" else "PLAYLISTS ▸"), style = Type.kicker.copy(color = P.graphite),
+                modifier = Modifier.tap { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick); app.settings.setPlaylistsOpen(!shelfOpen) }
+                    .padding(start = 4.dp, top = 10.dp, bottom = 10.dp, end = 12.dp))
+            Spacer(Modifier.weight(1f))
+            if (shelfOpen) {
+                MenuButton("New", listOf(
+                        "◆ Library playlist" to { creating = false },
+                        "◇ Online playlist" to { creating = true },
+                    ))
+                MenuButton("Import", listOf(
+                        "Apple Music playlist link" to { pasting = true },
+                        "List of links (.txt)" to { txt.launch(arrayOf("text/*", "application/octet-stream")) },
+                        "Paste links" to { pasting = true },
+                        "NewPipe backup (.zip)" to { zip.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
+                    ), enabled = im.progress == null)
+                val now = if (sort in PLAYLIST_SORTS) sort else PLAYLIST_SORTS[0]
+                Text("↕ $now", style = Type.action.copy(color = P.ink), modifier = Modifier.tap {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+                    app.settings.setPlaylistSort(PLAYLIST_SORTS[(PLAYLIST_SORTS.indexOf(now) + 1) % PLAYLIST_SORTS.size])
+                }.padding(horizontal = 10.dp, vertical = 10.dp))
+            }
+        }
+        im.progress?.let {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
+            Text(it, style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
+        }
+        if (shelfOpen) {
+            val sorted = remember(lists, sort) {
+                when (sort) {
+                    "Modified" -> lists.sortedByDescending { maxOf(it.modifiedAt, it.createdAt) }
+                    "A–Z" -> lists.sortedBy { it.name.lowercase() }
+                    else -> lists.sortedWith(compareByDescending<PlaylistSummary> { it.playedAt }.thenByDescending { it.modifiedAt })
+                }
+            }
+            fun count(n: Int) = if (n == 1) "1 track" else "$n tracks"
+            val starredCount = lib.songs.count { "t:${it.key}" in a.stars }
+            val autos = buildList {
+                add(Triple("most", "Most played", most.size))
+                add(Triple("starred", "Starred tracks", starredCount))
+                folders.sorted().forEach { f -> add(Triple("folder:$f", f.substringAfterLast('/'), inFolder(lib.songs, f).size)) }
+            }.filter { !starredOnly || it.first == "starred" }
+            val offline by app.settings.offlineOnly.collectAsState()
+            val tiles = sorted.map { p ->
+                ListTile("pl:${p.id}", p.name, if (offline) count(p.count - p.streams) else trackStreamCount(p.count - p.streams, p.streams), if (p.online) "online" else "library", !p.online,
+                    Pick("pl:${p.id}", p.name, { a.dao.playlistTracksOnce(p.id) }, playlistId = p.id, starKey = "pl:${p.id}", listKey = "pl:${p.id}"), Route.PlaylistPage(p.id))
+            } + autos.map { (k, n, c) ->
+                ListTile("auto:$k", n, count(c), "auto", true, Pick("auto:$k", n, {
+                    when {
+                        k == "most" -> a.dao.mostPlayedOnce(50).map(a::localOf)
+                        k.startsWith("folder:") -> inFolder(app.library.library.value.songs, k.removePrefix("folder:"))
+                        else -> app.library.library.value.songs.filter { "t:${it.key}" in a.stars }
+                    }
+                }, listKey = "auto:$k"), Route.AutoPlaylist(k))
+            }
+            // New releases and the discovery mix (online things: hidden offline and with ★ on).
+            val releases by app.releases.list.collectAsState()
+            val weeks by app.settings.releaseWeeks.collectAsState()
+            val seen by app.settings.releaseSeen.collectAsState()
+            val extra = if (offline || starredOnly) emptyList() else {
+                val recent = remember(releases, weeks) { app.releases.recent(weeks) }
+                val unseen = recent.count { it.id !in seen.split(',') }
+                listOf(
+                    ListTile("auto:releases", "New from your artists", when { unseen > 0 -> "$unseen new"; recent.size == 1 -> "1 release"; else -> "${recent.size} releases" }, "auto", true,
+                        Pick("auto:releases", "New from your artists", { emptyList() }, listKey = "auto:releases"), Route.Releases, dot = unseen > 0),
+                    ListTile("auto:discover", "Discover", "a mix of new artists", "auto", true,
+                        Pick("auto:discover", "Discover", { emptyList() }, listKey = "auto:discover"), Route.Releases, run = { a.discoverMix() }),
+                )
+            }
+            val withExtra = tiles + extra
+            // Pinned ones first, whatever the order.
+            val ordered = withExtra.filter { it.key in pinned } + withExtra.filterNot { it.key in pinned }
+            if (loaded != null) LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(ordered, key = { it.key }) { t -> PlaylistSquare(t, t.key in pinned, Modifier.width(112.dp)) }
+            }
+        }
+        Rule()
+    }
+    creating?.let { online ->
+        NamePopup(if (online) "NEW ONLINE PLAYLIST" else "NEW LIBRARY PLAYLIST", app.settings.playlistPrefix.value) { n -> creating = null; if (n != null) scope.launch { a.dao.createWith(app.settings.prefixed(n), emptyList(), online = online) } }
+    }
+    if (pasting) PastePopup { text, name -> pasting = false; if (text != null) importText(text, name) }
+    im.result?.let { r ->
+        Popup({ im.result = null }) {
+            Text(if (r.playlists == 1) "IMPORTED 1 PLAYLIST" else "IMPORTED ${r.playlists} PLAYLISTS", style = Type.kicker)
+            Text("${r.tracks} tracks." + if (r.skipped.isEmpty()) "" else "\n\n${r.skipped.size} couldn't be found:", style = Type.body)
+            if (r.skipped.isNotEmpty()) Text(r.skipped.take(12).joinToString("\n") + if (r.skipped.size > 12) "\n…" else "", style = Type.nameSmall)
+            LinkText("OK") { im.result = null }
+        }
+    }
+}
+
+/** The automatic playlists: kept up to date by Playa. */
+val AUTO_LISTS = listOf("most" to "Most played", "starred" to "Starred tracks")
+
+@UnstableApi
+@Composable
+private fun PlaylistSquare(t: ListTile, pinned: Boolean, modifier: Modifier) {
+    val a = LocalActions.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val selected = t.pick != null && a.selection.has(t.pick.id)
+    Column(modifier.tapOrHold(
+        onTap = { if (a.selection.active && t.pick != null) a.selection.toggle(t.pick) else t.run?.invoke() ?: a.nav.push(t.open) },
+        onHold = { if (t.pick != null) { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); a.selection.toggle(t.pick) } })) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            PlaylistArt(t.key, t.name, t.kind, Modifier.fillMaxSize())
+            val starred = t.pick?.starKey?.let { it in a.stars } == true
+            if (t.kind != "auto") Text(if (starred) "★" else if (t.local) "◆" else "◇", style = Type.body.copy(color = if (starred) P.accent else P.ink, fontSize = 13.sp),
+                modifier = Modifier.align(Alignment.TopEnd).background(androidx.compose.ui.graphics.Color(0xAA000000)).padding(horizontal = 5.dp))
+            if (pinned) Text("▲", style = Type.body.copy(color = P.accent, fontSize = 11.sp),
+                modifier = Modifier.align(Alignment.TopStart).background(androidx.compose.ui.graphics.Color(0xAA000000)).padding(horizontal = 4.dp))
+            if (selected) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.headline) }
+        }
+        Text(t.name, style = Type.nameSmall.copy(color = P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        Text(t.sub + if (t.dot) " ●" else "", style = Type.meta.copy(fontSize = 12.sp, color = if (t.dot) P.accent else P.graphite), maxLines = 1)
+    }
+}
+
+@Composable
+private fun PastePopup(done: (String?, String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    Popup({ done(null, "") }) {
+        Text("PASTE A LINK", style = Type.kicker)
+        Text("An Apple Music playlist's share link, or track links one per line (NewPipe's shared playlist text works too). Leave the name empty to use the playlist's own.", style = Type.meta)
+        Field(name, { name = it }, "Playlist name")
+        Box(Modifier.heightIn(max = 260.dp)) { Field(text, { text = it }, "Links", multiline = true, plain = true) }
+        Row {
+            LinkText("Import", enabled = text.isNotBlank()) { done(text, name.trim()) }
+            LinkText("Cancel", color = P.graphite) { done(null, "") }
+        }
+    }
+}
+
+/** Header for playlist pages; total runtime on the right. */
+@UnstableApi
+@Composable
+fun PageHeader(title: String, sub: String, tracks: List<Track>, art: Any? = null, mark: (@Composable () -> Unit)? = null, onPlay: () -> Unit = {},
+               artContent: (@Composable () -> Unit)? = null, extra: (@Composable RowScope.() -> Unit)? = null) {
+    Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            if (artContent != null) Box(Modifier.size(110.dp)) { artContent() } else if (art != null) Artwork(art, 110.dp)
+            Column(Modifier.weight(1f).padding(start = if (art != null || artContent != null) 14.dp else 0.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(title, style = Type.nameBig, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    mark?.invoke()
+                }
+                Row {
+                    Text(sub, style = Type.meta, modifier = Modifier.weight(1f))
+                    tracks.sumOf { it.durationMs }.takeIf { it > 0 }?.let { Text(fmt(it), style = Type.nameSmall) }
+                }
+            }
+        }
+        PlayShuffle(tracks, onPlay = onPlay)
+        if (extra != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = extra)
+        Rule()
+    }
+}
+
+@UnstableApi
+@Composable
+fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Library, numbered: Boolean = false, header: (LazyListScope.() -> Unit)? = null) {
+    val discs = numbered && tracks.map { it.discNo }.distinct().size > 1
+    LazyColumn(Modifier.fillMaxSize()) {
+        header?.invoke(this)
+        itemsIndexed(tracks, key = { i, t -> "$i:${t.key}" }) { i, t ->
+            Box(Modifier) {
+                TrackRow(t, tracks, i, ui.track?.key == t.key, place,
+                    number = if (!numbered) null else (if (t.trackNo > 0) "%02d".format(t.trackNo) else "–").let { if (discs && t.discNo > 0) "${t.discNo}-$it" else it })
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+fun AlbumPage(id: Long, ui: PlayerUi) {
+    val a = LocalActions.current
+    val lib by a.app.library.library.collectAsState()
+    val al = lib.albums.firstOrNull { it.id == id } ?: return
+    // Full release date and genre come from the first file's own tags.
+    var tags by remember(id) { mutableStateOf<app.playa.tagger.TagSet?>(null) }
+    LaunchedEffect(id) {
+        tags = withContext(Dispatchers.IO) { runCatching { a.app.tagWriter.read(android.net.Uri.parse(al.tracks.first().uri)).tags }.getOrNull() }
+    }
+    // The header stays put; only the tracks scroll.
+    Column(Modifier.fillMaxSize()) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Artwork(al.artUri, 132.dp)
+                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(al.name, style = Type.nameBig, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Mark(true, "al:${al.id}")
+                        }
+                        Text(al.artist, style = Type.name.copy(color = P.accent), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.tap { a.nav.push(Route.ArtistPage(al.artist)) })
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                InfoLine("Released", releaseDate(tags?.date, al.year))
+                InfoLine("Tracks", al.tracks.size.toString())
+                InfoLine("Runtime", fmt(al.durationMs))
+                tags?.genre?.takeIf { it.isNotBlank() }?.let { InfoLine("Genre", it) }
+                PlayShuffle(al.tracks)
+                Rule()
+            }
+        Box(Modifier.weight(1f)) { TrackList(al.tracks, ui, numbered = true) }
+    }
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+        Text(label, style = Type.meta, modifier = Modifier.width(92.dp))
+        Text(value, style = Type.meta.copy(color = P.ink))
+    }
+}
+
+private val LONG_DATE = DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.getDefault())
+private val MONTH_YEAR = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+
+/** "17 August 1959" from a full date, "August 1959" from year-month, else just the year. */
+private fun releaseDate(tag: String?, year: Int): String {
+    val t = tag?.trim().orEmpty()
+    runCatching { return java.time.LocalDate.parse(t.take(10)).format(LONG_DATE) }
+    runCatching { return java.time.YearMonth.parse(t.take(7)).format(MONTH_YEAR) }
+    return t.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) } ?: if (year > 0) year.toString() else "Unknown"
+}
+
+/** Opens Android's folder picker; the chosen folder is kept and scanned. Returns the launcher's trigger. */
+@UnstableApi
+@Composable
+fun rememberAddFolder(): () -> Unit {
+    val a = LocalActions.current
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching { a.app.library.keep(uri) }.onFailure { a.snack("Couldn't keep access to that folder"); return@rememberLauncherForActivityResult }
+        val s = a.app.settings
+        s.setMusicFolders(s.musicFolders.value + uri.toString())
+        // The first folder also becomes the one tagged files move into.
+        if (s.libraryFolder.value.isBlank()) s.setLibraryFolder(uri.toString())
+        a.app.library.refresh()
+    }
+    return { pick.launch(null) }
+}
+
+/**
+ * One line under the tabs saying what's waiting: new music this week (tap for it, newest first)
+ * and files without MusicBrainz tags (tap to review tagging). Hidden when there's nothing to say.
+ */
+@UnstableApi
+@Composable
+private fun StatusLine(lib: app.playa.data.Library, modifier: Modifier = Modifier) {
+    val a = LocalActions.current
+    val untagged by a.app.untaggedCount.collectAsState()
+    val weekAgo = System.currentTimeMillis() - 7L * 24 * 3600_000
+    val fresh = remember(lib.songs) { lib.songs.count { it.addedAt >= weekAgo } }
+    val toTag = untagged ?: 0
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        if (fresh == 0 && toTag == 0) Text("${lib.songs.size} tracks", style = Type.meta, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+        if (fresh > 0) Text("$fresh new this week", style = Type.meta.copy(color = P.accent), modifier = Modifier.tap {
+            a.nav.push(Route.AutoPlaylist("new"))
+        }.padding(horizontal = 4.dp, vertical = 8.dp))
+        if (fresh > 0 && toTag > 0) Text("·", style = Type.meta)
+        if (toTag > 0) Text("$toTag to tag", style = Type.meta.copy(color = P.accent), modifier = Modifier.tap { a.nav.push(Route.BulkTag) }.padding(horizontal = 4.dp, vertical = 8.dp))
+    }
+}

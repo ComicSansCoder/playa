@@ -1,0 +1,198 @@
+package app.playa.ui
+
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+
+/**
+ * A playlist's made-up picture. [kind] is "library", "online" or "auto"; Settings picks a style
+ * (one-bit dithered pattern or a two-colour gradient) and an effect (none or holographic) for
+ * each kind. [key] seeds it, together with any "New art" presses, so a playlist keeps its picture.
+ * Offline, online playlists lose the holographic sheen (like dithered covers, it says "offline").
+ */
+@androidx.media3.common.util.UnstableApi
+@Composable
+fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Modifier) {
+    val s = LocalActions.current.app.settings
+    val style by s.artStyle(kind).collectAsState()
+    val effect by s.artEffect(kind).collectAsState()
+    val motion by s.holoMotion.collectAsState()
+    val colours by s.holoColours.collectAsState()
+    val bumps by s.artSeeds.collectAsState()
+    val offline by s.offlineOnly.collectAsState()
+    val seed = key.hashCode().toLong() * 31 + name.hashCode() + (bumps[key] ?: 0) * 7919L
+    val holo = effect == "Holographic" && !(offline && kind == "online")
+    val grad = style == "Gradient"
+    val foil = remember(seed, grad, colours) { Foil.make(seed, grad, colours == "Cover") }
+    Box(modifier.then(if (holo) Modifier.holographic(foil, motion) else Modifier)) {
+        if (grad) Box(Modifier.fillMaxSize().background(gradient(seed)))
+        else {
+            val bmp = remember(seed) { Dither.generated(seed).asImageBitmap() }
+            Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.None)
+        }
+    }
+}
+
+/** The gradient's two colours (also what "Cover" sheen colours are taken from). */
+private fun gradientColours(seed: Long): Pair<Color, Color> {
+    val r = java.util.Random(seed)
+    val h1 = r.nextFloat() * 360f
+    val h2 = (h1 + 60f + r.nextFloat() * 120f) % 360f
+    return Color.hsv(h1, 0.55f, 0.75f) to Color.hsv(h2, 0.7f, 0.35f)
+}
+
+/** Two muted colours from the seed, corner to corner. */
+private fun gradient(seed: Long): Brush {
+    val (a, b) = gradientColours(seed)
+    val flip = java.util.Random(seed).let { it.nextFloat(); it.nextFloat(); it.nextBoolean() }
+    return if (flip) Brush.linearGradient(listOf(a, b)) else Brush.linearGradient(listOf(b, a), Offset(Float.POSITIVE_INFINITY, 0f), Offset(0f, Float.POSITIVE_INFINITY))
+}
+
+/**
+ * Everything random about one playlist's sheen, drawn from its seed: two bands of colour that move
+ * at their own speed and angle and are mixed into each other, a bright streak, and a few glints.
+ * The mixed foil then tints the picture itself (the white dots of a dithered picture, the colours
+ * of a gradient), so the picture shines rather than having a film laid over it.
+ */
+private class Foil(
+    val a: List<Color>, val angleA: Float, val bandsA: Float, val speedA: Float,
+    val b: List<Color>, val angleB: Float, val bandsB: Float, val speedB: Float, val mixB: BlendMode,
+    val streakAngle: Float, val streakWidth: Float, val streakSpeed: Float, val streakAlpha: Float,
+    val glints: List<FloatArray>, val apply: BlendMode, val still: Float,
+) {
+    companion object {
+        fun make(seed: Long, gradient: Boolean, fromCover: Boolean): Foil {
+            val r = java.util.Random(seed xor 0x5DEECE66DL)
+            fun f(lo: Float, hi: Float) = lo + r.nextFloat() * (hi - lo)
+            val palette: (Int) -> List<Color> = when {
+                // Black-and-white art: chrome, from white through greys.
+                fromCover && !gradient -> { n -> List(n) { i -> Color.hsv(0f, 0f, if (i % 2 == 0) 1f else f(0.45f, 0.8f)) } }
+                // Gradient art: its own two hues, lifted to foil brightness, and the hue between them.
+                fromCover -> { n ->
+                    val (c1, c2) = gradientColours(seed)
+                    val hues = listOf(c1, c2).map { c -> FloatArray(3).also { android.graphics.Color.colorToHSV(c.toArgb(), it) }[0] }
+                    val mid = (hues[0] + ((hues[1] - hues[0] + 540f) % 360f - 180f) / 2 + 360f) % 360f
+                    List(n) { i -> Color.hsv(listOf(hues[0], mid, hues[1])[i % 3], f(0.35f, 0.7f), 1f) }
+                }
+                // Random: a run of hues around the wheel, as wide or narrow as the seed says.
+                else -> { n ->
+                    val h0 = f(0f, 360f); val arc = f(90f, 300f)
+                    List(n) { i -> Color.hsv((h0 + arc * i / (n - 1).coerceAtLeast(1)) % 360f, f(0.35f, 0.85f), 1f) }
+                }
+            }
+            val a = palette(3 + r.nextInt(3)); val b = palette(2 + r.nextInt(3)).shuffled(r)
+            val mixes = listOf(BlendMode.Screen, BlendMode.Lighten, BlendMode.Overlay, BlendMode.Hue, BlendMode.Softlight)
+            val glints = List(r.nextInt(14)) { floatArrayOf(r.nextFloat(), r.nextFloat(), f(0.5f, 4f), f(0f, 6.28f), f(0.015f, 0.04f)) }
+            return Foil(
+                a, f(0f, 3.14f), f(0.7f, 2.6f), f(0.6f, 1.6f) * (if (r.nextBoolean()) 1 else -1),
+                b, f(0f, 3.14f), f(0.5f, 2f), f(0.3f, 1.8f) * (if (r.nextBoolean()) 1 else -1), mixes[r.nextInt(mixes.size)],
+                f(0.4f, 1.2f), f(0.08f, 0.3f), f(0.8f, 2f) * (if (r.nextBoolean()) 1 else -1), f(0.35f, 0.8f),
+                glints,
+                // Dots take the foil's colour; a gradient is lit by it.
+                if (gradient) listOf(BlendMode.Overlay, BlendMode.Softlight, BlendMode.Color)[r.nextInt(3)] else BlendMode.Multiply,
+                f(-1f, 1f),
+            )
+        }
+    }
+}
+
+/** A band of [colours] across the square at [angle], [bands] repeats wide, shifted by [shift] (0–1 = one repeat). */
+private fun band(colours: List<Color>, angle: Float, bands: Float, shift: Float, w: Float, h: Float): Brush {
+    val dx = kotlin.math.cos(angle); val dy = kotlin.math.sin(angle)
+    val len = (kotlin.math.abs(dx) * w + kotlin.math.abs(dy) * h) / bands
+    val cx = w / 2 + dx * shift * len; val cy = h / 2 + dy * shift * len
+    return Brush.linearGradient(colours + colours.first(), Offset(cx - dx * len / 2, cy - dy * len / 2), Offset(cx + dx * len / 2, cy + dy * len / 2), TileMode.Mirror)
+}
+
+/** The sheen. Tilt moves each layer with the phone (side to side and forward and back), Shimmer by itself, Static not at all. */
+@Composable
+private fun Modifier.holographic(foil: Foil, motion: String): Modifier {
+    val (px, py) = when (motion) {
+        "Tilt" -> rememberTilt()
+        "Shimmer" -> rememberInfiniteTransition(label = "holo").animateFloat(-1f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Reverse), label = "holo").value.let { it to it * 0.6f }
+        else -> foil.still to -foil.still
+    }
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        val w = size.width; val h = size.height
+        val rect = androidx.compose.ui.geometry.Rect(0f, 0f, w, h)
+        // The foil: band A, with band B mixed into it, applied onto the picture as one layer.
+        drawIntoCanvas { c ->
+            c.saveLayer(rect, Paint().apply { blendMode = foil.apply })
+            drawRect(band(foil.a, foil.angleA, foil.bandsA, px * foil.speedA, w, h))
+            drawRect(band(foil.b, foil.angleB, foil.bandsB, (py + px * 0.3f) * foil.speedB, w, h), blendMode = foil.mixB)
+            c.restore()
+        }
+        // The streak: white light that brightens what's lit and leaves black black.
+        val streak = listOf(Color.Transparent, Color.White.copy(alpha = foil.streakAlpha), Color.Transparent)
+        val dx = kotlin.math.cos(foil.streakAngle); val dy = kotlin.math.sin(foil.streakAngle)
+        val span = (w + h) * foil.streakWidth
+        val pos = ((px + py * 0.5f) * foil.streakSpeed) * (w + h) / 2
+        val cx = w / 2 + dx * pos; val cy = h / 2 + dy * pos
+        drawRect(Brush.linearGradient(streak, Offset(cx - dx * span / 2, cy - dy * span / 2), Offset(cx + dx * span / 2, cy + dy * span / 2)), blendMode = BlendMode.Overlay)
+        // Glints: single pixels' worth of light that flare as the phone turns.
+        foil.glints.forEach { g ->
+            val k = kotlin.math.cos(px * g[2] * 3.14f + g[3]).coerceAtLeast(0f).let { it * it * it * it }
+            if (k > 0.05f) drawRect(Color.White.copy(alpha = k), Offset(g[0] * w, g[1] * h), androidx.compose.ui.geometry.Size(w * g[4], w * g[4]), blendMode = BlendMode.Overlay)
+        }
+    }
+}
+
+/** Tilt of the phone, side to side and forward and back, each -1…1, from gravity. One sensor listener, shared by every sheen on screen. */
+@Composable
+private fun rememberTilt(): Pair<Float, Float> {
+    val ctx = LocalContext.current
+    DisposableEffect(Unit) { Tilt.start(ctx); onDispose { Tilt.stop() } }
+    return Tilt.x to Tilt.y
+}
+
+private object Tilt : SensorEventListener {
+    var x by mutableFloatStateOf(0f)
+    var y by mutableFloatStateOf(0f)
+    private var users = 0
+    private var sm: SensorManager? = null
+
+    fun start(ctx: Context) {
+        if (users++ > 0) return
+        sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sm?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+    }
+    fun stop() { if (--users <= 0) { users = 0; sm?.unregisterListener(this); sm = null } }
+
+    override fun onSensorChanged(e: SensorEvent) {
+        // Smooth it a little so the sheen glides instead of jittering.
+        val nx = (-e.values[0] / 6f).coerceIn(-1f, 1f)
+        val ny = ((e.values[1] - 6f) / 4f).coerceIn(-1f, 1f)   // held at a reading angle is the middle
+        x += (nx - x) * 0.25f; y += (ny - y) * 0.25f
+    }
+    override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+}

@@ -1,0 +1,227 @@
+package app.playa.data
+
+import android.content.Context
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * One playable thing. [key] is "local:<MediaStore id>" or "web:<page url>".
+ * For local tracks [uri] is a content:// uri; for online tracks it is the page url,
+ * resolved to a real audio stream only when it is played or downloaded.
+ */
+@Entity(tableName = "tracks")
+data class Track(
+    @PrimaryKey val key: String,
+    val uri: String,
+    val title: String,
+    val artist: String,
+    val album: String? = null,
+    val durationMs: Long = 0,
+    val artUri: String? = null,
+    val folder: String? = null,
+    val albumId: Long = 0,
+    /** Release year (0 = unknown). */
+    @ColumnInfo(defaultValue = "0") val year: Int = 0,
+    /** When it joined the library, epoch ms (0 = unknown). */
+    @ColumnInfo(defaultValue = "0") val addedAt: Long = 0,
+    /** Track and disc number from the file (0 = unknown). */
+    @ColumnInfo(defaultValue = "0") val trackNo: Int = 0,
+    @ColumnInfo(defaultValue = "0") val discNo: Int = 0,
+) {
+    val isOnline get() = key.startsWith("web:")
+    /** Downloaded with Seeker (Soulseek): it saves under a folder named Seeker or Soulseek. */
+    val isDownload get() = !isOnline && folder?.lowercase()?.let { "seeker" in it || "soulseek" in it } == true
+
+    companion object {
+        fun web(url: String, title: String, artist: String, durationMs: Long, art: String?, album: String? = null) =
+            Track("web:$url", url, title, artist, album, durationMs, art)
+    }
+}
+
+@Entity(tableName = "playlists")
+data class Playlist(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    /** An online playlist may hold streams and files; a library playlist holds only files on the phone. */
+    @ColumnInfo(defaultValue = "0") val online: Boolean = false,
+    /** Last change to its tracks or name, and last time it was played (epoch ms, 0 = never). */
+    @ColumnInfo(defaultValue = "0") val modifiedAt: Long = 0,
+    @ColumnInfo(defaultValue = "0") val playedAt: Long = 0,
+)
+
+@Entity(
+    tableName = "playlist_entries",
+    primaryKeys = ["playlistId", "position"],
+    foreignKeys = [ForeignKey(entity = Playlist::class, parentColumns = ["id"], childColumns = ["playlistId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("trackKey")],
+)
+data class PlaylistEntry(val playlistId: Long, val position: Int, val trackKey: String)
+
+data class PlaylistSummary(val id: Long, val name: String, val count: Int, val createdAt: Long = 0, val durationMs: Long = 0, val online: Boolean = false,
+    val modifiedAt: Long = 0, val playedAt: Long = 0,
+    /** Entries that are streams (not files on the phone). */
+    val streams: Int = 0)
+
+/** Something starred: "t:<track key>", "al:<album id>" or "pl:<playlist id>". */
+@Entity(tableName = "stars")
+data class Star(@PrimaryKey val key: String, val at: Long = System.currentTimeMillis())
+
+/** Old: online tracks once saved to the library. Moved into an online playlist by the 3→4 migration; no longer used. */
+@Entity(tableName = "saved")
+data class Saved(@PrimaryKey val trackKey: String, val addedAt: Long = System.currentTimeMillis())
+
+/** One listen: recorded when a track played for 30 seconds or half its length. */
+@Entity(tableName = "plays", indices = [Index("trackKey"), Index("at")])
+data class Play(@PrimaryKey(autoGenerate = true) val id: Long = 0, val trackKey: String, val at: Long, val ms: Long)
+
+data class PlayCount(@Embedded val track: Track, val plays: Int, val ms: Long)
+data class ArtistCount(val artist: String, val plays: Int, val ms: Long)
+data class AlbumCount(val album: String, val artist: String, val artUri: String?, val albumId: Long, val plays: Int, val ms: Long)
+data class HistoryRow(@Embedded val track: Track, val at: Long)
+
+@Dao
+interface MusicDao {
+    @Insert suspend fun insertPlay(p: Play)
+
+    /** Tracks still filed under Android's old media addresses (before folder access). */
+    @Query("SELECT * FROM tracks WHERE `key` LIKE 'local:content://media/%' OR `key` GLOB 'local:[0-9]*'")
+    suspend fun oldLocalTracks(): List<Track>
+    @Query("UPDATE playlist_entries SET trackKey = :new WHERE trackKey = :old") suspend fun rekeyEntries(old: String, new: String)
+    @Query("UPDATE plays SET trackKey = :new WHERE trackKey = :old") suspend fun rekeyPlays(old: String, new: String)
+    @Query("UPDATE OR REPLACE stars SET `key` = 't:' || :new WHERE `key` = 't:' || :old") suspend fun rekeyStars(old: String, new: String)
+    @Query("UPDATE playlists SET modifiedAt = :at WHERE id = :id") suspend fun touch(id: Long, at: Long = System.currentTimeMillis())
+    @Query("UPDATE playlists SET playedAt = :at WHERE id = :id") suspend fun played(id: Long, at: Long = System.currentTimeMillis())
+    /** The most played tracks of all time. */
+    @Query("SELECT t.* FROM plays p JOIN tracks t ON t.`key` = p.trackKey GROUP BY p.trackKey ORDER BY COUNT(*) DESC, SUM(p.ms) DESC LIMIT :n")
+    fun mostPlayed(n: Int): Flow<List<Track>>
+    @Query("SELECT t.* FROM plays p JOIN tracks t ON t.`key` = p.trackKey GROUP BY p.trackKey ORDER BY COUNT(*) DESC, SUM(p.ms) DESC LIMIT :n")
+    suspend fun mostPlayedOnce(n: Int): List<Track>
+    @Query("DELETE FROM tracks WHERE `key` = :key") suspend fun deleteTrack(key: String)
+    @Query("SELECT * FROM tracks WHERE `key` = :key") suspend fun track(key: String): Track?
+
+    /** Moves everything that pointed at [old] (playlists, history) over to [new]. */
+    @Transaction
+    suspend fun rekey(old: String, new: Track) {
+        upsertTracks(listOf(new)); rekeyEntries(old, new.key); rekeyPlays(old, new.key); rekeyStars(old, new.key)
+        if (old != new.key) deleteTrack(old)
+    }
+    @Query("SELECT t.*, p.at FROM plays p JOIN tracks t ON t.`key` = p.trackKey ORDER BY p.at DESC LIMIT :n")
+    fun history(n: Int): Flow<List<HistoryRow>>
+    @Query("SELECT t.*, COUNT(*) AS plays, SUM(p.ms) AS ms FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE p.at >= :since GROUP BY p.trackKey ORDER BY plays DESC, ms DESC LIMIT :n")
+    fun topTracks(since: Long, n: Int): Flow<List<PlayCount>>
+    @Query("SELECT t.artist AS artist, COUNT(*) AS plays, SUM(p.ms) AS ms FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE p.at >= :since GROUP BY t.artist ORDER BY plays DESC LIMIT :n")
+    fun topArtists(since: Long, n: Int): Flow<List<ArtistCount>>
+    @Query("SELECT t.album AS album, MAX(t.artist) AS artist, MAX(t.artUri) AS artUri, MAX(t.albumId) AS albumId, COUNT(*) AS plays, SUM(p.ms) AS ms FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE p.at >= :since AND t.album IS NOT NULL AND t.album != '' GROUP BY t.album ORDER BY plays DESC, ms DESC LIMIT :n")
+    fun topAlbums(since: Long, n: Int): Flow<List<AlbumCount>>
+    @Query("SELECT COALESCE(SUM(ms), 0) FROM plays WHERE at >= :since") fun listenedMs(since: Long): Flow<Long>
+    @Query("SELECT COUNT(*) FROM plays WHERE at >= :since") fun playCount(since: Long): Flow<Int>
+    @Query("SELECT DISTINCT (at / 86400000) FROM plays ORDER BY 1 DESC") fun playDays(): Flow<List<Long>>
+
+    @Query("SELECT p.id, p.name, p.createdAt, p.online, p.modifiedAt, p.playedAt, (SELECT COUNT(*) FROM playlist_entries e WHERE e.playlistId = p.id) AS count, (SELECT COUNT(*) FROM playlist_entries e WHERE e.playlistId = p.id AND e.trackKey LIKE 'web:%') AS streams, (SELECT COALESCE(SUM(t.durationMs), 0) FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = p.id) AS durationMs FROM playlists p ORDER BY p.name COLLATE NOCASE")
+    fun playlists(): Flow<List<PlaylistSummary>>
+
+    @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = :id ORDER BY e.position")
+    fun playlistTracks(id: Long): Flow<List<Track>>
+
+    @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = :id ORDER BY e.position")
+    suspend fun playlistTracksOnce(id: Long): List<Track>
+
+    @Query("SELECT `key` FROM stars") fun starKeys(): Flow<List<String>>
+    @Query("SELECT `key` FROM stars") suspend fun starKeysOnce(): List<String>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun star(s: List<Star>)
+    @Query("DELETE FROM stars WHERE `key` IN (:keys)") suspend fun unstar(keys: List<String>)
+    @Query("DELETE FROM plays") suspend fun clearPlays()
+    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE") suspend fun allPlaylists(): List<Playlist>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertTracks(tracks: List<Track>)
+    @Insert suspend fun insertPlaylist(p: Playlist): Long
+    @Insert suspend fun insertEntries(e: List<PlaylistEntry>)
+    @Query("UPDATE playlists SET name = :name, modifiedAt = :at WHERE id = :id") suspend fun rename(id: Long, name: String, at: Long = System.currentTimeMillis())
+    @Query("DELETE FROM playlists WHERE id IN (:ids)") suspend fun deletePlaylists(ids: List<Long>)
+    @Query("DELETE FROM playlist_entries WHERE playlistId = :id") suspend fun clearEntries(id: Long)
+    @Query("SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_entries WHERE playlistId = :id") suspend fun nextPosition(id: Long): Int
+
+    @Transaction
+    suspend fun createWith(name: String, tracks: List<Track>, online: Boolean = tracks.any { it.isOnline }, createdAt: Long = System.currentTimeMillis()): Long {
+        val tracks = tracks.distinctBy { it.key }
+        upsertTracks(tracks)
+        val id = insertPlaylist(Playlist(name = name, online = online, createdAt = createdAt, modifiedAt = System.currentTimeMillis()))
+        insertEntries(tracks.mapIndexed { i, t -> PlaylistEntry(id, i, t.key) })
+        return id
+    }
+
+    @Query("SELECT trackKey FROM playlist_entries WHERE playlistId = :id") suspend fun entryKeys(id: Long): List<String>
+
+    /** Adds [tracks] that aren't in the playlist yet (no duplicates). Returns how many were skipped. */
+    @Transaction
+    suspend fun append(id: Long, tracks: List<Track>): Int {
+        val have = entryKeys(id).toHashSet()
+        val fresh = tracks.distinctBy { it.key }.filter { it.key !in have }
+        if (fresh.isNotEmpty()) {
+            upsertTracks(fresh)
+            val start = nextPosition(id)
+            insertEntries(fresh.mapIndexed { i, t -> PlaylistEntry(id, start + i, t.key) })
+            touch(id)
+        }
+        return tracks.size - fresh.size
+    }
+
+    /** Rewrites a playlist's order, used after removing or moving an entry. */
+    @Transaction
+    suspend fun replaceEntries(id: Long, keys: List<String>) {
+        clearEntries(id)
+        insertEntries(keys.mapIndexed { i, k -> PlaylistEntry(id, i, k) })
+        touch(id)
+    }
+}
+
+@Database(entities = [Track::class, Playlist::class, PlaylistEntry::class, Saved::class, Play::class, Star::class], version = 5, exportSchema = false)
+abstract class MusicDb : RoomDatabase() {
+    abstract fun dao(): MusicDao
+
+    companion object {
+        private val V1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `saved` (`trackKey` TEXT NOT NULL, `addedAt` INTEGER NOT NULL, PRIMARY KEY(`trackKey`))")
+            }
+        }
+        private val V2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN addedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN trackNo INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN discNo INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `plays` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `trackKey` TEXT NOT NULL, `at` INTEGER NOT NULL, `ms` INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_plays_trackKey` ON `plays` (`trackKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_plays_at` ON `plays` (`at`)")
+            }
+        }
+        /**
+         * Playlists learn whether they're online or library playlists, and stars arrive. The library is
+         * now only files on the phone, so online tracks once saved to it move into an online playlist.
+         */
+        private val V3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN online INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE playlists SET online = 1 WHERE id IN (SELECT playlistId FROM playlist_entries WHERE trackKey LIKE 'web:%')")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `stars` (`key` TEXT NOT NULL, `at` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+                db.query("SELECT COUNT(*) FROM saved").use { c ->
+                    if (c.moveToFirst() && c.getInt(0) > 0) {
+                        db.execSQL("INSERT INTO playlists (name, createdAt, online) VALUES ('Saved online', ${System.currentTimeMillis()}, 1)")
+                        db.execSQL("INSERT INTO playlist_entries (playlistId, position, trackKey) SELECT (SELECT MAX(id) FROM playlists), ROW_NUMBER() OVER (ORDER BY addedAt) - 1, trackKey FROM saved")
+                    }
+                }
+            }
+        }
+        /** Playlists learn when they were last changed and last played, for sorting. */
+        private val V4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN modifiedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN playedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE playlists SET modifiedAt = createdAt")
+            }
+        }
+        fun open(ctx: Context) = Room.databaseBuilder(ctx, MusicDb::class.java, "music.db").addMigrations(V1_2, V2_3, V3_4, V4_5).build()
+    }
+}

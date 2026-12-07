@@ -1,0 +1,16 @@
+# Build output and caches
+/build/
+/app/build/
+/.gradle/
+/.kotlin/
+*.apk
+*.aab
+
+# Machine-specific
+/local.properties
+
+# Signing material never goes in the repo (see README: Release signing)
+*.jks
+*.keystore
+keystore.properties
+lineage.bin

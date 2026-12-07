@@ -1,0 +1,189 @@
+package app.playa.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.*
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+private val Context.store by preferencesDataStore("settings")
+
+class Settings(private val ctx: Context, private val scope: CoroutineScope) {
+    private val initial = runBlocking { ctx.store.data.first() }
+    private val prefs = ctx.store.data.stateIn(scope, SharingStarted.Eagerly, initial)
+
+    private fun <T> pref(key: Preferences.Key<T>, default: T): StateFlow<T> =
+        prefs.map { it[key] ?: default }.stateIn(scope, SharingStarted.Eagerly, initial[key] ?: default)
+    private fun <T> set(key: Preferences.Key<T>, v: T) = scope.launch { ctx.store.edit { it[key] = v } }
+
+    private val kOffline = booleanPreferencesKey("offline_only")
+    private val kScript = stringPreferencesKey("naming_script")
+    private val kFolder = stringPreferencesKey("library_tree")
+    private val kFolders = stringSetPreferencesKey("music_trees")
+    private val kContact = stringPreferencesKey("mb_contact")
+    private val kAccent = stringPreferencesKey("accent")
+    private val kStreamWaves = booleanPreferencesKey("stream_waveforms")
+    private val kSection = stringPreferencesKey("last_section")
+    private val kTab = stringPreferencesKey("library_tab")
+    private val kSort = stringPreferencesKey("library_sort")
+    private val kStarred = booleanPreferencesKey("library_starred")
+    private val kTrackSort = stringPreferencesKey("track_sort")
+    private val kPlaylistSort = stringPreferencesKey("playlist_sort")
+    private val kHistory = stringPreferencesKey("search_history")
+    private val kAutoTag = booleanPreferencesKey("auto_tag")
+    private val kTagLog = stringPreferencesKey("auto_tag_log")
+
+    /** When true, nothing in the app may touch the network. See NetGate. */
+    val offlineOnly = pref(kOffline, false)
+    /** Picard file naming script, evaluated by PicardScript. */
+    val namingScript = pref(kScript, DEFAULT_SCRIPT)
+    /** Folders (tree URIs from Android's folder picker) that Playa may read. Nothing else on the phone. */
+    val musicFolders = pref(kFolders, emptySet())
+    /** The chosen folder tagged files are renamed and moved into (a tree URI), or "" for "leave them where they are". */
+    val libraryFolder = pref(kFolder, "")
+    fun setMusicFolders(v: Set<String>) = set(kFolders, v)
+    /** Optional contact for MusicBrainz's User-Agent. Empty = none sent. */
+    val mbContact = pref(kContact, "")
+    val accent = pref(kAccent, "red")
+    /** Decode streamed tracks for their waveform (costs about one extra download per track). */
+    val streamWaveforms = pref(kStreamWaves, true)
+
+    /** Where the app was left, so it opens there again. */
+    val lastSection = pref(kSection, "Library")
+    val libraryTab = pref(kTab, "Tracks")
+    /** "A–Z", "Year" or "Added". */
+    val librarySort = pref(kSort, "A–Z")
+    fun setLastSection(v: String) = set(kSection, v)
+    fun setLibraryTab(v: String) = set(kTab, v)
+    fun setLibrarySort(v: String) = set(kSort, v)
+
+    /** Tracks: "A–Z", "Added" or "Released". Playlists: "Played", "Modified" or "A–Z". */
+    val trackSort = pref(kTrackSort, "A–Z")
+    val playlistSort = pref(kPlaylistSort, "Played")
+    fun setTrackSort(v: String) = set(kTrackSort, v)
+    fun setPlaylistSort(v: String) = set(kPlaylistSort, v)
+
+    /** Library shows only starred albums, tracks and playlists. */
+    val starredOnly = pref(kStarred, false)
+    fun setStarredOnly(v: Boolean) = set(kStarred, v)
+
+    /** Recent searches, newest first. */
+    val searchHistory = prefs.map { p -> p[kHistory]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList() }
+        .stateIn(scope, SharingStarted.Eagerly, initial[kHistory]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList())
+    fun rememberSearch(query: String) {
+        val q = query.trim().replace('\n', ' '); if (q.isEmpty()) return
+        set(kHistory, (listOf(q) + searchHistory.value.filterNot { it.equals(q, true) }).take(30).joinToString("\n"))
+    }
+    fun forget(query: String) = set(kHistory, searchHistory.value.filterNot { it == query }.joinToString("\n"))
+    fun clearSearchHistory() = set(kHistory, "")
+
+    /** Tag new files with MusicBrainz when Playa starts, if the match is certain. */
+    val autoTag = pref(kAutoTag, true)
+    fun setAutoTag(v: Boolean) = set(kAutoTag, v)
+    /** What auto-tagging last did, one line per file, newest first. */
+    val autoTagLog = prefs.map { it[kTagLog] ?: "" }.stateIn(scope, SharingStarted.Eagerly, initial[kTagLog] ?: "")
+    fun logAutoTag(lines: List<String>) { if (lines.isNotEmpty()) set(kTagLog, (lines + autoTagLog.value.lines().filter { it.isNotBlank() }).take(100).joinToString("\n")) }
+
+    fun logAutoTagClear() = set(kTagLog, "")
+
+    // ---- Home feed ----
+    private val kShelfOpen = booleanPreferencesKey("playlists_open")
+    private val kHomeSort = stringPreferencesKey("home_sort")
+    /** The playlists row on the home feed is shown (tap PLAYLISTS to fold it). */
+    val playlistsOpen = pref(kShelfOpen, true)
+    fun setPlaylistsOpen(v: Boolean) = set(kShelfOpen, v)
+    /** Home feed order: "A–Z" (artists) or "Released" (years). */
+    val homeSort = pref(kHomeSort, "A–Z")
+    fun setHomeSort(v: String) = set(kHomeSort, v)
+
+    // ---- Playlists ----
+    private val kPinned = stringSetPreferencesKey("pinned_playlists")
+    private val kPrefix = stringPreferencesKey("playlist_prefix")
+    private val kFolderLists = stringSetPreferencesKey("folder_playlists")
+    private val kArtSeeds = stringPreferencesKey("art_seeds")
+    /** Playlist ids ("12") and automatic lists ("auto:most") shown first in the row, whatever the order. */
+    val pinned = pref(kPinned, emptySet())
+    fun setPinned(id: String, on: Boolean) = setPinned(listOf(id), on)
+    fun setPinned(ids: Collection<String>, on: Boolean) = set(kPinned, if (on) pinned.value + ids else pinned.value - ids.toSet())
+    /** Put in front of the name of every playlist you make or import ("" = none). */
+    val playlistPrefix = pref(kPrefix, "")
+    fun setPlaylistPrefix(v: String) = set(kPrefix, v)
+    fun prefixed(name: String): String { val p = playlistPrefix.value; return if (p.isEmpty() || name.startsWith(p)) name else p + name }
+    /** Folders shown as automatic playlists (their path, "Music/Soulseek Complete"). */
+    val folderPlaylists = pref(kFolderLists, emptySet())
+    fun setFolderPlaylist(path: String, on: Boolean) = set(kFolderLists, if (on) folderPlaylists.value + path else folderPlaylists.value - path)
+    /** Extra seed per playlist key, bumped by "New art" so the picture changes but keeps its style. */
+    val artSeeds = prefs.map { p -> seeds(p[kArtSeeds]) }.stateIn(scope, SharingStarted.Eagerly, seeds(initial[kArtSeeds]))
+    private fun seeds(s: String?) = s?.split('\n')?.mapNotNull { l -> l.split('=').takeIf { it.size == 2 }?.let { it[0] to (it[1].toIntOrNull() ?: 0) } }?.toMap() ?: emptyMap()
+    fun newArt(key: String) = newArt(listOf(key))
+    fun newArt(keys: Collection<String>) = set(kArtSeeds, (artSeeds.value + keys.associateWith { (artSeeds.value[it] ?: 0) + 1 }).entries.joinToString("\n") { "${it.key}=${it.value}" })
+
+    // ---- Playlist art: a style and an effect for each kind of playlist ----
+    private fun kArt(kind: String) = stringPreferencesKey("art_$kind")
+    private fun kFx(kind: String) = stringPreferencesKey("fx_$kind")
+    private val kHolo = stringPreferencesKey("holo_motion")
+    /** [kind] is "library", "online" or "auto". Styles: "Dithered" or "Gradient". */
+    fun artStyle(kind: String) = pref(kArt(kind), if (kind == "auto") "Gradient" else "Dithered")
+    fun setArtStyle(kind: String, v: String) = set(kArt(kind), v)
+    /** Effects: "None" or "Holographic". */
+    fun artEffect(kind: String) = pref(kFx(kind), if (kind == "online") "Holographic" else "None")
+    fun setArtEffect(kind: String, v: String) = set(kFx(kind), v)
+    /** How the holographic sheen moves: "Tilt" (with the phone), "Static" or "Shimmer". */
+    val holoMotion = pref(kHolo, "Tilt")
+    fun setHoloMotion(v: String) = set(kHolo, v)
+
+    // ---- Search and downloads ----
+    private val kSearchSingle = booleanPreferencesKey("search_play_single")
+    private val kDlFormat = stringPreferencesKey("download_format")
+    private val kAddVia = stringPreferencesKey("add_via")
+    /** Playing a search result plays only that track (the other results aren't queued). */
+    val searchPlaysSingle = pref(kSearchSingle, true)
+    fun setSearchPlaysSingle(v: Boolean) = set(kSearchSingle, v)
+    /** In-app downloads: "M4A" (taggable AAC) or "Best" (highest bitrate, often Opus). */
+    val downloadFormat = pref(kDlFormat, "M4A")
+    fun setDownloadFormat(v: String) = set(kDlFormat, v)
+    /** Add to library: "Ask" (choose each time), "Playa" (download in the app) or "Seeker". */
+    val addVia = prefs.map { (it[kAddVia] ?: "Ask").let { v -> if (v == "In-app") "Playa" else v } }
+        .stateIn(scope, SharingStarted.Eagerly, (initial[kAddVia] ?: "Ask").let { v -> if (v == "In-app") "Playa" else v })
+    fun setAddVia(v: String) = set(kAddVia, v)
+
+    // ---- Selection bar, sheen colours, new releases ----
+    private val kQuick = stringPreferencesKey("quick_actions")
+    private val kHoloColours = stringPreferencesKey("holo_colours")
+    private val kReleaseWeeks = intPreferencesKey("release_weeks")
+    private val kReleaseNotify = booleanPreferencesKey("release_notify")
+    private val kReleaseSeen = stringPreferencesKey("release_seen")
+    /** Up to three actions shown as buttons when something is selected (the rest stay under ⋮). */
+    val quickActions = prefs.map { quick(it[kQuick]) }.stateIn(scope, SharingStarted.Eagerly, quick(initial[kQuick]))
+    private fun quick(s: String?) = s?.split('\n')?.filter { it.isNotBlank() } ?: listOf("Add to playlist", "Play next")
+    fun setQuickActions(v: List<String>) = set(kQuick, v.take(3).joinToString("\n"))
+    /** Holographic sheen colours: "Random" (made up per playlist) or "Cover" (taken from the picture: silver for black-and-white art). */
+    val holoColours = pref(kHoloColours, "Random")
+    fun setHoloColours(v: String) = set(kHoloColours, v)
+    /** "New from your artists" lists releases from the last this-many weeks (1–4). */
+    val releaseWeeks = pref(kReleaseWeeks, 2)
+    fun setReleaseWeeks(v: Int) = set(kReleaseWeeks, v.coerceIn(1, 4))
+    /** A phone notification when an artist you have puts out something new. Off unless turned on. */
+    val releaseNotify = pref(kReleaseNotify, false)
+    fun setReleaseNotify(v: Boolean) = set(kReleaseNotify, v)
+    /** Release ids already seen in "New from your artists" (so the dot marks only fresh ones). */
+    val releaseSeen = pref(kReleaseSeen, "")
+    fun setReleaseSeen(v: String) = set(kReleaseSeen, v)
+
+    fun setOffline(v: Boolean) = set(kOffline, v)
+    fun setScript(v: String) = set(kScript, v.ifBlank { DEFAULT_SCRIPT })
+    fun setLibraryFolder(v: String) = set(kFolder, v)
+    fun setMbContact(v: String) = set(kContact, v.trim())
+    fun setAccent(v: String) = set(kAccent, v)
+    fun setStreamWaveforms(v: Boolean) = set(kStreamWaves, v)
+
+    companion object {
+        val DEFAULT_SCRIPT = """
+            ${'$'}if2(%albumartist%,%artist%)/
+            ${'$'}left(%date%,4) - ${'$'}if(%albumartist%,%album%/,)
+            ${'$'}if(${'$'}gt(%totaldiscs%,1),${'$'}if(${'$'}gt(%totaldiscs%,9),${'$'}num(%discnumber%,2),%discnumber%)-,)${'$'}if(${'$'}and(%albumartist%,%tracknumber%),${'$'}num(%tracknumber%,2) ,)${'$'}if(%_multiartist%,%artist% - ,)%title%
+        """.trimIndent()
+    }
+}

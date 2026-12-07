@@ -1,0 +1,39 @@
+package app.playa
+
+import app.playa.online.NetGate
+import app.playa.online.Online
+import app.playa.online.Source
+import okhttp3.Request
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+/** Hits the real services. Run with -Dplaya.online=true. */
+class OnlineSmokeTest {
+    @Test fun searchAndResolve() {
+        assumeTrue(System.getProperty("playa.online") == "true")
+        for (src in Source.entries) {
+            val res = runCatching { Online.search("miles davis so what", src) }
+            println("[$src] search: " + res.fold({ "${it.size} results; first=${it.firstOrNull()?.let { t -> "${t.title} / ${t.artist} / ${t.uri}" }}" }, { "FAIL ${it.javaClass.simpleName}: ${it.message}" }))
+            val first = res.getOrNull()?.firstOrNull() ?: continue
+            val pick = runCatching { Online.resolveAudio(first.uri, preferTaggable = true) }
+            println("[$src] resolve: " + pick.fold({ "${it.suffix} progressive=${it.progressive}" }, { "FAIL ${it.javaClass.simpleName}: ${it.message}" }))
+            pick.getOrNull()?.let { p ->
+                val r = NetGate.client.newCall(Request.Builder().url(p.url).header("User-Agent", NetGate.USER_AGENT).header("Range", "bytes=0-65535").build()).execute()
+                println("[$src] fetch: HTTP ${r.code}, ${r.body.bytes().size} bytes"); r.close()
+            }
+        }
+    }
+}
+
+class MixSmokeTest {
+    @Test fun mixes() {
+        assumeTrue(System.getProperty("playa.online") == "true")
+        for (src in listOf(Source.YT_MUSIC, Source.SOUNDCLOUD)) {
+            val first = runCatching { Online.search("miles davis so what", src).first() }.getOrElse { println("[$src] search FAIL ${it.message}"); continue }
+            val mix = runCatching { Online.mix(first) }
+            println("[$src] mix: " + mix.fold({ "${it.size} tracks; " + it.take(4).joinToString(" | ") { t -> "${t.title} / ${t.artist}" } }, { "FAIL ${it.javaClass.simpleName}: ${Online.explain(it)}" }))
+        }
+        val local = app.playa.data.Track("local:x", "content://x", "So What", "Miles Davis", durationMs = 562_000)
+        println("[local] mix: " + runCatching { Online.mix(local) }.fold({ "${it.size} tracks; " + it.take(3).joinToString(" | ") { t -> t.title } }, { "FAIL ${Online.explain(it)}" }))
+    }
+}

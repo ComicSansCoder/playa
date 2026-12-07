@@ -1,0 +1,110 @@
+package app.playa
+
+import android.app.Application
+import android.content.Context
+import androidx.media3.common.util.UnstableApi
+import app.playa.data.LocalLibrary
+import app.playa.data.MusicDb
+import app.playa.data.Settings
+import app.playa.importer.NewPipeImport
+import app.playa.online.NetGate
+import app.playa.playback.VlcPlayer
+import app.playa.tagger.MusicBrainz
+import app.playa.tagger.TagWriter
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+
+@UnstableApi
+class PlayaApp : Application(), SingletonImageLoader.Factory {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    lateinit var settings: Settings; private set
+    lateinit var db: MusicDb; private set
+    lateinit var library: LocalLibrary; private set
+    lateinit var newPipeImport: NewPipeImport; private set
+    lateinit var appleImport: app.playa.importer.AppleMusicImport; private set
+    lateinit var musicBrainz: MusicBrainz; private set
+    lateinit var tagWriter: TagWriter; private set
+    lateinit var downloads: app.playa.download.Downloads; private set
+    lateinit var waveforms: app.playa.playback.Waveforms; private set
+    lateinit var lyrics: app.playa.lyrics.LyricsFinder; private set
+    lateinit var autoTagger: app.playa.tagger.AutoTagger; private set
+    lateinit var artists: app.playa.discover.Artists; private set
+    lateinit var releases: app.playa.discover.Releases; private set
+    /** Files in the library without MusicBrainz tags (null until counted), for the library's status line. */
+    val untaggedCount = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
+    /** uri + modified time → whether the file has a MusicBrainz ID, so unchanged files aren't read again. */
+    private val tagged = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    private suspend fun countUntagged() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val songs = library.library.value.songs
+        // Files Playa has just tagged changed inside; read them again.
+        tagged.keys.removeIf { it.substringBeforeLast('@') in tagWriter.written }
+        val todo = songs.filter { !tagged.containsKey("${it.uri}@${it.addedAt}") }
+        autoTagger.untaggedKeys(todo).let { missing -> todo.forEach { tagged["${it.uri}@${it.addedAt}"] = it.key !in missing } }
+        untaggedCount.value = songs.count { tagged["${it.uri}@${it.addedAt}"] == false }
+    }
+
+    /** How many files the last automatic tagging wrote (shown once as a message). */
+    val autoTagged = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    val player: VlcPlayer by lazy {
+        VlcPlayer(this).also {
+            app.playa.playback.Memory(it, app.playa.playback.QueueStore(this), db.dao(), scope).start()
+            app.playa.widget.PlayaWidget.follow(this, it)
+            // Streams you already own play from the file.
+            it.localFor = { t -> library.owned(t) }
+            app.playa.playback.Interruptions(this, it).start()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        settings = Settings(this, scope)
+        settings.offlineOnly.onEach { NetGate.offline = it }.launchIn(scope)
+        NetGate.offline = settings.offlineOnly.value
+        db = MusicDb.open(this)
+        library = LocalLibrary(this, scope) { settings.musicFolders.value }
+        library.oldTracks = { db.dao().oldLocalTracks() }
+        library.onRekey = { pairs -> pairs.forEach { (old, new) -> library.find(new)?.let { db.dao().rekey(old, it) } } }
+        newPipeImport = NewPipeImport(this, db.dao())
+        appleImport = app.playa.importer.AppleMusicImport(db.dao(), library)
+        newPipeImport.named = settings::prefixed; appleImport.named = settings::prefixed
+        musicBrainz = MusicBrainz { settings.mbContact.value }
+        tagWriter = TagWriter(this)
+        downloads = app.playa.download.Downloads(this, scope, settings, tagWriter) { library.refresh() }
+        autoTagger = app.playa.tagger.AutoTagger(musicBrainz, tagWriter, db.dao(), { settings.namingScript.value }, { settings.libraryFolder.value })
+        library.onFresh = { fresh ->
+            if (settings.autoTag.value && !settings.offlineOnly.value) {
+                val log = autoTagger.run(fresh)
+                settings.logAutoTag(log)
+                val done = log.count { it.startsWith("✓") }
+                if (done > 0) { autoTagged.value = done; library.refresh() }
+            }
+        }
+        artists = app.playa.discover.Artists(this, musicBrainz, tagWriter, library)
+        releases = app.playa.discover.Releases(this, scope, musicBrainz, artists, library, settings)
+        // After the scan: count untagged files, and (once a day) look for new releases.
+        library.onScanned = { countUntagged(); releases.check(force = false) }
+        // Every launch looks for new files (and tags them, if that's on).
+        library.refresh()
+        lyrics = app.playa.lyrics.LyricsFinder(this, tagWriter)
+        waveforms = app.playa.playback.Waveforms(this) { settings.streamWaveforms.value }
+    }
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = { NetGate.client }))
+                add(app.playa.ui.AudioArtFetcher.Factory(this@PlayaApp))
+            }
+            .build()
+
+    companion object { fun get(c: Context) = c.applicationContext as PlayaApp }
+}

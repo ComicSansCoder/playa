@@ -1,0 +1,252 @@
+package app.playa
+
+import android.Manifest
+import android.content.ComponentName
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.sharp.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import app.playa.playback.PlaybackService
+import app.playa.ui.*
+import app.playa.discover.Releases
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@UnstableApi
+class MainActivity : ComponentActivity() {
+    private var controller: ListenableFuture<MediaController>? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val black = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = black, navigationBarStyle = black)
+        val app = PlayaApp.get(this)
+        setContent { Root(app, openNowPlaying = intent?.getBooleanExtra(EXTRA_NOW_PLAYING, false) == true,
+            openReleases = intent?.getBooleanExtra(Releases.EXTRA_RELEASES, false) == true) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
+    }
+
+    override fun onStop() {
+        controller?.let(MediaController::releaseFuture); controller = null
+        super.onStop()
+    }
+
+    companion object { const val EXTRA_NOW_PLAYING = "now_playing" }
+}
+
+/** Short names for the selection bar's buttons. */
+private val QUICK_LABELS = mapOf("Add to playlist" to "+ Playlist", "Play next" to "Next", "Add to queue" to "Queue", "Add to library" to "Get",
+    "Tag with MusicBrainz" to "Tag", "Remove from playlist" to "Remove", "Delete files" to "Delete", "Star" to "★", "Unstar" to "☆", "Start mix" to "Mix")
+
+private val SECTIONS = listOf("Library", "Downloads", "Files", "History & Stats", "Settings")
+
+@UnstableApi
+@Composable
+private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean = false) {
+    val ui = rememberPlayerUi(app.player)
+    val nav = remember { Nav() }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var message by remember { mutableStateOf<String?>(null) }
+    // An Undo button on the message, for things that can be put back (queue and playlist removals).
+    var undo by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val actions = remember { Actions(app, nav, { message = it; undo = null }, { m, u -> message = m; undo = u }) }
+    val stars by app.db.dao().starKeys().collectAsState(emptyList())
+    LaunchedEffect(stars) { actions.stars = stars.toSet() }
+    val offline by app.settings.offlineOnly.collectAsState()
+    val tagged by app.autoTagged.collectAsState()
+    LaunchedEffect(tagged) { if (tagged > 0) { message = "Tagged $tagged new ${if (tagged == 1) "file" else "files"} with MusicBrainz (see Settings)"; app.autoTagged.value = 0 } }
+    // Opens where it was left.
+    val section by app.settings.lastSection.collectAsState()
+    var searching by rememberSaveable { mutableStateOf(false) }
+    val sheetScope = rememberCoroutineScope()
+    val sheet = remember { Sheet(sheetScope) }
+    LaunchedEffect(Unit) { if (openNowPlaying) sheet.pos.snapTo(0f); if (openReleases) nav.push(Route.Releases) }
+    val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); searching = false; nav.stack.clear() } }
+    var selMenu by remember { mutableStateOf(false) }
+    val accent by app.settings.accent.collectAsState()
+
+    val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) { notif.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    LaunchedEffect(ui.error) { ui.error?.let { message = it; ui.error = null } }
+    LaunchedEffect(message, undo) { if (message != null) { delay(if (undo != null) 5000 else 2600); message = null; undo = null } }
+    // Deleting asks here first; files in chosen folders have no trash, so it can't be undone.
+    var deleting by remember { mutableStateOf<List<app.playa.data.Track>?>(null) }
+    LaunchedEffect(actions.trashRequest) { actions.trashRequest?.let { deleting = it; actions.trashRequest = null } }
+    val deleteScope = rememberCoroutineScope()
+
+    BackHandler(menu.open || sheet.isOpen || nav.stack.isNotEmpty() || searching || actions.selection.active || section != "Library") {
+        when {
+            menu.open -> menu.open = false
+            actions.selection.active -> actions.selection.clear()
+            sheet.isOpen -> sheet.hide()
+            nav.stack.isNotEmpty() -> nav.pop()
+            searching -> searching = false
+            else -> app.settings.setLastSection("Library")
+        }
+    }
+
+    PlayaTheme(accent, section == "Settings" && nav.stack.isEmpty() && !searching) {
+        CompositionLocalProvider(LocalActions provides actions, LocalDither provides offline) {
+            Box(Modifier.fillMaxSize().background(P.paper)) {
+                Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                    Column(Modifier.padding(horizontal = 6.dp).padding(top = 2.dp)) {
+                        Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (actions.selection.active) {
+                                Box(Modifier.size(48.dp).tap { actions.selection.clear() }, contentAlignment = Alignment.Center) { Text("✕", style = Type.headline) }
+                                Text("${actions.selection.picks.size}", style = Type.masthead.copy(fontSize = 24.sp), maxLines = 1, modifier = Modifier.weight(1f))
+                                // The actions chosen in Settings as buttons; everything else under ⋮ (tap, or hold and slide).
+                                val all = selectionItems()
+                                val quick by app.settings.quickActions.collectAsState()
+                                val shown = quick.mapNotNull { q -> all.firstOrNull { it.first == q || (q == "Star" && it.first == "Unstar") } }
+                                shown.forEach { (label, run) -> LinkText(QUICK_LABELS[label] ?: label, color = P.ink) { run() } }
+                                MoreButton(all.filterNot { it in shown })
+                            } else {
+                                if (nav.top != null) Box(Modifier.size(48.dp).tap { nav.pop() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.ArrowBack, "Back", tint = P.ink) }
+                                // The title is the menu: tap it, or hold and slide to a section.
+                                Box(Modifier.weight(1f).padding(start = if (nav.top != null) 0.dp else 12.dp)) {
+                                    MenuTitle(menu) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)) {
+                                            Text(when { searching -> "Search"; section == "Library" -> "Playa"; else -> section },
+                                                style = if (nav.top != null) Type.masthead.copy(fontSize = 22.sp, color = P.graphite) else Type.masthead, maxLines = 1)
+                                            Text(" ▾", style = Type.body.copy(color = if (menu.open) P.accent else P.graphite))
+                                        }
+                                    }
+                                }
+                                Box(Modifier.size(48.dp).tap { searching = !searching; nav.stack.clear() }, contentAlignment = Alignment.Center) {
+                                    Icon(if (searching) Icons.Sharp.Close else Icons.Sharp.Search, "Search", tint = if (searching) P.accent else P.ink)
+                                }
+                            }
+                        }
+                        Rule(thick = true, modifier = Modifier.padding(horizontal = 12.dp))
+                    }
+                    Box(Modifier.weight(1f)) {
+                        val slide = with(LocalDensity.current) { 60.dp.roundToPx() }
+                        val key: Any = nav.top ?: if (searching) "Search" else section
+                        AnimatedContent(key to nav.stack.size, transitionSpec = {
+                            if (initialState.first is Route || targetState.first is Route) Motion.sharedX(targetState.second >= initialState.second, slide)
+                            else Motion.fadeThrough()
+                        }, contentKey = { it.first }, label = "page") { (k, _) ->
+                            when (k) {
+                                is Route.AlbumPage -> AlbumPage(k.id, ui)
+                                is Route.PlaylistPage -> PlaylistPage(k.id, ui)
+                                is Route.ArtistPage -> ArtistPage(k.name, ui)
+                                is Route.AutoPlaylist -> AutoPlaylistPage(k.kind, ui)
+                                Route.BulkTag -> BulkTagScreen()
+                                Route.Releases -> ReleasesPage(ui)
+                                is Route.Tagger -> TaggerScreen(k.tracks)
+                                "Search" -> SearchScreen(ui)
+                                "History & Stats" -> StatsScreen(ui)
+                                "Settings" -> SettingsScreen()
+                                "Files" -> FilesScreen()
+                                "Downloads" -> DownloadsScreen(ui)
+                                else -> LibraryScreen(ui)
+                            }
+                        }
+                        if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(Alignment.BottomCenter)) { message = null; undo = null }
+                        SectionMenuPanel(menu, if (searching) null else section, Modifier.padding(start = 12.dp))
+                    }
+                    PlayingBar(ui, sheet)
+                }
+                // Now Playing sits below the screen and slides up with the finger.
+                val vt = remember { androidx.compose.ui.input.pointer.util.VelocityTracker() }
+                Box(Modifier.fillMaxSize().onSizeChanged { sheet.heightPx = it.height.toFloat().coerceAtLeast(1f) }
+                    .then(if (sheet.isOpen) Modifier.pointerInput(Unit) {
+                        // Measured on this fixed layer, so the sheet tracks the finger one-to-one.
+                        detectVerticalDragGestures(
+                            onDragStart = { vt.resetTracking(); sheet.begin() },
+                            onDragEnd = { sheet.settle(vt.calculateVelocity().y) },
+                            onDragCancel = { sheet.settle(0f) },
+                        ) { c, dd -> vt.addPosition(c.uptimeMillis, c.position); sheet.drag(dd); c.consume() }
+                    } else Modifier)) {
+                    if (sheet.isOpen && ui.track != null) Box(Modifier.fillMaxSize().graphicsLayer { translationY = sheet.pos.value * size.height }) {
+                        NowPlaying(ui, sheet)
+                        // Messages (and their Undo) show over Now Playing too, e.g. after clearing the queue:
+                        // at the top, clear of the play controls.
+                        MessageBar(message, undo, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 48.dp)) { message = null; undo = null }
+                    }
+                }
+                AddToPlaylistPopup()
+                LibraryChoicePopup()
+                deleting?.let { list ->
+                    Popup({ deleting = null }) {
+                        Text(if (list.size == 1) "DELETE THIS FILE?" else "DELETE ${list.size} FILES?", style = Type.kicker)
+                        Text("They'll be removed from the phone for good. This can't be undone.", style = Type.body)
+                        Text(list.take(6).joinToString("\n") { it.title } + if (list.size > 6) "\n…" else "", style = Type.nameSmall, modifier = Modifier.padding(vertical = 6.dp))
+                        Row {
+                            LinkText("Delete") {
+                                deleting = null
+                                deleteScope.launch {
+                                    val failed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        list.count { t -> runCatching { app.tagWriter.delete(android.net.Uri.parse(t.uri)) }.getOrDefault(false) != true }
+                                    }
+                                    message = if (failed == 0) "Deleted" else "$failed couldn't be deleted"
+                                    app.library.rescan()
+                                }
+                            }
+                            LinkText("Cancel", color = P.graphite) { deleting = null }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Messages rise from the bottom edge and leave on their own. */
+@Composable
+private fun MessageBar(message: String?, undo: (() -> Unit)?, modifier: Modifier, dismiss: () -> Unit) {
+    var last by remember { mutableStateOf("") }
+    var lastUndo by remember { mutableStateOf<(() -> Unit)?>(null) }
+    if (message != null) { last = message; lastUndo = undo }
+    AnimatedVisibility(message != null, modifier,
+        enter = EnterTransition.None, exit = ExitTransition.None) {
+        Row(Modifier.padding(14.dp).fillMaxWidth().background(Color(0xFF141414)).border(0.5.dp, P.accent).tap(dismiss).padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(last, style = Type.body, modifier = Modifier.weight(1f).padding(vertical = 14.dp))
+            lastUndo?.let { u -> LinkText("Undo", Modifier.padding(horizontal = 8.dp)) { u(); dismiss() } }
+        }
+    }
+}
+

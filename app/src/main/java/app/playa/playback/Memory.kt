@@ -1,0 +1,65 @@
+package app.playa.playback
+
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import app.playa.data.MusicDao
+import app.playa.data.Play
+import app.playa.data.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Keeps the queue on disk and records listens for History & Stats.
+ * A listen counts after 30 seconds, or half the track if it's shorter than a minute.
+ */
+@UnstableApi
+class Memory(private val p: VlcPlayer, private val store: QueueStore, private val dao: MusicDao, private val scope: CoroutineScope) : Player.Listener {
+    private var current: Track? = null
+    private var lastPos = 0L
+    private var recorded = false
+
+    fun start() {
+        store.load()?.let { s ->
+            // Tracks saved under Android's old media addresses can't be opened with folder access.
+            val ok = s.tracks.filterNot { it.uri.startsWith("content://media/") }
+            if (ok.size == s.tracks.size) p.restore(s.tracks, s.index, s.positionMs, s.repeat, s.shuffle)
+            else if (ok.isNotEmpty()) p.restore(ok, 0, 0, s.repeat, s.shuffle)
+        }
+        current = p.currentTrack
+        p.addListener(this)
+        // While playing, note the position every few seconds so a closed app resumes close to where it was.
+        scope.launch {
+            while (true) {
+                delay(4000)
+                if (p.playWhenReady) { lastPos = p.currentPosition; maybeRecord(); save() }
+            }
+        }
+    }
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        val now = p.currentTrack
+        if (now?.key != current?.key || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+            maybeRecord()
+            current = now; lastPos = 0; recorded = false
+        } else lastPos = p.currentPosition
+        if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) save()
+    }
+
+    private fun maybeRecord() {
+        val t = current ?: return
+        if (recorded) return
+        val need = if (t.durationMs in 1 until 60_000) t.durationMs / 2 else 30_000
+        if (lastPos < need) return
+        recorded = true
+        val ms = lastPos
+        scope.launch(Dispatchers.IO) { dao.upsertTracks(listOf(t)); dao.insertPlay(Play(trackKey = t.key, at = System.currentTimeMillis(), ms = ms)) }
+    }
+
+    private fun save() {
+        val s = QueueStore.Saved(p.queueTracks, p.currentMediaItemIndex.coerceAtLeast(0), p.currentPosition, p.repeatMode, p.shuffleModeEnabled)
+        scope.launch(Dispatchers.IO) { runCatching { store.save(s) } }
+    }
+}

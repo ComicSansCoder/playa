@@ -100,6 +100,8 @@ data class Pick(
     val position: Int? = null,
     /** What starring this pick stars: "t:…", "al:…" or "pl:…". */
     val starKey: String? = null,
+    /** A stream not on the phone (it can be downloaded, not deleted). */
+    val stream: Boolean = false,
     /** For a playlist tile ("pl:12", "auto:most", "auto:folder:…"): what Pin and New art act on. */
     val listKey: String? = null,
 )
@@ -182,6 +184,18 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
 class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val undoable: (String, () -> Unit) -> Unit = { m, _ -> snack(m) }) {
     val selection = Selection()
     var addToPlaylist by mutableStateOf<List<Track>?>(null)
+    /** Streams are listed in the library (Settings), so they can be starred and renamed; kept current by the root. */
+    var streamsInLibrary by mutableStateOf(false)
+    /** A stream being renamed (see the root). */
+    var renaming by mutableStateOf<Track?>(null)
+
+    /** Copies a stream's page address. */
+    fun copyLink(t: Track) {
+        val cm = app.getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(t.title, t.uri))
+        snack("Link copied")
+    }
+
     /** Keys of everything starred; kept current by the root. */
     var stars by mutableStateOf<Set<String>>(emptySet())
     val player get() = app.player
@@ -502,8 +516,9 @@ fun TrackRow(
     val inPlaylist = (place as? RowPlace.InPlaylist)?.id
     val stored = (place as? RowPlace.InPlaylist)?.pos?.takeIf { it >= 0 } ?: index
     val local = a.isLocal(t)
-    val starKey = if (local) a.starKey(t) else null
-    val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey)
+    // Streams can be starred too while they're listed in the library.
+    val starKey = if (local || a.streamsInLibrary) a.starKey(t) else null
+    val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
     val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next), SwipeAction("Move to end", place.last))
@@ -537,7 +552,7 @@ fun TrackRow(
                 Text(t.title, style = Type.name.copy(color = if (playing) P.accent else P.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (sub != null) Text(sub, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Mark(local, starKey)
+            Mark(local, starKey, canStar = starKey != null)
             Text(if (t.durationMs > 0) fmt(t.durationMs) else "", style = Type.nameSmall, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 44.dp))
             trailing?.invoke()
         }
@@ -678,5 +693,32 @@ fun PlayShuffle(tracks: List<Track>, modifier: Modifier = Modifier, onPlay: () -
         }
         Btn("Play", Icons.Sharp.PlayArrow) { onPlay(); a.player.playTracks(tracks) }
         Btn("Shuffle", Icons.Sharp.Shuffle) { onPlay(); a.player.playTracks(tracks, tracks.indices.random(), shuffled = true) }
+    }
+}
+
+/** Renames a saved stream: its title and artist, kept if it's saved again from a search. */
+@Composable
+fun RenamePopup() {
+    val a = LocalActions.current
+    val t = a.renaming ?: return
+    var title by remember(t.key) { mutableStateOf(t.title) }
+    var artist by remember(t.key) { mutableStateOf(t.artist) }
+    val ok = title.isNotBlank()
+    fun save() {
+        if (!ok) return
+        val ti = title.trim(); val ar = artist.trim()
+        a.renaming = null
+        a.app.scope.launch { a.dao.renameStream(t, ti, ar) }
+        a.player.retitle(t.key, ti, ar)
+        a.snack("Renamed")
+    }
+    Popup({ a.renaming = null }) {
+        Text("RENAME", style = Type.kicker)
+        Field(title, { title = it }, "Title")
+        Field(artist, { artist = it }, "Artist", onSubmit = { save() })
+        Row {
+            LinkText("Save", enabled = ok) { save() }
+            LinkText("Cancel", color = P.graphite) { a.renaming = null }
+        }
     }
 }

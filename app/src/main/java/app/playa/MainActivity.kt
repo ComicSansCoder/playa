@@ -95,6 +95,9 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     val actions = remember { Actions(app, nav, { message = it; undo = null }, { m, u -> message = m; undo = u }) }
     val stars by app.db.dao().starKeys().collectAsState(emptyList())
     LaunchedEffect(stars) { actions.stars = stars.toSet() }
+    val libStreams by app.settings.libraryStreams.collectAsState()
+    val offlineNow by app.settings.offlineOnly.collectAsState()
+    LaunchedEffect(libStreams, offlineNow) { actions.streamsInLibrary = libStreams && !offlineNow }
     val offline by app.settings.offlineOnly.collectAsState()
     val tagged by app.autoTagged.collectAsState()
     LaunchedEffect(tagged) { if (tagged > 0) { message = "Tagged $tagged new ${if (tagged == 1) "file" else "files"} with MusicBrainz (see Settings)"; app.autoTagged.value = 0 } }
@@ -215,6 +218,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                 }
                 AddToPlaylistPopup()
                 LibraryChoicePopup()
+                RenamePopup()
                 deleting?.let { list ->
                     Popup({ deleting = null }) {
                         Text(if (list.size == 1) "DELETE THIS FILE?" else "DELETE ${list.size} FILES?", style = Type.kicker)

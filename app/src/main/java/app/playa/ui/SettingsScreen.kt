@@ -88,9 +88,11 @@ fun SettingsScreen() {
             Toggle("Waveforms for streams", streamWaves) { s.setStreamWaveforms(it) }
         }
 
-        Section("Home", "Order, playlists row") {
+        Section("Home", "Order, playlists row, streams") {
             Choice("Order", s.homeSort, listOf("A–Z", "Released")) { s.setHomeSort(it) }
             Toggle("Playlists row", s.playlistsOpen.collectAsState().value) { s.setPlaylistsOpen(it) }
+            Toggle("Saved streams in the library", s.libraryStreams.collectAsState().value,
+                "Streams saved in playlists show with your files, in search too, and can be starred and renamed. Not while offline only.") { s.setLibraryStreams(it) }
         }
 
         Section("Selecting", "Up to three buttons") {
@@ -113,7 +115,8 @@ fun SettingsScreen() {
                 Field(prefixEdit, { prefixEdit = it }, "Name prefix", Modifier.weight(1f), onSubmit = { s.setPlaylistPrefix(prefixEdit) })
                 LinkText("Save", enabled = prefixEdit != prefix) { s.setPlaylistPrefix(prefixEdit) }
             }
-            Row(verticalAlignment = Alignment.Top) { BackupLinks(); ImportLinks() }
+            // Backup and Import side by side; an import in progress shows on its own line below.
+            ImportLinks { BackupLinks() }
         }
 
         Section("Search and downloads", "Results, download, Wi-Fi") {

@@ -54,14 +54,15 @@ fun selectionItems(): List<Pair<String, () -> Unit>> {
             else add("Star" to { a.selection.clear(); a.setStar(stars, true) })
         }
         // Streams you don't own yet: adding them to the library means downloading with Seeker.
-        if (picks.any { it.starKey == null && it.playlistId == null }) add("Add to library" to run { a.addToLibrary(it) })
+        if (picks.any { it.stream || (it.starKey == null && it.playlistId == null) }) add("Add to library" to run { a.addToLibrary(it) })
+        if (picks.size == 1 && picks[0].stream && a.streamsInLibrary) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
         if (picks.size == 1 && picks[0].id.startsWith("t:")) add("Start mix" to run { it.firstOrNull()?.let(a::startMix) })
         add("Tag with MusicBrainz" to run { a.tag(it) })
         if (rows.isNotEmpty() && rows.size == picks.size) add("Remove from playlist" to {
             val byList = rows.groupBy { it.inPlaylist!! }; a.selection.clear()
             scope.launch { byList.forEach { (id, r) -> a.removeFromPlaylist(id, r.mapNotNull { it.position }) } }
         })
-        if (picks.none { it.playlistId != null } && picks.any { it.starKey != null }) add("Delete files" to run { a.trash(it) })
+        if (picks.none { it.playlistId != null } && picks.any { it.starKey != null && !it.stream }) add("Delete files" to run { a.trash(it) })
         val lists = picks.mapNotNull { it.listKey }
         if (lists.isNotEmpty() && lists.size == picks.size) {
             val pinned = a.app.settings.pinned.value

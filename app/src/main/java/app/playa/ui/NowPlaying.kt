@@ -203,7 +203,9 @@ private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit
     // The library is what's on the phone: a stream gets there by downloading it.
     if (!local) add("Add to library" to { a.addToLibrary(listOf(t)) })
     add((if (local) "Add to playlist" else "Add to online playlist") to { a.addToPlaylist = listOf(t) })
-    if (local) { val key = a.starKey(t); add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) }) }
+    if (local || a.streamsInLibrary) { val key = a.starKey(t); add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) }) }
+    if (t.isOnline) add("Copy link" to { a.copyLink(t) })
+    if (!local && a.streamsInLibrary) add("Rename" to { a.renaming = t })
     // A new mix from what's playing: replaces what comes next.
     add("Start mix" to { a.startMix(t) })
     if (full) {
@@ -415,15 +417,20 @@ private fun QueueList(ui: PlayerUi) {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Count and length on one line, even beside both buttons.
                 Text("${queue.size} · ${fmt(queue.sumOf { it.durationMs })}", style = Type.kicker.copy(color = P.graphite), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                // Everything after the playing track goes; Undo puts it back.
-                if (current < queue.size - 1) LinkText("Clear upcoming", color = P.graphite) {
-                    val from = ui.p.currentMediaItemIndex + 1
-                    val gone = ui.p.queueTracks.drop(from)
-                    if (gone.isEmpty()) return@LinkText
-                    ui.p.removeMediaItems(from, from + gone.size)
-                    a.undoable(if (gone.size == 1) "Cleared 1 upcoming track" else "Cleared ${gone.size} upcoming tracks") { ui.p.insert(from, gone) }
+                // Everything but the playing track goes, before and after it; Undo puts it all back.
+                if (queue.size > 1) LinkText("Clear", color = P.graphite) {
+                    val all = ui.p.queueTracks
+                    val cur = ui.p.currentMediaItemIndex.coerceIn(0, all.size - 1)
+                    val before = all.take(cur); val after = all.drop(cur + 1)
+                    if (after.isNotEmpty()) ui.p.removeMediaItems(cur + 1, all.size)
+                    if (before.isNotEmpty()) ui.p.removeMediaItems(0, cur)
+                    val n = before.size + after.size
+                    a.undoable(if (n == 1) "Cleared 1 track" else "Cleared $n tracks") {
+                        ui.p.insert(0, before); ui.p.insert(before.size + 1, after)
+                    }
                 }
-                LinkText("Save as playlist") { a.addToPlaylist = ui.p.queueTracks }
+                // To a new playlist or an existing one; songs already in it aren't added twice.
+                LinkText("Save") { a.addToPlaylist = ui.p.queueTracks.distinctBy { it.key } }
             }
         }
         itemsIndexed(rows, key = { _, r -> r.first }) { i, (_, t) ->

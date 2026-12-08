@@ -67,6 +67,10 @@ data class PlaylistSummary(val id: Long, val name: String, val count: Int, val c
 @Entity(tableName = "stars")
 data class Star(@PrimaryKey val key: String, val at: Long = System.currentTimeMillis())
 
+/** A stream's own name for it, chosen in Playa; kept over what the site calls it. */
+@Entity(tableName = "renames")
+data class Rename(@PrimaryKey val key: String, val title: String, val artist: String)
+
 /** Old: online tracks once saved to the library. Moved into an online playlist by the 3→4 migration; no longer used. */
 @Entity(tableName = "saved")
 data class Saved(@PrimaryKey val trackKey: String, val addedAt: Long = System.currentTimeMillis())
@@ -138,7 +142,26 @@ interface MusicDao {
     @Query("DELETE FROM plays") suspend fun clearPlays()
     @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE") suspend fun allPlaylists(): List<Playlist>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertTracks(tracks: List<Track>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertTracks(tracks: List<Track>)
+
+    /** Saves tracks' details; a stream renamed in Playa keeps its new name, whatever the site calls it. */
+    @Transaction
+    suspend fun upsertTracks(tracks: List<Track>) {
+        val renamed = HashMap<String, Rename>()
+        tracks.filter { it.isOnline }.map { it.key }.distinct().chunked(500).forEach { k -> renamesFor(k).forEach { renamed[it.key] = it } }
+        insertTracks(if (renamed.isEmpty()) tracks else tracks.map { t -> renamed[t.key]?.let { t.copy(title = it.title, artist = it.artist) } ?: t })
+    }
+
+    @Query("SELECT * FROM renames WHERE `key` IN (:keys)") suspend fun renamesFor(keys: List<String>): List<Rename>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putRename(r: Rename)
+    @Query("UPDATE tracks SET title = :title, artist = :artist WHERE `key` = :key") suspend fun retitle(key: String, title: String, artist: String)
+
+    /** Renames a stream everywhere Playa lists it (library, playlists, search, history). */
+    @Transaction
+    suspend fun renameStream(t: Track, title: String, artist: String) {
+        upsertTracks(listOf(t))
+        putRename(Rename(t.key, title, artist)); retitle(t.key, title, artist)
+    }
     @Insert suspend fun insertPlaylist(p: Playlist): Long
     @Insert suspend fun insertEntries(e: List<PlaylistEntry>)
     @Query("UPDATE playlists SET name = :name, modifiedAt = :at WHERE id = :id") suspend fun rename(id: Long, name: String, at: Long = System.currentTimeMillis())
@@ -180,7 +203,7 @@ interface MusicDao {
     }
 }
 
-@Database(entities = [Track::class, Playlist::class, PlaylistEntry::class, Saved::class, Play::class, Star::class], version = 5, exportSchema = false)
+@Database(entities = [Track::class, Playlist::class, PlaylistEntry::class, Saved::class, Play::class, Star::class, Rename::class], version = 6, exportSchema = false)
 abstract class MusicDb : RoomDatabase() {
     abstract fun dao(): MusicDao
 
@@ -226,6 +249,12 @@ abstract class MusicDb : RoomDatabase() {
                 db.execSQL("UPDATE playlists SET modifiedAt = createdAt")
             }
         }
-        fun open(ctx: Context) = Room.databaseBuilder(ctx, MusicDb::class.java, "music.db").addMigrations(V1_2, V2_3, V3_4, V4_5).build()
+        /** Streams can be renamed. */
+        private val V5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `renames` (`key` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, PRIMARY KEY(`key`))")
+            }
+        }
+        fun open(ctx: Context) = Room.databaseBuilder(ctx, MusicDb::class.java, "music.db").addMigrations(V1_2, V2_3, V3_4, V4_5, V5_6).build()
     }
 }

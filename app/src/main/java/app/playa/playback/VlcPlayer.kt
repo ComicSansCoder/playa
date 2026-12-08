@@ -191,6 +191,14 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     val queueTracks: List<Track> get() = queue.map { it.track }
     val currentTrack: Track? get() = queue.getOrNull(index)?.track
+
+    /** A stream was renamed: its places in the queue take the new name (main thread). */
+    fun retitle(key: String, title: String, artist: String) {
+        fun fix(l: MutableList<Entry>) = l.replaceAll { e -> if (e.track.key == key) Entry(e.uid, e.track.copy(title = title, artist = artist)) else e }
+        if (queue.none { it.track.key == key }) return
+        fix(queue); unshuffled?.let(::fix)
+        invalidateState()
+    }
     /** True while an online track is being resolved or is buffering. */
     val isBuffering: Boolean get() = state == STATE_BUFFERING
 
@@ -292,7 +300,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     /** Puts back [tracks] at [at] (undoing a removal from the queue). */
-    fun insert(at: Int, tracks: List<Track>) = addMediaItems(at.coerceIn(0, mediaItemCount), tracks.map { it.toItem() })
+    fun insert(at: Int, tracks: List<Track>) { if (tracks.isNotEmpty()) addMediaItems(at.coerceIn(0, mediaItemCount), tracks.map { it.toItem() }) }
 
     // ---------- SimpleBasePlayer ----------
 

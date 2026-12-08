@@ -103,9 +103,13 @@ fun LibraryScreen(ui: PlayerUi) {
             }
             return@Column
         }
-        LibraryFeed(lib.albums, lib.songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, shelf)
+        val songs by a.app.songs.collectAsState()
+        LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, shelf)
     }
 }
+
+/** YouTube's automatic channels are "Name - Topic": grouped under the name. */
+private val TOPIC = Regex("(?i)\\s*-\\s*topic$")
 
 private val PLAYLIST_SORTS = listOf("Played", "Modified", "A–Z")
 
@@ -118,7 +122,7 @@ private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolea
     // Starred: only albums (starred tracks have their own playlist).
     val rest = if (starredOnly) emptyList() else songs.filter { it.key !in inSquares }
     val albumArtist = all.associate { it.id to it.artist }
-    fun artistOf(t: Track) = if (t.album != null) albumArtist[t.albumId] ?: t.artist else t.artist
+    fun artistOf(t: Track) = if (t.isOnline) t.artist.replace(TOPIC, "").trim() else if (t.album != null) albumArtist[t.albumId] ?: t.artist else t.artist
     val looseOrder = compareBy<Track> { it.album == null }.thenBy { if (it.year > 0) it.year else 9999 }
         .thenBy { it.album?.lowercase() ?: "" }.thenBy { it.discNo }.thenBy { it.trackNo }.thenBy { it.title.lowercase() }
     return if (sort == "Released") {
@@ -311,10 +315,7 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
                 }.padding(horizontal = 10.dp, vertical = 10.dp))
             }
         }
-        im.progress?.let {
-            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
-            Text(it, style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
-        }
+        im.progress?.let { ImportProgress(it, Modifier.padding(horizontal = 18.dp)) }
         if (shelfOpen) {
             val sorted = remember(lists, sort) {
                 when (sort) {
@@ -324,7 +325,8 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
                 }
             }
             fun count(n: Int) = if (n == 1) "1 track" else "$n tracks"
-            val starredCount = lib.songs.count { "t:${it.key}" in a.stars }
+            val songs by app.songs.collectAsState()
+            val starredCount = songs.count { "t:${it.key}" in a.stars }
             val autos = buildList {
                 add(Triple("most", "Most played", most.size))
                 add(Triple("starred", "Starred tracks", starredCount))
@@ -339,7 +341,7 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
                     when {
                         k == "most" -> a.dao.mostPlayedOnce(50).map(a::localOf)
                         k.startsWith("folder:") -> inFolder(app.library.library.value.songs, k.removePrefix("folder:"))
-                        else -> app.library.library.value.songs.filter { "t:${it.key}" in a.stars }
+                        else -> app.songs.value.filter { "t:${it.key}" in a.stars }
                     }
                 }, listKey = "auto:$k"), Route.AutoPlaylist(k))
             }
@@ -371,10 +373,22 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
     }
 }
 
-/** Importing playlists (Apple Music link, links, NewPipe backup). Lives in Settings, Playlists. */
+/** An import under way: the buffering sign and what it's doing, on one line. */
+@Composable
+fun ImportProgress(text: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        PixelSpinner(Modifier.size(18.dp), P.accent)
+        Text(text, style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+    }
+}
+
+/**
+ * Importing playlists (Apple Music link, links, NewPipe backup). Lives in Settings, Playlists,
+ * after [leading] on the same line (the backup links).
+ */
 @UnstableApi
 @Composable
-fun ImportLinks() {
+fun ImportLinks(leading: @Composable () -> Unit = {}) {
     val a = LocalActions.current
     val app = a.app
     val ctx = LocalContext.current
@@ -410,16 +424,16 @@ fun ImportLinks() {
         importText(text, name)
     }
 
-    Row {
+    Column(Modifier.fillMaxWidth()) {
+    Row(verticalAlignment = Alignment.Top) {
+        leading()
         MenuButton("Import", listOf(
             "Link or links" to { pasting = true },
             "Links file (.txt)" to { txt.launch(arrayOf("text/*", "application/octet-stream")) },
             "NewPipe backup (.zip)" to { zip.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
         ), enabled = im.progress == null)
     }
-    im.progress?.let {
-        LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
-        Text(it, style = Type.meta)
+    im.progress?.let { ImportProgress(it) }
     }
     if (pasting) PastePopup { text, name -> pasting = false; if (text != null) importText(text, name) }
     im.result?.let { r ->

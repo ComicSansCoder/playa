@@ -69,7 +69,8 @@ fun SearchScreen(ui: PlayerUi) {
     val offlineOnly by settings.offlineOnly.collectAsState()
     val history by settings.searchHistory.collectAsState()
     val lib by a.app.library.library.collectAsState()
-    val saved by remember { a.dao.playlistStreams() }.collectAsState(emptyList())
+    // The library's songs: files, and saved streams when Settings list them in the library.
+    val songs by a.app.songs.collectAsState()
     val s = SearchState
     var query by s::query
     var submitted by s::submitted
@@ -132,16 +133,15 @@ fun SearchScreen(ui: PlayerUi) {
         if (q.isEmpty()) emptyList() else lib.albums.filter { q in it.name.lowercase() || q in it.artist.lowercase() }
             .sortedWith(compareBy({ !it.name.lowercase().startsWith(q) }, { it.artist.lowercase() }, { it.year }))
     }
-    val local = remember(query, lib.songs, localAlbums, saved, offlineOnly) {
+    val local = remember(query, songs, localAlbums) {
         val q = query.trim().lowercase()
         // Tracks of an album already listed above aren't repeated: the album opens to them.
         val shown = localAlbums.mapTo(HashSet()) { it.id }
         fun hit(t: Track) = listOfNotNull(t.title, t.artist, t.album).any { q in it.lowercase() }
         val order = compareBy<Track> { !it.title.lowercase().startsWith(q) }.thenBy { it.title.lowercase() }
         if (q.isEmpty()) emptyList()
-        else lib.songs.filter { t -> t.albumId !in shown && hit(t) }.sortedWith(order) +
-            // Then streams saved in playlists (not ones you have as files), unless offline only.
-            (if (offlineOnly) emptyList() else saved.filter { hit(it) && !a.isLocal(it) }.sortedWith(order))
+        // Files first, then saved streams (only there if the library includes them).
+        else songs.filter { t -> (t.isOnline || t.albumId !in shown) && hit(t) }.sortedWith(compareBy<Track> { it.isOnline }.then(order))
     }
 
     Column(Modifier.fillMaxSize()) {

@@ -1,5 +1,6 @@
 package app.playa
 
+import kotlinx.coroutines.flow.stateIn
 import android.app.Application
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
@@ -72,6 +73,16 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         }
     }
     val sleep by lazy { app.playa.playback.SleepTimer(player, scope) }
+
+    /**
+     * The library's songs: the files, and (if Settings say so, and not offline only) the streams
+     * saved in playlists that aren't on the phone as files.
+     */
+    val songs: kotlinx.coroutines.flow.StateFlow<List<app.playa.data.Track>> by lazy {
+        kotlinx.coroutines.flow.combine(library.library, db.dao().playlistStreams(), settings.libraryStreams, settings.offlineOnly) { lib, saved, on, off ->
+            if (!on || off) lib.songs else lib.songs + saved.filter { library.owned(it) == null }.distinctBy { it.key }
+        }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, library.library.value.songs)
+    }
     /** Sorts mixes by sound and lyrics while they play. */
     val smartMix by lazy { app.playa.discover.SmartMix(this) }
     /** Adjacent and wild-card tracks for the Discovery mix. */

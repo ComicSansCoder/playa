@@ -74,6 +74,11 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     val starredOnly = pref(kStarred, false)
     fun setStarredOnly(v: Boolean) = set(kStarred, v)
 
+    /** The library also lists streams saved in playlists (not when offline only); they can then be starred and renamed. */
+    private val kLibStreams = booleanPreferencesKey("library_streams")
+    val libraryStreams = pref(kLibStreams, false)
+    fun setLibraryStreams(v: Boolean) = set(kLibStreams, v)
+
     /** Recent searches, newest first. */
     private fun splitLines(s: String?) = s?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
     // Shown from memory, so a row goes the moment it's removed; saved behind.

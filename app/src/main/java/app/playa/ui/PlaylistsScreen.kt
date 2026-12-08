@@ -166,6 +166,7 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
     val a = LocalActions.current
     val lib by a.app.library.library.collectAsState()
     val most by a.dao.mostPlayed(50).collectAsState(emptyList())
+    val songs by a.app.songs.collectAsState()
     val weekAgo = remember { System.currentTimeMillis() - 7L * 24 * 3600_000 }
     val folder = kind.removePrefix("folder:").takeIf { kind.startsWith("folder:") }
     val tracks = when {
@@ -173,7 +174,7 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
         // From the library's status line: what arrived in the last seven days, newest first.
         kind == "new" -> lib.songs.filter { it.addedAt >= weekAgo }.sortedByDescending { it.addedAt }
         folder != null -> inFolder(lib.songs, folder)
-        else -> lib.songs.filter { "t:${it.key}" in a.stars }
+        else -> songs.filter { "t:${it.key}" in a.stars }
     }
     val name = autoName(kind)
     var sort by rememberSaveable(kind) { mutableStateOf(if (kind == "new") "Added" else "Custom") }

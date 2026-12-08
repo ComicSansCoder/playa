@@ -275,30 +275,6 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         addMediaItems(own(tracks).map { it.toItem() })
     }
 
-    /**
-     * Counts changes to the queue made through the player (by hand, or by anything but [arrange]),
-     * so a mix being sorted in the background can tell it's been edited and leave it alone.
-     */
-    var queueEdits = 0L; private set
-
-    /**
-     * Reorders the queue without anything being added or removed: the places after [after]
-     * held by tracks keyed in [ranked] are refilled in that order (see MixRanker.arrange).
-     * Not while shuffled: shuffle has its own order to keep.
-     */
-    fun arrange(ranked: List<String>, after: Int) {
-        if (shuffle || queue.isEmpty()) return
-        val order = app.playa.discover.MixRanker.arrange(queue.map { it.track.key }, after, ranked)
-        val byKey = HashMap<String, ArrayDeque<Entry>>()
-        queue.forEachIndexed { i, e -> if (i > after) byKey.getOrPut(e.track.key) { ArrayDeque() }.addLast(e) }
-        val cur = queue.getOrNull(index)
-        val next = queue.mapIndexed { i, e -> if (i <= after) e else byKey.getValue(order[i]).removeFirst() }
-        if (next.map { it.uid } == queue.map { it.uid }) return
-        queue = next.toMutableList()
-        index = cur?.let { queue.indexOf(it) }?.coerceAtLeast(0) ?: 0
-        invalidateState()
-    }
-
     /** Puts back [tracks] at [at] (undoing a removal from the queue). */
     fun insert(at: Int, tracks: List<Track>) { if (tracks.isNotEmpty()) addMediaItems(at.coerceIn(0, mediaItemCount), tracks.map { it.toItem() }) }
 
@@ -408,7 +384,6 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     override fun handleSetMediaItems(items: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
-        queueEdits++
         queue = entries(items).toMutableList(); unshuffled = null; shuffle = false
         index = if (startIndex == C.INDEX_UNSET) 0 else startIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
         handleStop()
@@ -417,7 +392,6 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     override fun handleAddMediaItems(at: Int, items: List<MediaItem>): ListenableFuture<*> {
-        queueEdits++
         val add = entries(items)
         val i = at.coerceIn(0, queue.size)
         queue.addAll(i, add)
@@ -427,7 +401,6 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     override fun handleRemoveMediaItems(from: Int, to: Int): ListenableFuture<*> {
-        queueEdits++
         val removingCurrent = index in from until to
         val removed = queue.subList(from, to).toList()
         queue.subList(from, to).clear()
@@ -441,7 +414,6 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     override fun handleMoveMediaItems(from: Int, to: Int, newIndex: Int): ListenableFuture<*> {
-        queueEdits++
         val cur = queue.getOrNull(index)
         val moved = queue.subList(from, to).toList()
         queue.subList(from, to).clear()

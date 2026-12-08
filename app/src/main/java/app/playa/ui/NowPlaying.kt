@@ -442,8 +442,6 @@ private fun QueueList(ui: PlayerUi) {
                 .onSizeChanged { rowH = it.height.coerceAtLeast(1) }
                 .background(if (lifted) Color(0xFF1A1A1A) else Color.Transparent)) {
                 TrackRow(t, queue, i, playing = i == current,
-                    // Why a Discovery mix track is there ("wild card: dub techno").
-                    sub = a.app.discovery.why[t.key]?.let { "${t.artist} · $it" } ?: t.artist,
                     place = RowPlace.InQueue(
                         remove = {
                             val at = index

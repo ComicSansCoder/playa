@@ -135,11 +135,6 @@ fun SettingsScreen() {
             Toggle("Sleep timer", s.sleepTimer.collectAsState().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
         }
 
-        Section("Mixes", "Sorting, wild cards") {
-            Toggle("Sort by sound and lyrics", s.smartMix.collectAsState().value) { s.setSmartMix(it) }
-            Choice("Discovery mix wild cards", s.wildCards, listOf("Fewer", "Some", "More")) { s.setWildCards(it) }
-        }
-
         Section("New releases", "From your artists") {
             Choice("Show releases from the last", s.releaseWeeks.asLabel(), listOf("1 week", "2 weeks", "3 weeks", "4 weeks")) { s.setReleaseWeeks(it.take(1).toInt()) }
             val notify by s.releaseNotify.collectAsState()

@@ -87,10 +87,6 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
             if (!on || off) lib.songs else lib.songs + saved.filter { library.owned(it) == null }.distinctBy { it.key }
         }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, library.library.value.songs)
     }
-    /** Sorts mixes by sound and lyrics while they play. */
-    val smartMix by lazy { app.playa.discover.SmartMix(this) }
-    /** Adjacent and wild-card tracks for the Discovery mix. */
-    val discovery by lazy { app.playa.discover.Discovery(this) }
 
     override fun onCreate() {
         super.onCreate()

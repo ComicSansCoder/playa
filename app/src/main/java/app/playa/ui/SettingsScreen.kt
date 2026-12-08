@@ -119,6 +119,10 @@ fun SettingsScreen() {
             ImportLinks { BackupLinks() }
         }
 
+        Section("Shared playlists", "Spotify and Apple Music keys") {
+            SharedKeys()
+        }
+
         Section("Search and downloads", "Results, download, Wi-Fi") {
             Toggle("Play only the tapped result", s.searchPlaysSingle.collectAsState().value) { s.setSearchPlaysSingle(it) }
             Choice("Download with", s.addVia, listOf("Ask", "Playa", "Seeker")) { s.setAddVia(it) }

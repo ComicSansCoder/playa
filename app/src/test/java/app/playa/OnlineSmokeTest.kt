@@ -37,3 +37,19 @@ class MixSmokeTest {
         println("[local] mix: " + runCatching { Online.mix(local) }.fold({ "${it.size} tracks; " + it.take(3).joinToString(" | ") { t -> t.title } }, { "FAIL ${Online.explain(it)}" }))
     }
 }
+
+class SharedSitesSmokeTest {
+    @Test fun readsPublicPlaylists() {
+        assumeTrue(System.getProperty("playa.online") == "true")
+        val sites = app.playa.importer.SharedSites { null }
+        for ((svc, url) in listOf(
+            "spotify" to "https://open.spotify.com/playlist/37i9dQZF1DX5Ejj0EkURtP",
+            "apple" to "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb",
+            "youtube" to "https://music.youtube.com/playlist?list=PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
+        )) {
+            val r = runCatching { sites.read(svc, url) }
+            println("[$svc] " + r.fold({ "name=${it.name} total=${it.total} songs=${it.songs?.size} tracks=${it.tracks?.size} art=${it.art?.take(60)} first=${(it.songs?.firstOrNull() ?: it.tracks?.firstOrNull())}" },
+                { "FAIL ${it.javaClass.simpleName}: ${it.message}" }))
+        }
+    }
+}

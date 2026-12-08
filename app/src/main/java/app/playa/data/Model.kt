@@ -71,6 +71,49 @@ data class Star(@PrimaryKey val key: String, val at: Long = System.currentTimeMi
 @Entity(tableName = "renames")
 data class Rename(@PrimaryKey val key: String, val title: String, val artist: String)
 
+/**
+ * A playlist that lives on Spotify, Apple Music or YouTube (Music), mirrored here and checked
+ * again whenever it's opened. Not part of the library: its own tables, so nothing that reads
+ * playlists (library, search, mixes, backups of playlists) sees it.
+ */
+@Entity(tableName = "shared_lists")
+data class SharedList(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** The playlist's address on its site (tidied: one per playlist). */
+    val url: String,
+    /** "spotify", "apple" or "youtube". */
+    val service: String,
+    val name: String,
+    /** The site's cover picture. */
+    val art: String? = null,
+    /** Songs the site says the playlist has (0 = it didn't say), and songs it listed for Playa. */
+    val total: Int = 0,
+    val listed: Int = 0,
+    /** Songs found nowhere, "Artist – Title" one per line. */
+    val missing: String = "",
+    val checkedAt: Long = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+    val playedAt: Long = 0,
+    /** Songs that arrived at checks since the playlist was last opened. */
+    val fresh: Int = 0,
+    /** Why the last check failed, if it did. */
+    val error: String? = null,
+    /** Read with the user's own key (the whole list) rather than the public page. */
+    val keyed: Boolean = false,
+)
+
+@Entity(
+    tableName = "shared_entries",
+    primaryKeys = ["listId", "position"],
+    foreignKeys = [ForeignKey(entity = SharedList::class, parentColumns = ["id"], childColumns = ["listId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("trackKey")],
+)
+data class SharedEntry(val listId: Long, val position: Int, val trackKey: String)
+
+/** What a song on Spotify or Apple Music was found as ([trackKey] null: found nowhere, at [at]). */
+@Entity(tableName = "shared_matches", primaryKeys = ["service", "songId"])
+data class SharedMatch(val service: String, val songId: String, val trackKey: String?, val at: Long = System.currentTimeMillis())
+
 /** Old: online tracks once saved to the library. Moved into an online playlist by the 3→4 migration; no longer used. */
 @Entity(tableName = "saved")
 data class Saved(@PrimaryKey val trackKey: String, val addedAt: Long = System.currentTimeMillis())
@@ -103,6 +146,34 @@ interface MusicDao {
     suspend fun mostPlayedOnce(n: Int): List<Track>
     @Query("DELETE FROM tracks WHERE `key` = :key") suspend fun deleteTrack(key: String)
     @Query("SELECT * FROM tracks WHERE `key` = :key") suspend fun track(key: String): Track?
+
+    // ---- Shared playlists ----
+    @Query("SELECT * FROM shared_lists ORDER BY name COLLATE NOCASE") fun sharedLists(): Flow<List<SharedList>>
+    @Query("SELECT * FROM shared_lists") suspend fun sharedListsOnce(): List<SharedList>
+    @Query("SELECT * FROM shared_lists WHERE id = :id") fun sharedListFlow(id: Long): Flow<SharedList?>
+    @Query("SELECT * FROM shared_lists WHERE id = :id") suspend fun sharedList(id: Long): SharedList?
+    @Insert suspend fun insertShared(l: SharedList): Long
+    @Update suspend fun updateShared(l: SharedList)
+    @Query("DELETE FROM shared_lists WHERE id = :id") suspend fun deleteShared(id: Long)
+    @Query("UPDATE shared_lists SET fresh = 0 WHERE id = :id") suspend fun seenShared(id: Long)
+    @Query("UPDATE shared_lists SET playedAt = :at WHERE id = :id") suspend fun playedShared(id: Long, at: Long = System.currentTimeMillis())
+    @Query("SELECT t.* FROM shared_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.listId = :id ORDER BY e.position")
+    fun sharedTracks(id: Long): Flow<List<Track>>
+    @Query("SELECT t.* FROM shared_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.listId = :id ORDER BY e.position")
+    suspend fun sharedTracksOnce(id: Long): List<Track>
+    @Query("SELECT trackKey FROM shared_entries WHERE listId = :id ORDER BY position") suspend fun sharedKeys(id: Long): List<String>
+    @Query("DELETE FROM shared_entries WHERE listId = :id") suspend fun clearShared(id: Long)
+    @Insert suspend fun insertSharedEntries(e: List<SharedEntry>)
+    /** A check's result: the list's details and exactly the songs the site lists, in its order. */
+    @Transaction
+    suspend fun mirror(l: SharedList, tracks: List<Track>) {
+        upsertTracks(tracks.distinctBy { it.key })
+        clearShared(l.id)
+        tracks.chunked(500).forEachIndexed { c, part -> insertSharedEntries(part.mapIndexed { i, t -> SharedEntry(l.id, c * 500 + i, t.key) }) }
+        updateShared(l)
+    }
+    @Query("SELECT * FROM shared_matches WHERE service = :service AND songId IN (:ids)") suspend fun sharedMatches(service: String, ids: List<String>): List<SharedMatch>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSharedMatches(m: List<SharedMatch>)
 
     /** Moves everything that pointed at [old] (playlists, history) over to [new]. */
     @Transaction
@@ -203,7 +274,8 @@ interface MusicDao {
     }
 }
 
-@Database(entities = [Track::class, Playlist::class, PlaylistEntry::class, Saved::class, Play::class, Star::class, Rename::class], version = 6, exportSchema = false)
+@Database(entities = [Track::class, Playlist::class, PlaylistEntry::class, Saved::class, Play::class, Star::class, Rename::class,
+    SharedList::class, SharedEntry::class, SharedMatch::class], version = 7, exportSchema = false)
 abstract class MusicDb : RoomDatabase() {
     abstract fun dao(): MusicDao
 
@@ -255,6 +327,15 @@ abstract class MusicDb : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `renames` (`key` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, PRIMARY KEY(`key`))")
             }
         }
-        fun open(ctx: Context) = Room.databaseBuilder(ctx, MusicDb::class.java, "music.db").addMigrations(V1_2, V2_3, V3_4, V4_5, V5_6).build()
+        /** Shared playlists (from Spotify, Apple Music, YouTube), kept apart from the library's. */
+        private val V6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `shared_lists` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `url` TEXT NOT NULL, `service` TEXT NOT NULL, `name` TEXT NOT NULL, `art` TEXT, `total` INTEGER NOT NULL, `listed` INTEGER NOT NULL, `missing` TEXT NOT NULL, `checkedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `playedAt` INTEGER NOT NULL, `fresh` INTEGER NOT NULL, `error` TEXT, `keyed` INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `shared_entries` (`listId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `trackKey` TEXT NOT NULL, PRIMARY KEY(`listId`, `position`), FOREIGN KEY(`listId`) REFERENCES `shared_lists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_shared_entries_trackKey` ON `shared_entries` (`trackKey`)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `shared_matches` (`service` TEXT NOT NULL, `songId` TEXT NOT NULL, `trackKey` TEXT, `at` INTEGER NOT NULL, PRIMARY KEY(`service`, `songId`))")
+            }
+        }
+        fun open(ctx: Context) = Room.databaseBuilder(ctx, MusicDb::class.java, "music.db").addMigrations(V1_2, V2_3, V3_4, V4_5, V5_6, V6_7).build()
     }
 }

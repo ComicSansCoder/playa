@@ -29,6 +29,7 @@ import app.playa.data.PlaylistSummary
 import app.playa.data.Track
 import app.playa.importer.ImportResult
 import app.playa.importer.AppleMusicImport
+import app.playa.importer.SharedSync
 import app.playa.online.Online
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.Dispatchers
@@ -80,16 +81,6 @@ fun LibraryScreen(ui: PlayerUi) {
     fun tick() = haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            StatusLine(lib, Modifier.weight(1f))
-            val sort = if (homeSort in HOME_SORTS) homeSort else HOME_SORTS[0]
-            Text("↕ $sort", style = Type.action.copy(color = P.ink), modifier = Modifier.tap {
-                tick(); s.setHomeSort(HOME_SORTS[(HOME_SORTS.indexOf(sort) + 1) % HOME_SORTS.size])
-            }.padding(horizontal = 8.dp, vertical = 10.dp))
-            Text(if (starredOnly) "★" else "☆", style = Type.body.copy(color = if (starredOnly) P.accent else P.graphite, fontSize = 18.sp),
-                modifier = Modifier.tap { tick(); s.setStarredOnly(!starredOnly) }.padding(horizontal = 8.dp, vertical = 10.dp))
-        }
-        Rule()
         lib.scanning?.let { (d, n) ->
             LinearProgressIndicator(progress = { if (n == 0) 0f else d / n.toFloat() }, modifier = Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
             Text("Reading $d of $n new files", style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
@@ -104,7 +95,7 @@ fun LibraryScreen(ui: PlayerUi) {
             androidx.compose.runtime.snapshotFlow { feedState.isScrollInProgress }.collect { if (it) expanded = false }
         }
         val shelf: @Composable () -> Unit = {
-            HomeShelf(playlistSort, starredOnly, tab, expanded) { t ->
+            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded) { t ->
                 tick()
                 val open = !(t == tab && expanded)
                 expanded = open
@@ -129,6 +120,7 @@ fun LibraryScreen(ui: PlayerUi) {
 private val TOPIC = Regex("(?i)\\s*-\\s*topic$")
 
 private val PLAYLIST_SORTS = listOf("Played", "Modified", "A–Z")
+val SHARED_SORTS = listOf("Played", "Added", "A–Z")
 
 /** What a group of the feed holds before any album is opened. */
 private class FeedGroup(val albums: List<Album>, val loose: List<Track>)
@@ -295,7 +287,7 @@ private object ImportState {
  */
 @UnstableApi
 @Composable
-private fun HomeShelf(sort: String, starredOnly: Boolean, tab: String, expanded: Boolean, onTab: (String) -> Unit) {
+private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, onTab: (String) -> Unit) {
     val a = LocalActions.current
     val app = a.app
     // Null until the database answers, so the row isn't drawn with only the automatic lists and
@@ -324,17 +316,26 @@ private fun HomeShelf(sort: String, starredOnly: Boolean, tab: String, expanded:
             HomeTab("SHARED", tab == "Shared", expanded, dot = sharedNew) { onTab("Shared") }
             Spacer(Modifier.weight(1f))
             if (sharedOpen) LinkText("Import") { importing = true }
-            if (shelfOpen) {
-                MenuButton("New", listOf(
-                        "◆ Library playlist" to { creating = false },
-                        "◇ Online playlist" to { creating = true },
-                    ))
-                val now = if (sort in PLAYLIST_SORTS) sort else PLAYLIST_SORTS[0]
-                Text("↕ $now", style = Type.action.copy(color = P.ink), modifier = Modifier.tap {
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
-                    app.settings.setPlaylistSort(PLAYLIST_SORTS[(PLAYLIST_SORTS.indexOf(now) + 1) % PLAYLIST_SORTS.size])
-                }.padding(horizontal = 10.dp, vertical = 10.dp))
+            if (shelfOpen) MenuButton("New", listOf(
+                    "◆ Library playlist" to { creating = false },
+                    "◇ Online playlist" to { creating = true },
+                ))
+            // One sort button for what's showing: the open tab's lists, or the library when both are folded.
+            val sharedSort by app.settings.sharedSort.collectAsState()
+            val (sorts, current, setSort) = when {
+                shelfOpen -> Triple(PLAYLIST_SORTS, sort, app.settings::setPlaylistSort)
+                sharedOpen -> Triple(SHARED_SORTS, sharedSort, app.settings::setSharedSort)
+                else -> Triple(HOME_SORTS, homeSort, app.settings::setHomeSort)
             }
+            val now = if (current in sorts) current else sorts[0]
+            Text("↕ $now", style = Type.action.copy(color = P.ink), maxLines = 1, modifier = Modifier.tap {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+                setSort(sorts[(sorts.indexOf(now) + 1) % sorts.size])
+            }.padding(start = 8.dp, end = 4.dp, top = 10.dp, bottom = 10.dp))
+            Text(if (starredOnly) "★" else "☆", style = Type.body.copy(color = if (starredOnly) P.accent else P.graphite, fontSize = 18.sp), modifier = Modifier.tap {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+                app.settings.setStarredOnly(!starredOnly)
+            }.padding(horizontal = 6.dp, vertical = 10.dp))
         }
         im.progress?.let { ImportProgress(it, Modifier.padding(horizontal = 18.dp)) }
         if (shelfOpen) {
@@ -433,7 +434,9 @@ fun ImportLinks(leading: @Composable () -> Unit = {}) {
         app.scope.launch {
             try {
                 val apple = AppleMusicImport.linkIn(text)
+                val spotify = SharedSync.SPOTIFY.find(text)?.value
                 im.result = if (apple != null) app.appleImport.import(apple, name) { d, n -> im.progress = "Finding songs  $d / $n" }
+                else if (spotify != null) app.shared.importPlaylist(spotify, name, app.settings::prefixed) { d, n -> im.progress = "Finding songs  $d / $n" }
                 else app.newPipeImport.importLinks(text, name.ifBlank { "Imported" }) { d, n -> im.progress = "Looking up links  $d / $n" }
             } catch (e: Exception) { a.snack(Online.explain(e)) }
             im.progress = null
@@ -472,7 +475,7 @@ fun ImportLinks(leading: @Composable () -> Unit = {}) {
     im.result?.let { r ->
         Popup({ im.result = null }) {
             Text(if (r.playlists == 1) "IMPORTED 1 PLAYLIST" else "IMPORTED ${r.playlists} PLAYLISTS", style = Type.kicker)
-            Text("${r.tracks} tracks" + if (r.skipped.isEmpty()) "" else " · ${r.skipped.size} not found", style = Type.body)
+            Text("${r.tracks} tracks" + (if (r.skipped.isEmpty()) "" else " · ${r.skipped.size} not found") + (r.note?.let { " · $it" } ?: ""), style = Type.body)
             if (r.skipped.isNotEmpty()) Text(r.skipped.take(12).joinToString("\n") + if (r.skipped.size > 12) "\n…" else "", style = Type.nameSmall)
         }
     }
@@ -627,26 +630,4 @@ fun rememberAddFolder(): () -> Unit {
         a.app.library.refresh()
     }
     return { pick.launch(null) }
-}
-
-/**
- * One line under the tabs saying what's waiting: new music this week (tap for it, newest first)
- * and files without MusicBrainz tags (tap to review tagging). Hidden when there's nothing to say.
- */
-@UnstableApi
-@Composable
-private fun StatusLine(lib: app.playa.data.Library, modifier: Modifier = Modifier) {
-    val a = LocalActions.current
-    val untagged by a.app.untaggedCount.collectAsState()
-    val weekAgo = System.currentTimeMillis() - 7L * 24 * 3600_000
-    val fresh = remember(lib.songs) { lib.songs.count { it.addedAt >= weekAgo } }
-    val toTag = untagged ?: 0
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        if (fresh == 0 && toTag == 0) Text("${lib.songs.size} tracks", style = Type.meta, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
-        if (fresh > 0) Text("$fresh new this week", style = Type.meta.copy(color = P.accent), modifier = Modifier.tap {
-            a.nav.push(Route.AutoPlaylist("new"))
-        }.padding(horizontal = 4.dp, vertical = 8.dp))
-        if (fresh > 0 && toTag > 0) Text("·", style = Type.meta)
-        if (toTag > 0) Text("$toTag to tag", style = Type.meta.copy(color = P.accent), modifier = Modifier.tap { a.nav.push(Route.BulkTag) }.padding(horizontal = 4.dp, vertical = 8.dp))
-    }
 }

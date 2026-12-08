@@ -265,6 +265,14 @@ interface MusicDao {
         return tracks.size - fresh.size
     }
 
+    /** The playlists that hold [key]. */
+    @Query("SELECT DISTINCT playlistId FROM playlist_entries WHERE trackKey = :key")
+    suspend fun playlistsWith(key: String): List<Long>
+
+    /** A playlist's track keys in order, including any whose track row is missing. */
+    @Query("SELECT trackKey FROM playlist_entries WHERE playlistId = :id ORDER BY position")
+    suspend fun orderedKeys(id: Long): List<String>
+
     /** Rewrites a playlist's order, used after removing or moving an entry. */
     @Transaction
     suspend fun replaceEntries(id: Long, keys: List<String>) {

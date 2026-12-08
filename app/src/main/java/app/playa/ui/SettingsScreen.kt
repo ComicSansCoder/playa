@@ -64,6 +64,7 @@ fun SettingsScreen() {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
         Toggle("Offline only", offline) { s.setOffline(it) }
+        Toggle("Streams in library", s.libraryStreams.collectAsState().value) { s.setLibraryStreams(it) }
         Rule()
 
         Section("Look", "Accent, art, sheen, edge scroll") {
@@ -88,11 +89,9 @@ fun SettingsScreen() {
             Toggle("Waveforms for streams", streamWaves) { s.setStreamWaveforms(it) }
         }
 
-        Section("Home", "Order, playlists row, streams") {
+        Section("Home", "Order, playlists row") {
             Choice("Order", s.homeSort, listOf("A–Z", "Released")) { s.setHomeSort(it) }
             Toggle("Playlists row", s.playlistsOpen.collectAsState().value) { s.setPlaylistsOpen(it) }
-            Toggle("Saved streams in the library", s.libraryStreams.collectAsState().value,
-                "Streams saved in playlists show with your files, in search too, and can be starred and renamed. Not while offline only.") { s.setLibraryStreams(it) }
         }
 
         Section("Selecting", "Up to three buttons") {
@@ -126,20 +125,19 @@ fun SettingsScreen() {
         Section("Search and downloads", "Results, download, Wi-Fi") {
             Toggle("Play only the tapped result", s.searchPlaysSingle.collectAsState().value) { s.setSearchPlaysSingle(it) }
             Choice("Download with", s.addVia, listOf("Ask", "Playa", "Seeker")) { s.setAddVia(it) }
-            Choice("Format", s.downloadFormat, listOf("M4A", "Best"), "Best is often Opus, which can't be tagged.") { s.setDownloadFormat(it) }
-            Toggle("Wi-Fi only", s.wifiOnly.collectAsState().value, "Downloads and stream waveforms") { s.setWifiOnly(it) }
+            Choice("Format", s.downloadFormat, listOf("M4A", "Best")) { s.setDownloadFormat(it) }
+            Toggle("Wi-Fi only", s.wifiOnly.collectAsState().value) { s.setWifiOnly(it) }
         }
 
         Section("Playback", "ReplayGain, equaliser, sleep timer") {
             Choice("ReplayGain", s.replayGain, listOf("Off", "Track", "Album")) { s.setReplayGain(it) }
             Choice("Equaliser", s.equalizer, listOf("Off") + a.app.player.equalizerPresets) { s.setEqualizer(it) }
-            Toggle("Sleep timer", s.sleepTimer.collectAsState().value, "In Now Playing's + menu") { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
+            Toggle("Sleep timer", s.sleepTimer.collectAsState().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
         }
 
         Section("Mixes", "Sorting, wild cards") {
-            Toggle("Sort by sound and lyrics", s.smartMix.collectAsState().value,
-                "Closest first, sorted while the mix plays. Listens to 30 s of each stream; with Wi-Fi only, lyrics alone without Wi-Fi") { s.setSmartMix(it) }
-            Choice("Discovery mix wild cards", s.wildCards, listOf("Fewer", "Some", "More"), "Tracks from loosely related artists and from genres you don't play") { s.setWildCards(it) }
+            Toggle("Sort by sound and lyrics", s.smartMix.collectAsState().value) { s.setSmartMix(it) }
+            Choice("Discovery mix wild cards", s.wildCards, listOf("Fewer", "Some", "More")) { s.setWildCards(it) }
         }
 
         Section("New releases", "From your artists") {
@@ -176,7 +174,7 @@ fun SettingsScreen() {
             val autoTag by s.autoTag.collectAsState()
             val log by s.autoTagLog.collectAsState()
             LinkText("Tag untagged files") { a.nav.push(Route.BulkTag) }
-            Toggle("Tag new files on start", autoTag, "Near-certain matches only") { s.setAutoTag(it) }
+            Toggle("Tag new files on start", autoTag) { s.setAutoTag(it) }
             if (log.isNotBlank()) {
                 var all by remember { mutableStateOf(false) }
                 val lines = log.lines()

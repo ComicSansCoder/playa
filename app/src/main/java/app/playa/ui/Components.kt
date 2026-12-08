@@ -234,6 +234,19 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
     }
     /** Streams waiting for "Playa or Seeker?" (see the root). */
     var libraryChoice by mutableStateOf<List<Track>?>(null)
+    /** A library stream swiped left: Playa, Seeker, or out of the library (see the root). */
+    var streamChoice by mutableStateOf<Track?>(null)
+
+    /** Takes a stream out of every playlist it's in, which takes it out of the library. Undoable. */
+    suspend fun removeStream(t: Track) {
+        val ids = dao.playlistsWith(t.key)
+        if (ids.isEmpty()) return snack("It isn't in any playlist")
+        val before = ids.associateWith { dao.orderedKeys(it) }
+        before.forEach { (id, keys) -> dao.replaceEntries(id, keys.filter { it != t.key }) }
+        undoable(if (ids.size == 1) "Removed from playlist and library" else "Removed from ${ids.size} playlists and library") {
+            app.scope.launch { before.forEach { (id, keys) -> dao.replaceEntries(id, keys) } }
+        }
+    }
 
     /** Saves streams as files with NewPipe; progress is in the Downloads section. */
     fun downloadInApp(t: List<Track>) {
@@ -448,6 +461,8 @@ fun SwipeRow(lead: List<SwipeAction>, trail: SwipeAction?, content: @Composable 
 sealed interface RowPlace {
     data object Library : RowPlace
     data object Search : RowPlace
+    /** A shared playlist's song: it follows the site, so it can't be removed here. */
+    data object Shared : RowPlace
     /** [pos] is the row's place in the stored playlist when the page is sorted differently. */
     data class InPlaylist(val id: Long, val pos: Int = -1) : RowPlace
     /** A row of the queue: swipes move it ([next], [last]) or take it out ([remove]). */
@@ -530,9 +545,10 @@ fun TrackRow(
         is RowPlace.InQueue -> SwipeAction("Remove from queue", place.remove)
         is RowPlace.InPlaylist -> SwipeAction("Remove from playlist") { scope.launch { a.removeFromPlaylist(place.id, listOf(stored)) } }
         // A stream you don't have yet: right to left gets it (Seeker searches for it).
-        RowPlace.Search -> if (!local) SwipeAction("Add to library") { a.addToLibrary(listOf(t)) } else null
+        RowPlace.Search, RowPlace.Shared -> if (!local) SwipeAction("Add to library") { a.addToLibrary(listOf(t)) } else null
+        // A stream in the library: right to left asks Playa, Seeker, or take it out of the library.
         // Files on the phone are never deleted by a swipe; that's in the long-press menu only.
-        else -> null
+        RowPlace.Library -> if (!local && t.isOnline) SwipeAction("Download") { a.streamChoice = t } else null
     }
     SwipeRow(lead, trail) {
         Row(
@@ -668,6 +684,25 @@ fun LibraryChoicePopup() {
             LinkText("Playa", Modifier.weight(1f)) { dismiss(); a.downloadInApp(t) }
             LinkText("Seeker", Modifier.weight(1f)) { dismiss(); a.soulseek(t) }
         }
+    }
+}
+
+/** A library stream swiped left: download it with Playa or Seeker, or take it out of its playlists. */
+@UnstableApi
+@Composable
+fun StreamChoicePopup() {
+    val a = LocalActions.current
+    val t = a.streamChoice ?: return
+    val dismiss = { a.streamChoice = null }
+    val scope = rememberCoroutineScope()
+    Popup(dismiss) {
+        Text("DOWNLOAD", style = Type.kicker)
+        Text(t.title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(t.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        LinkText("Playa") { dismiss(); a.downloadInApp(listOf(t)) }
+        LinkText("Seeker") { dismiss(); a.soulseek(listOf(t)) }
+        LinkText("Remove from playlist & library") { dismiss(); scope.launch { a.removeStream(t) } }
+        LinkText("Cancel", color = P.graphite) { dismiss() }
     }
 }
 

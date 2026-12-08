@@ -67,7 +67,7 @@ fun StatsScreen(ui: PlayerUi) {
             Text("$plays plays", style = Type.meta)
         }
         item { Kicker("Top tracks") }
-        if (topTracks.isEmpty()) item { Text("Nothing yet. Tracks count once they've played for 30 seconds.", style = Type.deck) }
+        if (topTracks.isEmpty()) item { Text("Nothing yet.", style = Type.deck) }
         itemsIndexed(topTracks, key = { _, r -> "tt:" + r.track.key }) { i, r ->
             Row(Modifier.fillMaxWidth().tap { a.play(topTracks.map { it.track }, i) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${i + 1}", style = Type.meta, modifier = Modifier.width(26.dp))

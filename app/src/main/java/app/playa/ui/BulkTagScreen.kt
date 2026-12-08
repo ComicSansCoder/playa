@@ -79,14 +79,11 @@ fun BulkTagScreen() {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
         item {
             Text("Tag untagged files", style = Type.headline)
-            Text("Files without MusicBrainz tags are matched, then renamed and moved by your naming script. You check every change first; nothing is written until you press Save.",
-                style = Type.deck)
         }
         when (b.stage) {
             "idle" -> item {
-                if (offline) Text("Offline only is on. Turn it off in Settings to look things up on MusicBrainz.", style = Type.deck.copy(color = P.accent))
+                if (offline) Text("Offline only is on.", style = Type.deck.copy(color = P.accent))
                 LinkText("Find untagged files", enabled = !offline) { find() }
-                Text("MusicBrainz allows one lookup a second, so a large library takes a few minutes. You can leave this page meanwhile.", style = Type.meta)
             }
             "reading", "matching", "saving" -> item {
                 LinearProgressIndicator(progress = { b.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(2.dp), color = P.accent, trackColor = P.hairline)

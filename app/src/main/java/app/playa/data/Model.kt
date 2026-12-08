@@ -124,6 +124,10 @@ interface MusicDao {
     @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = :id ORDER BY e.position")
     fun playlistTracks(id: Long): Flow<List<Track>>
 
+    /** Every stream saved in any playlist, for search. */
+    @Query("SELECT DISTINCT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE t.`key` LIKE 'web:%'")
+    fun playlistStreams(): Flow<List<Track>>
+
     @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = :id ORDER BY e.position")
     suspend fun playlistTracksOnce(id: Long): List<Track>
 

@@ -27,6 +27,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, PlayaApp.get(this).player)
             .setSessionActivity(open)
+            .setCallback(SessionGuard())
             .setBitmapLoader(GatedBitmapLoader(this, DataSourceBitmapLoader.Builder(this).build()))
             .build()
     }

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -19,11 +21,10 @@ android {
     buildTypes {
         release {
             // R8 shrinks the code; proguard-rules.pro keeps what is reached by reflection or JNI.
-            // Signed with the local debug key so it installs without a separate keystore.
+            // Left unsigned here: signRelease (below) signs it with the release key.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
     buildFeatures { compose = true }
@@ -72,4 +73,46 @@ dependencies {
     testImplementation("org.json:json:20250517")
 
     testImplementation("junit:junit:4.13.2")
+}
+
+/*
+ * Release signing, outside AGP because AGP can't sign with a key-rotation lineage.
+ * Playa used to be signed with the debug key; the lineage says the release key replaces it, so
+ * the new APK installs as an update (data and folder access kept), and an APK signed only with
+ * the debug key can no longer replace it. The key, its password and the lineage live outside the
+ * repo, in the folder named by keystore.properties (default ~/android-dev/playa-signing).
+ */
+val signingProps = file(providers.gradleProperty("playa.signing").getOrElse("${System.getProperty("user.home")}/android-dev/playa-signing/keystore.properties"))
+
+fun buildTool(name: String) = androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("build-tools").listFiles()!!
+    .filter { it.resolve("apksigner").exists() }.maxBy { it.name }.resolve(name).path
+val releaseDir = layout.buildDirectory.dir("outputs/apk/release")
+
+val alignRelease by tasks.registering(Exec::class) {
+    val unsigned = releaseDir.map { it.file("app-release-unsigned.apk") }
+    val aligned = releaseDir.map { it.file("app-release-aligned.apk") }
+    inputs.file(unsigned); outputs.file(aligned)
+    doFirst { commandLine(buildTool("zipalign"), "-P", "16", "-f", "4", unsigned.get().asFile.path, aligned.get().asFile.path) }
+}
+
+val signRelease by tasks.registering(Exec::class) {
+    description = "Signs the release APK with the release key and its rotation lineage."
+    dependsOn(alignRelease)
+    val aligned = releaseDir.map { it.file("app-release-aligned.apk") }
+    val signed = releaseDir.map { it.file("app-release.apk") }
+    inputs.file(aligned); outputs.file(signed)
+    doFirst {
+        if (!signingProps.exists()) throw GradleException("No signing setup at $signingProps (see README, Release signing)")
+        val p = Properties().apply { signingProps.inputStream().use { load(it) } }
+        commandLine(buildTool("apksigner"), "sign",
+            "--ks", p.getProperty("oldStoreFile"), "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android",
+            "--next-signer", "--ks", p.getProperty("storeFile"), "--ks-key-alias", p.getProperty("keyAlias"), "--ks-pass", "file:" + p.getProperty("passwordFile"),
+            "--lineage", p.getProperty("lineage"),
+            "--out", signed.get().asFile.path, aligned.get().asFile.path)
+    }
+    doLast { aligned.get().asFile.delete() }
+}
+afterEvaluate {
+    alignRelease.configure { dependsOn("packageRelease") }
+    tasks.named("assembleRelease") { finalizedBy(signRelease) }
 }

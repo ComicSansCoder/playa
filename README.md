@@ -10,6 +10,14 @@ Uses the SDK and JDK in `~/android-dev` (see `local.properties` and `gradle.prop
     ./gradlew :app:assembleRelease
     ~/android-dev/sdk/platform-tools/adb install -r app/build/outputs/apk/release/app-release.apk
 
+### Release signing
+Release builds are signed by the `signRelease` task with the release key in `~/android-dev/playa-signing`
+(outside the repo, owner-only): `release.jks`, its password in `store.pass`, and `lineage.bin`, the record
+that the release key replaces the old debug key. Because of the lineage, the release APK installs as an
+update over builds signed with the debug key (data and folder access kept), and an APK signed only with
+the debug key can no longer replace it. **Back up that folder**: without it, future updates need an uninstall.
+Another location: `./gradlew assembleRelease -Pplaya.signing=/path/to/keystore.properties`.
+
 Tests: `./gradlew :app:testDebugUnitTest` (add `-Dplaya.online=true` to also hit the live services).
 
 ## Using it

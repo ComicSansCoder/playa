@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import app.playa.data.Limits
 import app.playa.data.Settings
 import app.playa.data.Track
 import app.playa.online.NetGate
@@ -19,6 +20,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -28,7 +30,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-/** One in-app download. [state] is "queued", "running", "done" or "failed". */
+/** One in-app download. [state] is "queued", "running", "wifi" (waiting for Wi-Fi), "done" or "failed". */
 data class Download(
     val id: Long, val track: Track, val state: String = "queued", val done: Long = 0, val total: Long = 0,
     val error: String? = null, val file: String? = null, val name: String? = null, val at: Long = System.currentTimeMillis(),
@@ -43,7 +45,12 @@ data class Download(
  * allows (M4A does; Opus/WebM doesn't). Finished and failed downloads are remembered.
  */
 class Downloads(private val ctx: Context, private val scope: CoroutineScope, private val settings: Settings,
-                private val writer: TagWriter, private val onSaved: () -> Unit) {
+                private val writer: TagWriter, private val net: app.playa.online.NetworkWatch, private val onSaved: () -> Unit) {
+    /** Partly downloaded files, kept until done or stopped so a download picks up where it left off. */
+    private val partial = File(ctx.filesDir, "partial").apply { mkdirs() }
+    private fun part(id: Long) = File(partial, "dl-$id")
+    /** What the partial file is: "suffix|total bytes", so a different stream isn't appended to it. */
+    private fun partMeta(id: Long) = File(partial, "dl-$id.meta")
     private val _list = MutableStateFlow(load())
     val list: StateFlow<List<Download>> = _list
     private val ids = AtomicLong(System.currentTimeMillis())
@@ -57,9 +64,16 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
             val gone = _list.value.filter { it.state == "done" && it.file != null && !exists(Uri.parse(it.file)) }.map { it.id }.toSet()
             if (gone.isNotEmpty()) { _list.value = _list.value.filterNot { it.id in gone }; save() }
         }
+        // Downloads that were waiting or under way when Playa closed carry on.
+        _list.value.filter { it.state in ACTIVE }.forEach { queue.trySend(it.id) }
+        // Partial files no download refers to any more.
+        scope.launch(Dispatchers.IO) {
+            val ids = _list.value.map { "dl-${it.id}" }.toSet()
+            partial.listFiles()?.filter { it.name.substringBefore('.') !in ids }?.forEach { it.delete() }
+        }
         scope.launch(Dispatchers.IO) {
             for (id in queue) {
-                val d = _list.value.firstOrNull { it.id == id && it.state == "queued" } ?: continue
+                val d = _list.value.firstOrNull { it.id == id && it.state in ACTIVE } ?: continue
                 val job = launch { run(d) }
                 synchronized(jobs) { jobs[id] = job }
                 job.join()
@@ -70,7 +84,7 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
 
     /** Queues [tracks] (streams). Returns how many were queued (ones already queued are skipped). */
     fun add(tracks: List<Track>): Int {
-        val busy = _list.value.filter { it.state == "queued" || it.state == "running" }.map { it.track.key }.toSet()
+        val busy = _list.value.filter { it.state in ACTIVE }.map { it.track.key }.toSet()
         val fresh = tracks.filter { it.isOnline && it.key !in busy }
         fresh.forEach { t -> val d = Download(ids.incrementAndGet(), t); update(d); queue.trySend(d.id) }
         return fresh.size
@@ -79,6 +93,7 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
     fun cancel(id: Long) {
         synchronized(jobs) { jobs[id] }?.cancel()
         _list.value = _list.value.filterNot { it.id == id && it.state != "done" }
+        part(id).delete(); partMeta(id).delete()
         save()
     }
 
@@ -88,35 +103,52 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
     }
 
     /** Forgets finished and failed downloads (the files stay). */
-    fun clearFinished() { _list.value = _list.value.filter { it.state == "queued" || it.state == "running" }; save() }
+    fun clearFinished() {
+        _list.value.filter { it.state == "failed" }.forEach { part(it.id).delete(); partMeta(it.id).delete() }
+        _list.value = _list.value.filter { it.state in ACTIVE }; save()
+    }
 
     private fun update(d: Download) {
         val l = _list.value
         _list.value = if (l.any { it.id == d.id }) l.map { if (it.id == d.id) d else it } else l + d
-        if (d.state == "done" || d.state == "failed") save()
+        if (d.state != "running" || d.done == 0L) save()
     }
 
     private suspend fun run(d0: Download) {
         var d = d0.copy(state = "running")
         update(d)
-        val tmp = File(ctx.cacheDir, "dl-${d.id}")
+        val tmp = part(d.id)
+        var finished = false
         try {
             val t = d.track
+            awaitNetwork { d = d.copy(state = "wifi"); update(d) }
+            d = d.copy(state = "running"); update(d)
+            // Stream addresses expire, so each try looks the track up again; the partial file is
+            // only continued if it's the same stream (same format and size).
             val pick = withContext(Dispatchers.IO) { Online.resolveAudio(t.uri, preferTaggable = settings.downloadFormat.value == "M4A") }
             if (!pick.progressive) error("This track only streams in small pieces (HLS), so it can't be saved")
             // In 1 MB ranges: YouTube slows down one long request to playback speed.
             val chunk = 1L shl 20
-            var total = -1L
-            tmp.outputStream().use { out ->
-                var pos = 0L
+            val meta = runCatching { partMeta(d.id).readText().split('|') }.getOrNull()
+            var total = meta?.let { m -> m.getOrNull(1)?.toLongOrNull()?.takeIf { m[0] == pick.suffix } } ?: -1L
+            if (total < 0) tmp.delete()
+            java.io.RandomAccessFile(tmp, "rw").use { out ->
+                var pos = out.length()
+                out.seek(pos)
                 while (total < 0 || pos < total) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    awaitNetwork { d = d.copy(state = "wifi"); update(d) }
+                    if (d.state != "running") { d = d.copy(state = "running"); update(d) }
                     val req = Request.Builder().url(pick.url).header("User-Agent", NetGate.USER_AGENT)
                         .header("Range", "bytes=$pos-${pos + chunk - 1}").build()
                     NetGate.client.newCall(req).execute().use { r ->
                         if (r.code != 200 && r.code != 206) error("The server said ${r.code}")
-                        if (total < 0) total = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: r.body.contentLength()
-                        val n = r.body.byteStream().use { it.copyTo(out) }
+                        if (r.code == 200 && pos > 0) { out.setLength(0); out.seek(0); pos = 0 }   // no ranges: start over
+                        val size = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: r.body.contentLength().takeIf { r.code == 200 } ?: -1L
+                        if (total < 0 && size > 0) { total = size; partMeta(d.id).writeText("${pick.suffix}|$total") }
+                        else if (size > 0 && size != total) error("The stream changed; retry to start again")
+                        if (total > Limits.DOWNLOAD) error("This track is too big to save")
+                        val n = r.body.byteStream().use { Limits.copy(it, java.nio.channels.Channels.newOutputStream(out.channel), Limits.DOWNLOAD - pos, "This track") }
                         pos += n
                         if (r.code == 200 || n == 0L) total = pos   // the whole file came at once (or nothing more)
                     }
@@ -129,6 +161,7 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
             // plain M4A first (same audio, nothing re-encoded).
             val plain = if (pick.suffix == "m4a") remux(tmp) else null
             val uri = try { saveToFolder(plain ?: tmp, name, pick.mime) } finally { plain?.delete() }
+            finished = true
             // Tags and cover, where the format holds them; the name already says who and what.
             runCatching {
                 val cover = t.artUri?.let { cover(it) }
@@ -139,8 +172,16 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            // The partial file stays, so Retry continues from where this stopped.
             d = d.copy(state = "failed", error = Online.explain(e)); update(d)
-        } finally { tmp.delete() }
+        } finally { if (finished) { tmp.delete(); partMeta(d.id).delete() } }
+    }
+
+    /** With Wi-Fi only on, waits (showing it) until the phone is on Wi-Fi. */
+    private suspend fun awaitNetwork(waiting: () -> Unit) {
+        if (!settings.wifiOnly.value || net.unmetered.value) return
+        waiting()
+        kotlinx.coroutines.flow.combine(net.unmetered, settings.wifiOnly) { u, w -> u || !w }.first { it }
     }
 
     /** Copies the audio of [src] into a plain (unfragmented) MP4 file. Null if that fails. */
@@ -216,15 +257,19 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         }
     }.getOrElse { emptyList() }
 
-    private fun save() = runCatching {
+    private fun save() = synchronized(logFile) { runCatching {
         val a = JSONArray()
-        _list.value.filter { it.state == "done" || it.state == "failed" }.takeLast(200).forEach { d ->
+        // Unfinished ones too, so they carry on next time (as queued).
+        _list.value.takeLast(200).forEach { d ->
             a.put(JSONObject().put("id", d.id).put("url", d.track.uri).put("title", d.track.title).put("artist", d.track.artist)
                 .put("ms", d.track.durationMs).put("art", d.track.artUri ?: "").put("album", d.track.album ?: "")
-                .put("state", d.state).put("error", d.error ?: "").put("file", d.file ?: "").put("name", d.name ?: "").put("at", d.at))
+                .put("state", if (d.state in ACTIVE) "queued" else d.state).put("error", d.error ?: "").put("file", d.file ?: "").put("name", d.name ?: "").put("at", d.at))
         }
         logFile.writeText(a.toString())
-    }
+    } }
 
-    companion object { const val FOLDER = "Playa downloads" }
+    companion object {
+        const val FOLDER = "Playa downloads"
+        val ACTIVE = setOf("queued", "running", "wifi")
+    }
 }

@@ -124,9 +124,9 @@ fun ArtistPage(name: String, ui: PlayerUi) {
         }
         if (loose.isNotEmpty()) {
             item { ListHeading(if (albums.isEmpty()) "In your library" else "Other tracks") }
-            itemsIndexed(loose, key = { i, t -> "t:$i:${t.key}" }) { i, t -> TrackRow(t, loose, i, ui.track?.key == t.key) }
+            itemsIndexed(loose, key = { i, t -> "t:$i:${t.key}" }) { i, t -> TrackRow(t, loose, i, ui.track?.key == t.key, sub = featuring(t.artist, name)) }
         }
-        if (offline) item { Text("Their other releases, similar artists and who they appear with show when Offline only is off.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        if (offline) item { Text("More when online.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
         if (loading) item {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
             Text("Looking them up on MusicBrainz…", style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
@@ -169,7 +169,7 @@ fun ReleasesPage(ui: PlayerUi) {
         item {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
                 Text("New from your artists", style = Type.nameBig)
-                Text("Albums, EPs and singles from the last ${if (weeks == 1) "week" else "$weeks weeks"} by artists in your library, from MusicBrainz. Checked once a day; the window is in Settings.", style = Type.meta)
+                Text("Last ${if (weeks == 1) "week" else "$weeks weeks"}", style = Type.meta)
                 Row {
                     LinkText(if (checking) "Checking…" else "Check now", color = P.graphite, enabled = !checking) { r.check(force = true) }
                 }

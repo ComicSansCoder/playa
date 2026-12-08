@@ -36,7 +36,7 @@ fun railLabel(h: String): String = when {
 }
 
 /**
- * A long list under sticky sub-headings, with a scroll rail on the right edge: touch or drag the
+ * A long list under sticky sub-headings, with a scroll rail on one edge: touch or drag the
  * rail to jump to a heading, and a large label shows where you'll land.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -75,19 +75,10 @@ fun <T> IndexedList(
         if (g != active) { active = g; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); scope.launch { state.scrollToItem(positions[stops[g].second]) } }
     }
 
-    Box(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = state) {
-            if (top != null) item(key = "top") { top() }
-            var offset = 0
-            groups.forEach { (head, items) ->
-                val start = offset
-                if (headings) stickyHeader(key = "h:$head") { if (onHeading != null) Box(Modifier.tap { onHeading(head) }) { ListHeading(head) } else ListHeading(head) }
-                itemsIndexed(items, key = { i, t -> key(start + i, t) }) { i, t -> row(start + i, t) }
-                offset += items.size
-            }
-        }
-        if (showRail) Box(Modifier.width(26.dp).fillMaxHeight()) {
+    // The rail sits on the edge chosen in Settings (right unless changed).
+    val left = LocalActions.current.app.settings.railSide.collectAsState().value == "Left"
+    val rail: @Composable () -> Unit = {
+        Box(Modifier.width(26.dp).fillMaxHeight()) {
             Column(Modifier.fillMaxSize().padding(vertical = 6.dp).onSizeChanged { railHeight = it.height.coerceAtLeast(1) }
                 .pointerInput(groups) {
                     detectTapGestures(onPress = { o -> jump(o.y); tryAwaitRelease(); active = -1 })
@@ -105,12 +96,28 @@ fun <T> IndexedList(
             }
         }
     }
+
+    Box(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxSize()) {
+        if (showRail && left) rail()
+        LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = state) {
+            if (top != null) item(key = "top") { top() }
+            var offset = 0
+            groups.forEach { (head, items) ->
+                val start = offset
+                if (headings) stickyHeader(key = "h:$head") { if (onHeading != null) Box(Modifier.tap { onHeading(head) }) { ListHeading(head) } else ListHeading(head) }
+                itemsIndexed(items, key = { i, t -> key(start + i, t) }) { i, t -> row(start + i, t) }
+                offset += items.size
+            }
+        }
+        if (showRail && !left) rail()
+    }
     // The landing label: a large square beside the finger.
     if (active >= 0 && showRail) {
         val d = LocalDensity.current
         run {
-            Box(Modifier.align(Alignment.TopEnd)
-                .offset { IntOffset(-with(d) { 40.dp.roundToPx() }, (fingerY - with(d) { 36.dp.toPx() }).roundToInt().coerceAtLeast(0)) }
+            Box(Modifier.align(if (left) Alignment.TopStart else Alignment.TopEnd)
+                .offset { IntOffset((if (left) 1 else -1) * with(d) { 40.dp.roundToPx() }, (fingerY - with(d) { 36.dp.toPx() }).roundToInt().coerceAtLeast(0)) }
                 .size(72.dp).background(Color.Black).border(1.dp, P.accent), contentAlignment = Alignment.Center) {
                 val label = stops[active].first.let { if (it.startsWith("’")) groups[stops[active].second].first else it }
                 Text(label, style = Type.headline.copy(color = P.accent, fontSize = if (label.length > 2) 18.sp else 34.sp), textAlign = TextAlign.Center)

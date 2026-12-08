@@ -195,19 +195,103 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
 
 /**
  * The + menu for the playing track. On the playing bar: add to library (streams), add to a
- * playlist, star (files). In the full player also: start a mix, play again next, add to queue.
+ * playlist, star (files), start a mix. In the full player also: play again next, add to queue.
  */
 @UnstableApi
-private fun trackOptions(a: Actions, t: Track, full: Boolean): List<Pair<String, () -> Unit>> = buildList {
+private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit)? = null): List<Pair<String, () -> Unit>> = buildList {
     val local = a.isLocal(t)
     // The library is what's on the phone: a stream gets there by downloading it.
     if (!local) add("Add to library" to { a.addToLibrary(listOf(t)) })
     add((if (local) "Add to playlist" else "Add to online playlist") to { a.addToPlaylist = listOf(t) })
     if (local) { val key = a.starKey(t); add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) }) }
+    // A new mix from what's playing: replaces what comes next.
+    add("Start mix" to { a.startMix(t) })
     if (full) {
-        add("Start mix" to { a.startMix(t) })
         add("Play again next" to { a.playNext(listOf(t)) })
         add("Add to queue" to { a.enqueue(listOf(t)) })
+        sleep?.let { add("Sleep timer" to it) }
+    }
+}
+
+/** Choices for the sleep timer, and turning it off. */
+@UnstableApi
+@Composable
+private fun SleepPopup(onClose: () -> Unit) {
+    val a = LocalActions.current
+    val at by a.app.sleep.at.collectAsState()
+    var pick by remember { mutableIntStateOf(a.app.sleep.lastMinutes) }
+    Popup(onClose) {
+        Text("SLEEP", style = Type.kicker)
+        MinuteWheel(pick, { pick = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LinkText("Start") { a.app.sleep.set(pick); onClose() }
+            LinkText("End of track") { a.app.sleep.set(0); onClose() }
+            if (at != null) LinkText("Off", color = P.graphite) { a.app.sleep.set(null); onClose() }
+        }
+    }
+}
+
+private val wheelMinutes = (1..10).toList() + (15..180 step 5)
+
+/**
+ * A wheel of minutes: drag or fling it and it settles on the number in the middle, which is
+ * large; the ones above and below shrink and fade as they turn away. A tick on each number.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun MinuteWheel(value: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val row = 46.dp
+    val start = wheelMinutes.indexOf(value).coerceAtLeast(0)
+    val state = rememberLazyListState(start)
+    val fling = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state)
+    val scope = rememberCoroutineScope()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val rowPx = with(LocalDensity.current) { row.toPx() }
+    // The row at the centre: the first visible one, or the next once it's more than half gone.
+    val centre by remember { derivedStateOf { (state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset > rowPx / 2) 1 else 0).coerceIn(wheelMinutes.indices) } }
+    LaunchedEffect(centre) {
+        if (wheelMinutes[centre] != value) { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); onChange(wheelMinutes[centre]) }
+    }
+    Box(modifier.height(row * 5), contentAlignment = Alignment.Center) {
+        // The window the chosen number sits in.
+        Column(Modifier.fillMaxWidth().height(row)) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(P.accent))
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(P.accent))
+        }
+        LazyColumn(Modifier.fillMaxSize(), state = state, flingBehavior = fling, contentPadding = PaddingValues(vertical = row * 2),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            itemsIndexed(wheelMinutes) { i, m ->
+                val away = remember(i) { derivedStateOf {
+                    val info = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i } ?: return@derivedStateOf 2f
+                    val mid = (state.layoutInfo.viewportStartOffset + state.layoutInfo.viewportEndOffset) / 2f
+                    ((info.offset + info.size / 2f - mid) / rowPx).coerceIn(-2.5f, 2.5f)
+                } }
+                val d = kotlin.math.abs(away.value)
+                Box(Modifier.height(row).fillMaxWidth().tap { scope.launch { state.animateScrollToItem(i) } }.graphicsLayer {
+                    val sc = 1f - 0.22f * d
+                    scaleX = sc; scaleY = sc; alpha = (1f - 0.35f * d).coerceAtLeast(0.1f)
+                    rotationX = -away.value * 22f
+                }, contentAlignment = Alignment.Center) {
+                    Text(if (i == centre) "$m min" else "$m", style = Type.nameBig.copy(color = if (i == centre) P.accent else P.ink))
+                }
+            }
+        }
+    }
+}
+
+/** Time left on the sleep timer ("23:10", or "end of track"); empty when it's off. */
+@UnstableApi
+@Composable
+private fun sleepLeft(): String {
+    val a = LocalActions.current
+    val at by a.app.sleep.at.collectAsState()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(at) { while (at != null) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
+    return when (val t = at) {
+        null -> ""
+        app.playa.playback.SleepTimer.END_OF_TRACK -> "☾ end of track"
+        else -> "☾ " + fmt((t - now).coerceAtLeast(0))
     }
 }
 
@@ -242,6 +326,9 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     val lyrical = lyrics?.hasText == true
     LaunchedEffect(lyrical) { if (!lyrical && view == "lyrics") view = "art" }
     var scrub by remember { mutableStateOf<Float?>(null) }
+    val sleepOn by a.app.settings.sleepTimer.collectAsState()
+    var sleepAsk by remember { mutableStateOf(false) }
+    if (sleepAsk) SleepPopup { sleepAsk = false }
     // Dragging is handled by the fixed screen behind the sheet (see the root), so the finger's
     // movement isn't measured against something that's moving with it.
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -275,15 +362,14 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                     }
                     if (t != null) {
                         // One + for everything: tap for the menu, or hold and slide to an option.
-                        PlusButton(trackOptions(a, t, full = true))
+                        PlusButton(trackOptions(a, t, full = true, sleep = if (sleepOn) ({ sleepAsk = true }) else null))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Waveform(wave, ui.fraction, height = 64.dp, onSeek = { f -> if (ui.durationMs > 0) ui.p.seekTo((f * ui.durationMs).toLong()) }, onScrub = { scrub = it })
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(fmt(scrub?.let { (it * ui.durationMs).toLong() } ?: ui.positionMs), style = Type.nameSmall)
-                    Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.weight(1f))
+                    Text(sleepLeft(), style = Type.nameSmall.copy(color = P.graphite), modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     Text(fmt(ui.durationMs), style = Type.nameSmall)
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

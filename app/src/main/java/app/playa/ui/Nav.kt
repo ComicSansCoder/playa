@@ -12,6 +12,8 @@ sealed interface Route {
     /** "New from your artists". */
     data object Releases : Route
     data class Tagger(val tracks: List<Track>) : Route
+    /** Search sits on the stack like a page, so Back returns to wherever it was opened from. */
+    data object Search : Route
 }
 
 /** A plain back stack on top of the tabs. Empty = the tabs themselves. */
@@ -20,4 +22,15 @@ class Nav {
     val top get() = stack.lastOrNull()
     fun push(r: Route) { stack += r }
     fun pop() = stack.removeLastOrNull() != null
+    val searching get() = Route.Search in stack
+    /** Opens search on top of whatever is showing, or closes it (and anything opened from it). */
+    fun toggleSearch() {
+        val i = stack.indexOf(Route.Search)
+        when {
+            top == Route.Search -> pop()
+            // Opened something from the results: back to them.
+            i >= 0 -> while (stack.size > i + 1) stack.removeAt(stack.size - 1)
+            else -> { SearchState.reset(); push(Route.Search) }
+        }
+    }
 }

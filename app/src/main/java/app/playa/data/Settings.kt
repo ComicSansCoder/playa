@@ -144,6 +144,10 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** In-app downloads: "M4A" (taggable AAC) or "Best" (highest bitrate, often Opus). */
     val downloadFormat = pref(kDlFormat, "M4A")
     fun setDownloadFormat(v: String) = set(kDlFormat, v)
+    private val kWifiOnly = booleanPreferencesKey("wifi_only")
+    /** Downloads and stream waveforms wait for Wi-Fi (an unmetered network). Off by default. */
+    val wifiOnly = pref(kWifiOnly, false)
+    fun setWifiOnly(v: Boolean) = set(kWifiOnly, v)
     /** Add to library: "Ask" (choose each time), "Playa" (download in the app) or "Seeker". */
     val addVia = prefs.map { (it[kAddVia] ?: "Ask").let { v -> if (v == "In-app") "Playa" else v } }
         .stateIn(scope, SharingStarted.Eagerly, (initial[kAddVia] ?: "Ask").let { v -> if (v == "In-app") "Playa" else v })
@@ -171,6 +175,25 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** Release ids already seen in "New from your artists" (so the dot marks only fresh ones). */
     val releaseSeen = pref(kReleaseSeen, "")
     fun setReleaseSeen(v: String) = set(kReleaseSeen, v)
+
+    private val kRail = stringPreferencesKey("rail_side")
+    /** Which edge the scroll rail (A–Z, years) sits on: "Right" or "Left". */
+    val railSide = pref(kRail, "Right")
+    fun setRailSide(v: String) = set(kRail, v)
+
+    // ---- Playback (all off unless turned on) ----
+    private val kReplayGain = stringPreferencesKey("replay_gain")
+    private val kEq = stringPreferencesKey("equalizer")
+    private val kSleep = booleanPreferencesKey("sleep_timer")
+    /** "Off", "Track" or "Album": evens out loudness using the files' ReplayGain tags. */
+    val replayGain = pref(kReplayGain, "Off")
+    fun setReplayGain(v: String) = set(kReplayGain, v)
+    /** "Off" or one of libVLC's equaliser presets. */
+    val equalizer = pref(kEq, "Off")
+    fun setEqualizer(v: String) = set(kEq, v)
+    /** Shows Sleep timer in Now Playing's + menu. */
+    val sleepTimer = pref(kSleep, false)
+    fun setSleepTimer(v: Boolean) = set(kSleep, v)
 
     fun setOffline(v: Boolean) = set(kOffline, v)
     fun setScript(v: String) = set(kScript, v.ifBlank { DEFAULT_SCRIPT })

@@ -160,7 +160,19 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
     val a = LocalActions.current
     val stars = a.stars
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
-    val base = remember(all, songs, starredOnly, stars, sort) { feedGroups(all, songs, starredOnly, stars, sort) }
+    // Grouping the whole library takes a while, so it's done off the main thread: a new sort or
+    // star filter keeps the feed as it is until the new one is ready, instead of stalling taps and
+    // scrolling. The first time it's done at once, so the feed shows as soon as Home does.
+    val inputs = arrayOf<Any>(all, songs, starredOnly, stars, sort)
+    var made by remember { mutableStateOf(inputs) }
+    var base by remember { mutableStateOf(feedGroups(all, songs, starredOnly, stars, sort)) }
+    LaunchedEffect(all, songs, starredOnly, stars, sort) {
+        // Already grouped from these (the first time): lists by identity, which is cheap.
+        val same = made.indices.all { i -> made[i] === inputs[i] || (inputs[i] is String || inputs[i] is Boolean) && made[i] == inputs[i] }
+        if (same) return@LaunchedEffect
+        base = withContext(Dispatchers.Default) { feedGroups(all, songs, starredOnly, stars, sort) }
+        made = inputs
+    }
     val groups = remember(base, open) {
         base.map { (head, g) ->
             val cells = mutableListOf<Cell>()

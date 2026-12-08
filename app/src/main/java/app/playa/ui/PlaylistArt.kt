@@ -52,13 +52,27 @@ fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Mo
     val seed = key.hashCode().toLong() * 31 + name.hashCode() + (bumps[key] ?: 0) * 7919L
     val holo = effect == "Holographic" && !(offline && kind == "online")
     val grad = style == "Gradient"
-    val foil = remember(seed, grad, colours) { Foil.make(seed, grad, colours == "Cover") }
+    val foil = remember(seed, grad, colours) { ArtCache.foil(seed, grad, colours == "Cover") }
     Box(modifier.then(if (holo) Modifier.holographic(foil, motion) else Modifier)) {
         if (grad) Box(Modifier.fillMaxSize().background(gradient(seed)))
         else {
-            val bmp = remember(seed) { Dither.generated(seed).asImageBitmap() }
+            val bmp = remember(seed) { ArtCache.dither(seed) }
             Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.None)
         }
+    }
+}
+
+/**
+ * Pictures and sheens already made, so opening the playlists row again (or scrolling it) doesn't
+ * make every one afresh on the main thread. Small: a 64×64 picture each.
+ */
+private object ArtCache {
+    private val pictures = android.util.LruCache<Long, androidx.compose.ui.graphics.ImageBitmap>(256)
+    private val foils = android.util.LruCache<String, Foil>(256)
+    fun dither(seed: Long) = pictures.get(seed) ?: Dither.generated(seed).asImageBitmap().also { pictures.put(seed, it) }
+    fun foil(seed: Long, gradient: Boolean, fromCover: Boolean): Foil {
+        val k = "$seed/$gradient/$fromCover"
+        return foils.get(k) ?: Foil.make(seed, gradient, fromCover).also { foils.put(k, it) }
     }
 }
 
@@ -136,13 +150,20 @@ private fun band(colours: List<Color>, angle: Float, bands: Float, shift: Float,
 /** The sheen. Tilt moves each layer with the phone (side to side and forward and back), Shimmer by itself, Static not at all. */
 @Composable
 private fun Modifier.holographic(foil: Foil, motion: String): Modifier {
-    val (px, py) = when (motion) {
-        "Tilt" -> rememberTilt()
-        "Shimmer" -> rememberInfiniteTransition(label = "holo").animateFloat(-1f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Reverse), label = "holo").value.let { it to it * 0.6f }
-        else -> foil.still to -foil.still
+    // The motion is read while drawing, not while composing: a turn of the phone redraws the
+    // sheens and nothing else.
+    val pos: () -> Pair<Float, Float> = when (motion) {
+        "Tilt" -> { rememberTilt(); { Tilt.x to Tilt.y } }
+        "Shimmer" -> {
+            val t = rememberInfiniteTransition(label = "holo").animateFloat(-1f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Reverse), label = "holo")
+            val shimmer: () -> Pair<Float, Float> = { t.value.let { it to it * 0.6f } }
+            shimmer
+        }
+        else -> { { foil.still to -foil.still } }
     }
     return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
+        val (px, py) = pos()
         val w = size.width; val h = size.height
         val rect = androidx.compose.ui.geometry.Rect(0f, 0f, w, h)
         // The foil: band A, with band B mixed into it, applied onto the picture as one layer.
@@ -169,30 +190,44 @@ private fun Modifier.holographic(foil: Foil, motion: String): Modifier {
 
 /** Tilt of the phone, side to side and forward and back, each -1…1, from gravity. One sensor listener, shared by every sheen on screen. */
 @Composable
-private fun rememberTilt(): Pair<Float, Float> {
+private fun rememberTilt() {
     val ctx = LocalContext.current
     DisposableEffect(Unit) { Tilt.start(ctx); onDispose { Tilt.stop() } }
-    return Tilt.x to Tilt.y
 }
 
 private object Tilt : SensorEventListener {
     var x by mutableFloatStateOf(0f)
     var y by mutableFloatStateOf(0f)
-    private var users = 0
+    @Volatile private var users = 0
+    private var on = false
+    /** Starting and stopping the sensor are calls into the system: they're made off the main thread, in order. */
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "tilt").apply { isDaemon = true } }
     private var sm: SensorManager? = null
+    // Smoothed tilt, kept here; the drawn values only move when the change would show.
+    private var sx = 0f; private var sy = 0f
 
     fun start(ctx: Context) {
         if (users++ > 0) return
-        sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sm?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        val app = ctx.applicationContext
+        worker.execute {
+            if (on) return@execute
+            sm = app.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            sm?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { on = sm?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) == true }
+        }
     }
-    fun stop() { if (--users <= 0) { users = 0; sm?.unregisterListener(this); sm = null } }
+    fun stop() {
+        if (--users > 0) return
+        users = 0
+        worker.execute { if (users == 0 && on) { sm?.unregisterListener(this); on = false } }
+    }
 
     override fun onSensorChanged(e: SensorEvent) {
         // Smooth it a little so the sheen glides instead of jittering.
         val nx = (-e.values[0] / 6f).coerceIn(-1f, 1f)
         val ny = ((e.values[1] - 6f) / 4f).coerceIn(-1f, 1f)   // held at a reading angle is the middle
-        x += (nx - x) * 0.25f; y += (ny - y) * 0.25f
+        sx += (nx - sx) * 0.25f; sy += (ny - sy) * 0.25f
+        // A phone lying still still reads a little noise: only redraw for a change that shows.
+        if (kotlin.math.abs(sx - x) > 0.004f || kotlin.math.abs(sy - y) > 0.004f) { x = sx; y = sy }
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 }

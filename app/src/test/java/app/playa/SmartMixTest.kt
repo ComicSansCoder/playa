@@ -106,6 +106,30 @@ class SmartMixTest {
         assertEquals(c.size, order.size)
     }
 
+    @Test fun theSeedsArtistDoesntCrowdTheStart() {
+        val seed = sound(120.0, 9)
+        // Six close tracks by the seed's artist, twelve a little further by others.
+        val c = (0 until 6).map { MixRanker.Candidate("a$it", if (it % 2 == 0) "Four Tet" else "Four Tet - Topic", it, sound(120.0 + it * 0.1, 9), null) } +
+            (0 until 12).map { MixRanker.Candidate("o$it", "Other $it", 6 + it, sound(112.0, 4), null) }
+        val order = MixRanker.order(c, MixRanker.scores(seed, c), before = listOf("FourTetVEVO"))
+        val byFourTet = order.map { it.startsWith("a") }
+        // Not right after the seed, and never within ARTIST_GAP of each other while others are left.
+        val at = byFourTet.indices.filter { byFourTet[it] }
+        // The seed counts: not in the first ARTIST_GAP, then ARTIST_GAP others between each.
+        assertEquals(MixRanker.ARTIST_GAP, at.first())
+        assertTrue(at.zipWithNext().take(2).all { (x, y) -> y - x > MixRanker.ARTIST_GAP })
+        assertEquals(c.size, order.size)
+        assertEquals(c.map { it.key }.toSet(), order.toSet())
+    }
+
+    @Test fun artistKeysMatchTheMainArtist() {
+        val k = MixRanker.artistKey("Four Tet")
+        listOf("Four Tet - Topic", "FourTetVEVO", "Four Tet, Burial", "Four Tet & Thom Yorke", "four tet feat. Ellie", "Four Tet x Skrillex").forEach {
+            assertEquals(it, k, MixRanker.artistKey(it))
+        }
+        assertTrue(MixRanker.artistKey("Burial") != k)
+    }
+
     @Test fun arrangeMovesOnlyMixTracksAfterThePlayingOne() {
         val q = listOf("played", "now", "a", "mine", "b", "c")
         // "now" is playing (1); "mine" was added by hand and keeps its place.

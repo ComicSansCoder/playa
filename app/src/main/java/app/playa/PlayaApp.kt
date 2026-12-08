@@ -72,6 +72,10 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         }
     }
     val sleep by lazy { app.playa.playback.SleepTimer(player, scope) }
+    /** Sorts mixes by sound and lyrics while they play. */
+    val smartMix by lazy { app.playa.discover.SmartMix(this) }
+    /** Adjacent and wild-card tracks for the Discovery mix. */
+    val discovery by lazy { app.playa.discover.Discovery(this) }
 
     override fun onCreate() {
         super.onCreate()

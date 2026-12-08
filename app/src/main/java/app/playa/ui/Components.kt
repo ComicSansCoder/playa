@@ -41,6 +41,7 @@ import androidx.media3.common.util.UnstableApi
 import app.playa.PlayaApp
 import app.playa.data.Track
 import app.playa.data.Owned
+import app.playa.discover.Discovery
 import app.playa.discover.Release
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import app.playa.data.Star
@@ -261,6 +262,9 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
                 if (mix.isEmpty()) return@launch snack("No mix found for this track")
                 if (player.currentTrack?.key == t.key) player.replaceUpcoming(mix) else player.playTracks(listOf(t) + mix)
                 snack("Mix: ${mix.size} tracks up next")
+                // Sorted by sound and lyrics while it plays (if that's on).
+                app.smartMix.start(t)
+                app.discovery.heard(mix.map { it.artist })
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { snack(Online.explain(e)) } finally { mixing = false }
         }
@@ -282,24 +286,55 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
     }
 
     /**
-     * A mix of music you don't have: YouTube Music's radio from a few of your most played (or
-     * random) tracks, keeping only artists who aren't in your library.
+     * A mix of music you don't have. Most of it is YouTube Music's radio from a few of your most
+     * played (or random) tracks, keeping only artists who aren't in your library; it starts at once.
+     * Then tracks from further out are spread through it as they're found: artists only loosely
+     * like yours, and wild cards from genres you don't play (how many: Settings, Mixes). Artists
+     * a mix gave you in the last 30 days are left out where there's enough else.
      */
     fun discoverMix() {
         if (app.settings.offlineOnly.value) return snack("Offline only is on")
         snack("Starting a discovery mix…")
         app.scope.launch {
             try {
+                val d = app.discovery
                 val songs = app.library.library.value.songs
-                val mine = songs.mapTo(HashSet()) { Owned.norm(it.artist) }
+                val mine = songs.mapTo(HashSet()) { Discovery.key(it.artist) }
+                val recent = d.recent()
                 val top = dao.mostPlayedOnce(30).map(::localOf).filterNot { it.isOnline }
                 val seeds = (top.shuffled().take(3) + songs.shuffled().take(3)).distinctBy { it.key }.take(3)
-                val mix = withContext(Dispatchers.IO) {
+                val (adjN, wildN) = when (app.settings.wildCards.value) { "Fewer" -> 6 to 3; "More" -> 15 to 15; else -> 12 to 8 }
+                val all = withContext(Dispatchers.IO) {
                     seeds.flatMap { s -> runCatching { Online.mix(s, 40) }.getOrDefault(emptyList()) }
-                }.filter { t -> Owned.norm(t.artist.replace(Regex("(?i)\\s*-\\s*topic$"), "")).let { a -> a.isNotEmpty() && mine.none { m -> m == a || (m.length > 3 && (m in a || a in m)) } } }
+                }.filter { t -> Discovery.key(t.artist).let { a -> a.isNotEmpty() && mine.none { m -> m == a || (m.length > 3 && (m in a || a in m)) } } }
                     .distinctBy { it.uri }.shuffled()
-                if (mix.isEmpty()) return@launch snack("No new artists found this time. Try again.")
-                player.playTracks(mix.take(50)); snack("Discovery mix: ${minOf(mix.size, 50)} tracks")
+                val near = all.filter { Discovery.key(it.artist) !in recent }.let { if (it.size >= 15) it else all }.take(50 - adjN - wildN)
+                if (near.isEmpty()) return@launch snack("No new artists found this time. Try again.")
+                d.why.clear()
+                player.playTracks(near)
+                snack("Discovery mix: ${near.size} tracks. Looking further out…")
+                d.heard(near.map { it.artist })
+                val edits = player.queueEdits
+
+                // Further out: whose artists aren't yours, recent, or already in the mix.
+                val avoid = mine + recent + near.map { Discovery.key(it.artist) }
+                val seedArtists = (top + songs.shuffled().take(12)).map { it.artist }
+                    .filter { it.isNotBlank() && it != "Unknown artist" }.distinctBy { it.lowercase() }.take(4)
+                val adjacent = d.adjacent(seedArtists, adjN, avoid)
+                val genres = seedArtists.take(3).flatMap { runCatching { app.artists.genresOf(it) }.getOrDefault(emptyList()).take(4) }.distinct()
+                val wild = d.wild(genres, wildN, avoid + adjacent.map { Discovery.key(it.track.artist) })
+                val extras = (adjacent + wild).shuffled()
+                if (extras.isEmpty()) return@launch snack("Nothing further out found this time")
+                // Changed by hand (or something else is playing now): leave it be.
+                if (player.queueEdits != edits) return@launch snack("Queue changed, so the wild cards weren't added")
+                extras.forEach { d.why[it.track.key] = it.why }
+                val from = player.currentMediaItemIndex + 1
+                Discovery.spread(player.mediaItemCount - from, extras.size).forEachIndexed { j, at ->
+                    player.insert(from + at, listOf(extras[j].track))
+                }
+                d.heard(extras.map { it.track.artist })
+                snack("Added ${adjacent.size} nearby and ${wild.size} wild-card tracks to the mix")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { snack(Online.explain(e)) }
         }
     }

@@ -51,9 +51,10 @@ fun <T> IndexedList(
     alwaysHeadings: Boolean = false,
     /** What the rail shows for a heading; headings with the same label share one rail stop (artists by letter). */
     railKey: (String) -> String = ::railLabel,
+    /** The list's scroll state, for a caller that reacts to scrolling. */
+    state: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     row: @Composable (Int, T) -> Unit,
 ) {
-    val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val headings = groups.size > 1 || (alwaysHeadings && groups.isNotEmpty())

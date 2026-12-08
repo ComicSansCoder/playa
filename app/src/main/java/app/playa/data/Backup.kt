@@ -20,8 +20,11 @@ object Backup {
             }
             lists.put(JSONObject().put("name", p.name).put("createdAt", p.createdAt).put("online", p.online).put("starred", "pl:${p.id}" in stars).put("tracks", tracks))
         }
+        // Shared playlists are kept as their links: they're read again from the site.
+        val shared = JSONArray()
+        dao.sharedListsOnce().forEach { l -> shared.put(JSONObject().put("name", l.name).put("url", l.url).put("service", l.service)) }
         return JSONObject().put("app", "Playa").put("version", 1).put("exportedAt", System.currentTimeMillis())
-            .put("playlists", lists).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") })).toString(2)
+            .put("playlists", lists).put("shared", shared).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") })).toString(2)
     }
 
     /**
@@ -64,6 +67,17 @@ object Backup {
             added++
         }
         o.optJSONArray("stars")?.let { s -> dao.star((0 until s.length()).map { Star(s.getString(it)) }) }
+        // Shared playlists: their links, tidied the same way as when they're added; checked when opened.
+        val have = dao.sharedListsOnce().map { it.url }.toMutableSet()
+        o.optJSONArray("shared")?.let { s ->
+            for (i in 0 until s.length()) {
+                val e = s.optJSONObject(i) ?: continue
+                val (service, url) = app.playa.importer.SharedSync.tidy(e.optString("url")) ?: continue
+                if (!have.add(url)) { skipped++; continue }
+                dao.insertShared(SharedList(url = url, service = service, name = e.optString("name").take(200).ifBlank { app.playa.importer.SharedSync.serviceName(service) + " playlist" }))
+                added++
+            }
+        }
         return added to skipped
     }
 }

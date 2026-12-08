@@ -181,6 +181,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                                 is Route.PlaylistPage -> PlaylistPage(k.id, ui)
                                 is Route.ArtistPage -> ArtistPage(k.name, ui)
                                 is Route.AutoPlaylist -> AutoPlaylistPage(k.kind, ui)
+                                is Route.SharedPage -> SharedPage(k.id, ui)
                                 Route.BulkTag -> BulkTagScreen()
                                 Route.Releases -> ReleasesPage(ui)
                                 is Route.Tagger -> TaggerScreen(k.tracks)

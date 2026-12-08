@@ -33,6 +33,10 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     lateinit var library: LocalLibrary; private set
     lateinit var newPipeImport: NewPipeImport; private set
     lateinit var appleImport: app.playa.importer.AppleMusicImport; private set
+    /** The user's own Spotify / Apple Music keys, encrypted. */
+    val secrets by lazy { app.playa.data.Secrets(this) }
+    /** Shared playlists: mirrored from Spotify, Apple Music or YouTube. */
+    val shared by lazy { app.playa.importer.SharedSync(this, db.dao(), library, secrets, scope) }
     lateinit var musicBrainz: MusicBrainz; private set
     lateinit var tagWriter: TagWriter; private set
     lateinit var downloads: app.playa.download.Downloads; private set

@@ -8,6 +8,8 @@ sealed interface Route {
     data class PlaylistPage(val id: Long) : Route
     data class ArtistPage(val name: String) : Route
     data class AutoPlaylist(val kind: String) : Route
+    /** A shared playlist (mirrored from Spotify, Apple Music or YouTube). */
+    data class SharedPage(val id: Long) : Route
     data object BulkTag : Route
     /** "New from your artists". */
     data object Releases : Route

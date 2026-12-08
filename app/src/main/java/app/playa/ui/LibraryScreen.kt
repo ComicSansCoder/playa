@@ -94,7 +94,23 @@ fun LibraryScreen(ui: PlayerUi) {
             LinearProgressIndicator(progress = { if (n == 0) 0f else d / n.toFloat() }, modifier = Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
             Text("Reading $d of $n new files", style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
         }
-        val shelf: @Composable () -> Unit = { PlaylistShelf(playlistSort, starredOnly) }
+        // PLAYLISTS and SHARED: tabs above the feed, so they stay while it scrolls. The open one's
+        // row folds away as soon as the feed is scrolled; tap a tab to bring it back.
+        val homeTab by s.homeTab.collectAsState()
+        val tab = if (homeTab == "Shared") "Shared" else "Playlists"
+        var expanded by rememberSaveable { mutableStateOf(s.playlistsOpen.value) }
+        val feedState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(feedState) {
+            androidx.compose.runtime.snapshotFlow { feedState.isScrollInProgress }.collect { if (it) expanded = false }
+        }
+        val shelf: @Composable () -> Unit = {
+            HomeShelf(playlistSort, starredOnly, tab, expanded) { t ->
+                tick()
+                val open = !(t == tab && expanded)
+                expanded = open
+                s.setHomeTab(t); s.setPlaylistsOpen(open)
+            }
+        }
         if (lib.noFolders) {
             shelf()
             Column(Modifier.padding(18.dp)) {
@@ -104,7 +120,8 @@ fun LibraryScreen(ui: PlayerUi) {
             return@Column
         }
         val songs by a.app.songs.collectAsState()
-        LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, shelf)
+        shelf()
+        LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, feedState)
     }
 }
 
@@ -147,7 +164,7 @@ private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolea
 @UnstableApi
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boolean, sort: String, ui: PlayerUi, top: @Composable () -> Unit) {
+private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boolean, sort: String, ui: PlayerUi, state: androidx.compose.foundation.lazy.LazyListState) {
     val a = LocalActions.current
     val stars = a.stars
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -170,7 +187,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
         }
     }
     if (starredOnly && groups.isEmpty()) {
-        Column { top(); Text("No starred albums.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        Text("No starred albums.", style = Type.deck, modifier = Modifier.padding(18.dp))
         return
     }
     val toggle: (Album) -> Unit = { al -> open = if (open == al.id) null else al.id }
@@ -181,7 +198,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             is Cell.AlbumTrack -> "at:${c.album.id}:${c.index}"
             is Cell.Loose -> "l:$i:${c.track.key}"
         }
-    }, top = top, alwaysHeadings = true, onHeading = if (sort == "Released") null else ({ h -> a.nav.push(Route.ArtistPage(h)) }), railKey = if (sort == "Released") ::railLabel else ::artistLetter) { _, c ->
+    }, state = state, alwaysHeadings = true, onHeading = if (sort == "Released") null else ({ h -> a.nav.push(Route.ArtistPage(h)) }), railKey = if (sort == "Released") ::railLabel else ::artistLetter) { _, c ->
         when (c) {
             is Cell.Squares -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 c.albums.forEach { al -> AlbumSquare(al, Modifier.weight(1f)) { toggle(al) } }
@@ -271,13 +288,14 @@ private object ImportState {
 }
 
 /**
- * The playlists as one sideways row at the top of the library: every playlist, then the
- * automatic ones. The order (Played / Modified / A–Z) cycles on tap. With ★ on, the row holds
- * Starred tracks and the starred playlists.
+ * Two tabs over the library: PLAYLISTS (every playlist, then the automatic ones, in a sideways
+ * row; the order cycles on tap; with ★ on, Starred tracks and the starred playlists) and SHARED
+ * (playlists mirrored from Spotify, Apple Music or YouTube). One row shows at a time; tapping
+ * the open tab folds it.
  */
 @UnstableApi
 @Composable
-private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
+private fun HomeShelf(sort: String, starredOnly: Boolean, tab: String, expanded: Boolean, onTab: (String) -> Unit) {
     val a = LocalActions.current
     val app = a.app
     // Null until the database answers, so the row isn't drawn with only the automatic lists and
@@ -291,18 +309,21 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
     var creating by remember { mutableStateOf<Boolean?>(null) }   // online or not
     var newMenu by remember { mutableStateOf(false) }
     val im = ImportState
-    val shelfOpen by app.settings.playlistsOpen.collectAsState()
+    val shelfOpen = expanded && tab == "Playlists"
+    val sharedOpen = expanded && tab == "Shared"
+    var importing by remember { mutableStateOf(false) }
+    val sharedLists by a.dao.sharedLists().collectAsState(emptyList())
+    val sharedNew = sharedLists.any { it.fresh > 0 }
     val pinned by app.settings.pinned.collectAsState()
     val folders by app.settings.folderPlaylists.collectAsState()
     val lib by app.library.library.collectAsState()
     val most by a.dao.mostPlayed(50).collectAsState(emptyList())
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            // Tap PLAYLISTS to fold the row away (or bring it back).
-            Text((if (shelfOpen) "PLAYLISTS ▾" else "PLAYLISTS ▸"), style = Type.kicker.copy(color = P.graphite),
-                modifier = Modifier.tap { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick); app.settings.setPlaylistsOpen(!shelfOpen) }
-                    .padding(start = 4.dp, top = 10.dp, bottom = 10.dp, end = 12.dp))
+            HomeTab("PLAYLISTS", tab == "Playlists", expanded) { onTab("Playlists") }
+            HomeTab("SHARED", tab == "Shared", expanded, dot = sharedNew) { onTab("Shared") }
             Spacer(Modifier.weight(1f))
+            if (sharedOpen) LinkText("Import") { importing = true }
             if (shelfOpen) {
                 MenuButton("New", listOf(
                         "◆ Library playlist" to { creating = false },
@@ -366,10 +387,22 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
                 items(ordered, key = { it.key }) { t -> PlaylistSquare(t, t.key in pinned, Modifier.width(112.dp)) }
             }
         }
+        if (sharedOpen) SharedRow()
         Rule()
     }
+    if (importing) SharedImportPopup { importing = false }
     creating?.let { online ->
         NamePopup(if (online) "NEW ONLINE PLAYLIST" else "NEW LIBRARY PLAYLIST", app.settings.playlistPrefix.value) { n -> creating = null; if (n != null) scope.launch { a.dao.createWith(app.settings.prefixed(n), emptyList(), online = online) } }
+    }
+}
+
+/** One of the home tabs: ink and underlined when it's the chosen one, ▾/▸ for open or folded. */
+@Composable
+private fun HomeTab(label: String, chosen: Boolean, expanded: Boolean, dot: Boolean = false, onClick: () -> Unit) {
+    Column(Modifier.tap(onClick).padding(start = 4.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)) {
+        Text(label + (if (chosen) (if (expanded) " ▾" else " ▸") else "") + (if (dot) " ●" else ""),
+            style = Type.kicker.copy(color = if (chosen) P.ink else P.graphite))
+        Box(Modifier.padding(top = 4.dp).height(2.dp).width(if (chosen) 24.dp else 0.dp).background(P.accent))
     }
 }
 

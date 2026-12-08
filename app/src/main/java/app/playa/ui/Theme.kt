@@ -181,16 +181,19 @@ fun Switcher(options: List<String>, selected: String, modifier: Modifier = Modif
 fun Field(
     value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier,
     number: Boolean = false, multiline: Boolean = false, plain: Boolean = false, onSubmit: (() -> Unit)? = null,
+    /** A key or password: shown as dots, no suggestions, nothing learned by the keyboard. */
+    secret: Boolean = false,
 ) {
     val fm = LocalFocusManager.current
     val style = Type.name.copy(fontSize = 16.sp, lineHeight = 21.sp)
     BasicTextField(
         value, { v -> if (multiline || '\n' !in v) onChange(v) else { onChange(v.replace("\n", "")); onSubmit?.invoke() ?: fm.clearFocus() } },
         modifier.fillMaxWidth(), textStyle = style, singleLine = !multiline, cursorBrush = SolidColor(P.accent),
+        visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         keyboardOptions = KeyboardOptions(
-            capitalization = if (number || plain) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
-            autoCorrectEnabled = !(number || plain || multiline),
-            keyboardType = if (number) KeyboardType.Number else if (plain) KeyboardType.Uri else KeyboardType.Text,
+            capitalization = if (number || plain || secret) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
+            autoCorrectEnabled = !(number || plain || multiline || secret),
+            keyboardType = if (secret) KeyboardType.Password else if (number) KeyboardType.Number else if (plain) KeyboardType.Uri else KeyboardType.Text,
             imeAction = if (multiline) ImeAction.Default else if (onSubmit != null) ImeAction.Search else ImeAction.Done,
         ),
         keyboardActions = KeyboardActions(onSearch = { onSubmit?.invoke() }, onDone = { fm.clearFocus() }),

@@ -111,6 +111,10 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** The playlists row on the home feed is shown (tap PLAYLISTS to fold it). */
     val playlistsOpen = pref(kShelfOpen, true)
     fun setPlaylistsOpen(v: Boolean) = set(kShelfOpen, v)
+    private val kHomeTab = stringPreferencesKey("home_tab")
+    /** Which row the home feed's tabs show: "Playlists" or "Shared". */
+    val homeTab = pref(kHomeTab, "Playlists")
+    fun setHomeTab(v: String) = set(kHomeTab, v)
     /** Home feed order: "A–Z" (artists) or "Released" (years). */
     val homeSort = pref(kHomeSort, "A–Z")
     fun setHomeSort(v: String) = set(kHomeSort, v)

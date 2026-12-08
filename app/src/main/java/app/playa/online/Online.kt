@@ -48,7 +48,7 @@ data class AudioPick(val url: String, val suffix: String, val mime: String, val 
 
 sealed interface UrlResult {
     data class Single(val track: Track) : UrlResult
-    data class List(val name: String, val tracks: kotlin.collections.List<Track>) : UrlResult
+    data class List(val name: String, val tracks: kotlin.collections.List<Track>, val art: String? = null) : UrlResult
 }
 
 object Online {
@@ -144,7 +144,7 @@ object Online {
             items += page.items
             next = page.nextPage
         }
-        return UrlResult.List(info.name, items.take(maxItems).map { toTrack(it) })
+        return UrlResult.List(info.name, items.take(maxItems).map { toTrack(it) }, runCatching { bestImage(info.thumbnails) }.getOrNull())
     }
 
     /**

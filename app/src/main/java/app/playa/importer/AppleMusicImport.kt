@@ -31,7 +31,8 @@ class AppleMusicImport(private val dao: MusicDao, private val library: LocalLibr
     var named: (String) -> String = { it }
 
     data class Song(val id: String, val title: String, val artist: String, val album: String?, val durationMs: Long)
-    data class Page(val name: String, val songs: List<Song>)
+    /** [art]: the playlist's square cover; [trackCount]: how many songs it has (the page lists up to about 100). */
+    data class Page(val name: String, val songs: List<Song>, val art: String? = null, val trackCount: Int = 0)
 
     suspend fun import(link: String, name0: String, progress: (Int, Int) -> Unit): ImportResult = coroutineScope {
         if (NetGate.offline) error("Offline only is on; the playlist page can't be read")
@@ -54,7 +55,8 @@ class AppleMusicImport(private val dao: MusicDao, private val library: LocalLibr
 
     /** Your own copy if you have it; otherwise the best YouTube Music result that fits. */
     private fun find(s: Song): Track? {
-        val probe = Track("am:${s.id}", "", s.title, s.artist, s.album, s.durationMs)
+        // A "web:" key: LocalLibrary.owned only looks for files matching online tracks.
+        val probe = Track("web:am:${s.id}", "", s.title, s.artist, s.album, s.durationMs)
         library.owned(probe)?.let { return it }
         val results = runCatching { Online.search("${s.artist} ${s.title}", Source.YT_MUSIC) }.getOrElse { return null }.take(6)
         val want = mapOf(Owned.norm(s.title) to listOf(probe))
@@ -86,12 +88,19 @@ class AppleMusicImport(private val dao: MusicDao, private val library: LocalLibr
             val data = root.getJSONArray("data").getJSONObject(0).getJSONObject("data")
             val sections = data.getJSONArray("sections")
             var name = data.optJSONObject("seoData")?.optString("pageTitle")?.substringBefore(" - Playlist")?.trim().orEmpty()
+            var art: String? = null
+            var count = 0
             val songs = mutableListOf<Song>()
             for (i in 0 until sections.length()) {
                 val sec = sections.getJSONObject(i)
                 val items = sec.optJSONArray("items") ?: continue
                 when (sec.optString("itemKind")) {
-                    "containerDetailHeaderLockup" -> items.optJSONObject(0)?.optString("title")?.takeIf { it.isNotBlank() }?.let { name = it }
+                    "containerDetailHeaderLockup" -> items.optJSONObject(0)?.let { h ->
+                        h.optString("title").takeIf { it.isNotBlank() }?.let { name = it }
+                        count = h.optInt("trackCount")
+                        art = h.optJSONObject("artwork")?.optJSONObject("dictionary")?.optString("url")
+                            ?.replace("{w}", "600")?.replace("{h}", "600")?.replace("{f}", "jpg")?.takeIf { it.startsWith("https://") }
+                    }
                     "trackLockup" -> for (j in 0 until items.length()) {
                         val it = items.getJSONObject(j)
                         val title = it.optString("title").takeIf { t -> t.isNotBlank() } ?: continue
@@ -102,7 +111,7 @@ class AppleMusicImport(private val dao: MusicDao, private val library: LocalLibr
                     }
                 }
             }
-            return Page(name.ifBlank { "Apple Music" }, songs)
+            return Page(name.ifBlank { "Apple Music" }, songs, art, count)
         }
 
         private fun titles(a: JSONArray?): List<String> =

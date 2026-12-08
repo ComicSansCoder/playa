@@ -100,6 +100,23 @@ class Artists(ctx: Context, private val mb: MusicBrainz, private val tags: TagWr
             .map { Release("yt:${it.url}", it.name, name, "Album", "", it.url) }
     }
 
+    /**
+     * Similar artists (ListenBrainz), closest first: from the week's cache when there is one,
+     * else just this one lookup (not the artist's whole page).
+     */
+    suspend fun similarTo(name: String): List<String> {
+        cached(name)?.let { return it.similar }
+        val id = mbidFor(name) ?: return emptyList()
+        return runCatching { similar(id) }.getOrDefault(emptyList())
+    }
+
+    /** The artist's genres on MusicBrainz, most voted first. */
+    suspend fun genresOf(name: String): List<String> {
+        val id = mbidFor(name) ?: return emptyList()
+        val g = runCatching { mb.json("artist/$id?inc=genres&fmt=json").optJSONArray("genres") }.getOrNull() ?: return emptyList()
+        return (0 until g.length()).map { g.getJSONObject(it) }.sortedByDescending { it.optInt("count") }.map { it.optString("name") }.filter { it.isNotBlank() }
+    }
+
     private suspend fun similar(id: String): List<String> = withContext(Dispatchers.IO) {
         val url = "https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids=$id&algorithm=$LB_ALGORITHM"
         val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Playa/0.8").build()

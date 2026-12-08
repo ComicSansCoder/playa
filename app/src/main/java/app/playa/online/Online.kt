@@ -191,13 +191,15 @@ object Online {
             is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "No internet connection."
             is org.schabi.newpipe.extractor.exceptions.ParsingException,
             is org.schabi.newpipe.extractor.exceptions.ExtractionException ->
-                "The site changed how its pages work, and Playa's extractor (NewPipeExtractor $EXTRACTOR) can't read them any more. " +
-                    "Playa needs an update with a newer extractor. (${e.message?.take(120) ?: e.javaClass.simpleName})"
+                "The site changed its pages. Playa's extractor ($EXTRACTOR) is out of date" +
+                    (newerExtractor()?.let { "; $it is out" } ?: "") + "."
             else -> e.cause?.takeIf { it !== e }?.let(::explain) ?: (e.message ?: e.javaClass.simpleName)
         }
     }
 
     const val EXTRACTOR = "v0.27.1"
+    /** The newer extractor release, if one is known (set by the app). */
+    @Volatile var newerExtractor: () -> String? = { null }
 
     /**
      * Picks the stream to play or save. Progressive http beats HLS/DASH (works with libVLC and

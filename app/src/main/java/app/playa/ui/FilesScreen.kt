@@ -220,7 +220,7 @@ fun FilesScreen() {
         val root = app.tagWriter.rootName(libraryFolder)
         Popup({ scriptPlan = null }) {
             Text("RENAME ${plan.size} ${if (plan.size == 1) "FILE" else "FILES"} BY SCRIPT", style = Type.kicker)
-            Text("Using the tags already in the files. Nothing inside the files changes. They move into ${root.ifBlank { "the folder they're in" }}.", style = Type.meta)
+            if (root.isNotBlank()) Text("Into $root", style = Type.meta)
             LazyColumn(Modifier.heightIn(max = 320.dp).padding(vertical = 6.dp)) {
                 items(plan) { (d, to) ->
                     Text(d.name, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -222,9 +222,9 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
 
     /** Saves streams as files with NewPipe; progress is in the Downloads section. */
     fun downloadInApp(t: List<Track>) {
-        if (app.settings.offlineOnly.value) return snack("Offline only is on, so nothing can download.")
+        if (app.settings.offlineOnly.value) return snack("Offline only is on")
         val n = app.downloads.add(t.filter { it.isOnline })
-        snack(when (n) { 0 -> "Already downloading"; 1 -> "Downloading · see Downloads"; else -> "Downloading $n tracks · see Downloads" })
+        snack(when (n) { 0 -> "Already downloading"; 1 -> "Downloading"; else -> "Downloading $n" })
     }
 
     suspend fun removeFromPlaylist(id: Long, positions: List<Int>) {
@@ -251,7 +251,7 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
      * or a stream's related tracks elsewhere. If [t] is playing, the mix replaces what comes next.
      */
     fun startMix(t: Track) {
-        if (app.settings.offlineOnly.value) return snack("Mixes come from online. Offline only is on.")
+        if (app.settings.offlineOnly.value) return snack("Offline only is on")
         snack("Starting a mix…")
         app.scope.launch {
             try {
@@ -281,7 +281,7 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
      * random) tracks, keeping only artists who aren't in your library.
      */
     fun discoverMix() {
-        if (app.settings.offlineOnly.value) return snack("Mixes come from online. Offline only is on.")
+        if (app.settings.offlineOnly.value) return snack("Offline only is on")
         snack("Starting a discovery mix…")
         app.scope.launch {
             try {
@@ -294,7 +294,7 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
                 }.filter { t -> Owned.norm(t.artist.replace(Regex("(?i)\\s*-\\s*topic$"), "")).let { a -> a.isNotEmpty() && mine.none { m -> m == a || (m.length > 3 && (m in a || a in m)) } } }
                     .distinctBy { it.uri }.shuffled()
                 if (mix.isEmpty()) return@launch snack("No new artists found this time. Try again.")
-                player.playTracks(mix.take(50)); snack("Discovery mix: ${minOf(mix.size, 50)} tracks by artists you don't have")
+                player.playTracks(mix.take(50)); snack("Discovery mix: ${minOf(mix.size, 50)} tracks")
             } catch (e: Exception) { snack(Online.explain(e)) }
         }
     }
@@ -304,7 +304,7 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         val i = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(SEEKER).putExtra(Intent.EXTRA_TEXT, query)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         if (i.resolveActivity(app.packageManager) != null) app.startActivity(i)
-        else snack("Install Seeker (Soulseek for Android, from F-Droid or GitHub) to download")
+        else snack("Seeker isn't installed")
     }
 
     /**
@@ -324,7 +324,7 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         val i = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(SEEKER).putExtra(Intent.EXTRA_TEXT, q)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         if (i.resolveActivity(app.packageManager) != null) app.startActivity(i)
-        else snack("Install Seeker (Soulseek for Android, from F-Droid or GitHub) to download")
+        else snack("Seeker isn't installed")
     }
 
     companion object { const val SEEKER = "com.companyname.andriodapp1" }
@@ -502,6 +502,19 @@ fun TrackRow(
     }
 }
 
+/**
+ * Under a track listed beneath its artist (an album, an artist's page or heading): only who
+ * else is on it, or nothing. "Burial & Four Tet" under Burial gives "Four Tet".
+ */
+fun featuring(artist: String, main: String): String? {
+    if (artist.isBlank() || artist.equals(main, true)) return null
+    // "Lowell" isn't "Low" plus someone.
+    if (!artist.startsWith(main, true) || artist[main.length].isLetterOrDigit()) return artist
+    return artist.substring(main.length).trim()
+        .replace(Regex("^(,|&|\\+|(x|and|with|feat\\.?|ft\\.?|featuring)\\s)\\s*", RegexOption.IGNORE_CASE), "")
+        .trim().trimStart(',', '&').trim().ifBlank { null }
+}
+
 /** A row for albums and playlists, selectable by holding. The mark and runtime sit on the right. */
 @Composable
 fun GroupRow(pick: Pick, title: String, sub: String, art: Any?, runtimeMs: Long = 0, local: Boolean = true, onOpen: () -> Unit) {
@@ -558,7 +571,6 @@ fun AddToPlaylistPopup() {
     val dismiss = { a.addToPlaylist = null }
     Popup(dismiss) {
         Text("ADD ${if (tracks.size == 1) "1 TRACK" else "${tracks.size} TRACKS"} TO", style = Type.kicker)
-        if (needsOnline) Text("Streams go into online playlists. Library playlists hold only songs on the phone.", style = Type.meta)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Field(newName, { newName = it }, if (needsOnline) "New online playlist" else "New playlist", Modifier.weight(1f))
             LinkText("Create", enabled = newName.isNotBlank()) {
@@ -587,14 +599,15 @@ fun LibraryChoicePopup() {
     val t = a.libraryChoice ?: return
     val dismiss = { a.libraryChoice = null }
     Popup(dismiss) {
-        Text("ADD ${if (t.size == 1) "1 TRACK" else "${t.size} TRACKS"} TO LIBRARY", style = Type.kicker)
-        Text(if (t.size == 1) "${t[0].artist} – ${t[0].title}" else t.joinToString(", ") { it.title }.take(140), style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text("Playa saves the stream itself (good for live sets and mixes). Seeker searches Soulseek, usually for better quality. The default can be set in Settings.", style = Type.meta)
+        Text("DOWNLOAD", style = Type.kicker)
+        if (t.size == 1) {
+            Text(t[0].title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(t[0].artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else Text("${t.size} tracks", style = Type.name)
         Row(Modifier.padding(top = 6.dp)) {
-            LinkText("Playa download", Modifier.weight(1f)) { dismiss(); a.downloadInApp(t) }
-            LinkText("Seeker download", Modifier.weight(1f)) { dismiss(); a.soulseek(t) }
+            LinkText("Playa", Modifier.weight(1f)) { dismiss(); a.downloadInApp(t) }
+            LinkText("Seeker", Modifier.weight(1f)) { dismiss(); a.soulseek(t) }
         }
-        LinkText("Cancel", color = P.graphite) { dismiss() }
     }
 }
 

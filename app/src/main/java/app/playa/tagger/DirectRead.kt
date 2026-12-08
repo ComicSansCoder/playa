@@ -29,17 +29,25 @@ class TagPeek(private val tag: Tag) : Peeked {
  * Returns null for other formats (the caller copies the file instead).
  */
 object DirectRead {
-    fun read(ch: FileChannel, ext: String): Peeked? = when (ext) {
-        "flac" -> flac(ch)
-        "mp3" -> id3At(ch, 0)?.let(::TagPeek)
-        "wav" -> wav(ch)
-        "aif", "aiff", "aifc" -> aiff(ch)
-        "dsf" -> dsf(ch)
-        else -> null
-    }
+    /**
+     * Files come from anywhere (Soulseek, downloads), so every size in them is a claim: reads
+     * never go past the end of the file, and a damaged or hostile file gives null, not a crash.
+     */
+    fun read(ch: FileChannel, ext: String): Peeked? = try {
+        when (ext) {
+            "flac" -> flac(ch)
+            "mp3" -> id3At(ch, 0)?.let(::TagPeek)
+            "wav" -> wav(ch)
+            "aif", "aiff", "aifc" -> aiff(ch)
+            "dsf" -> dsf(ch)
+            else -> null
+        }
+    } catch (e: Exception) { null }
 
+    /** Up to [n] bytes at [pos], never more than the file holds from there. */
     private fun bytes(ch: FileChannel, pos: Long, n: Int): ByteBuffer {
-        val b = ByteBuffer.allocate(n)
+        val left = (ch.size() - pos).coerceAtLeast(0)
+        val b = ByteBuffer.allocate(minOf(n.toLong().coerceAtLeast(0), left).toInt())
         var p = pos
         while (b.hasRemaining()) { val r = ch.read(b, p); if (r <= 0) break; p += r }
         b.flip(); return b
@@ -151,12 +159,16 @@ object DirectRead {
             val len = ((bh.get(1).toInt() and 0xff) shl 16) or ((bh.get(2).toInt() and 0xff) shl 8) or (bh.get(3).toInt() and 0xff)
             if (type == 4) {
                 val b = bytes(ch, pos + 4, len).order(ByteOrder.LITTLE_ENDIAN)
-                var p = 4 + b.getInt(0)
+                val vendor = b.getInt(0)
+                if (vendor < 0 || 8L + vendor > b.limit()) { pos += 4 + len; if (last) break else continue }
+                var p = 4 + vendor
                 val n = b.getInt(p); p += 4
-                repeat(n) {
-                    if (p + 4 > b.limit()) return@repeat
+                // The count is a claim too: stop at the end of the block, not after n turns.
+                var k = 0
+                while (k++ < n) {
+                    if (p + 4 > b.limit()) break
                     val l = b.getInt(p); p += 4
-                    if (l < 0 || p + l > b.limit()) return@repeat
+                    if (l < 0 || p + l > b.limit()) break
                     val s = String(ByteArray(l) { b.get(p + it) }, Charsets.UTF_8); p += l
                     val eq = s.indexOf('=')
                     if (eq > 0) comments.putIfAbsent(s.substring(0, eq).uppercase(), s.substring(eq + 1))

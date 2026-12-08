@@ -8,6 +8,7 @@ import app.playa.data.MusicDb
 import app.playa.data.Settings
 import app.playa.importer.NewPipeImport
 import app.playa.online.NetGate
+import app.playa.online.Online
 import app.playa.playback.VlcPlayer
 import app.playa.tagger.MusicBrainz
 import app.playa.tagger.TagWriter
@@ -32,6 +33,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     lateinit var musicBrainz: MusicBrainz; private set
     lateinit var tagWriter: TagWriter; private set
     lateinit var downloads: app.playa.download.Downloads; private set
+    lateinit var network: app.playa.online.NetworkWatch; private set
+    lateinit var extractor: app.playa.online.ExtractorCheck; private set
     lateinit var waveforms: app.playa.playback.Waveforms; private set
     lateinit var lyrics: app.playa.lyrics.LyricsFinder; private set
     lateinit var autoTagger: app.playa.tagger.AutoTagger; private set
@@ -55,20 +58,28 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     val autoTagged = kotlinx.coroutines.flow.MutableStateFlow(0)
 
     val player: VlcPlayer by lazy {
-        VlcPlayer(this).also {
+        VlcPlayer(this, settings.replayGain.value).also {
             app.playa.playback.Memory(it, app.playa.playback.QueueStore(this), db.dao(), scope).start()
             app.playa.widget.PlayaWidget.follow(this, it)
             // Streams you already own play from the file.
             it.localFor = { t -> library.owned(t) }
+            it.allowLocal = { u -> library.allowed(u) }
             app.playa.playback.Interruptions(this, it).start()
+            settings.replayGain.onEach { m -> it.setReplayGain(m) }.launchIn(scope)
+            settings.equalizer.onEach { e -> it.setEqualizer(e) }.launchIn(scope)
         }
     }
+    val sleep by lazy { app.playa.playback.SleepTimer(player, scope) }
 
     override fun onCreate() {
         super.onCreate()
         settings = Settings(this, scope)
-        settings.offlineOnly.onEach { NetGate.offline = it }.launchIn(scope)
         NetGate.offline = settings.offlineOnly.value
+        settings.offlineOnly.onEach { off ->
+            val was = NetGate.offline
+            NetGate.offline = off
+            if (off && !was) player.offlineNow()
+        }.launchIn(scope)
         db = MusicDb.open(this)
         library = LocalLibrary(this, scope) { settings.musicFolders.value }
         library.oldTracks = { db.dao().oldLocalTracks() }
@@ -78,7 +89,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         newPipeImport.named = settings::prefixed; appleImport.named = settings::prefixed
         musicBrainz = MusicBrainz { settings.mbContact.value }
         tagWriter = TagWriter(this)
-        downloads = app.playa.download.Downloads(this, scope, settings, tagWriter) { library.refresh() }
+        network = app.playa.online.NetworkWatch(this)
+        downloads = app.playa.download.Downloads(this, scope, settings, tagWriter, network) { library.refresh() }
         autoTagger = app.playa.tagger.AutoTagger(musicBrainz, tagWriter, db.dao(), { settings.namingScript.value }, { settings.libraryFolder.value })
         library.onFresh = { fresh ->
             if (settings.autoTag.value && !settings.offlineOnly.value) {
@@ -91,11 +103,14 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         artists = app.playa.discover.Artists(this, musicBrainz, tagWriter, library)
         releases = app.playa.discover.Releases(this, scope, musicBrainz, artists, library, settings)
         // After the scan: count untagged files, and (once a day) look for new releases.
-        library.onScanned = { countUntagged(); releases.check(force = false) }
+        extractor = app.playa.online.ExtractorCheck(this, scope)
+        Online.newerExtractor = { extractor.newer.value }
+        library.onScanned = { countUntagged(); releases.check(force = false); extractor.check() }
         // Every launch looks for new files (and tags them, if that's on).
         library.refresh()
         lyrics = app.playa.lyrics.LyricsFinder(this, tagWriter)
-        waveforms = app.playa.playback.Waveforms(this) { settings.streamWaveforms.value }
+        // Stream waveforms cost a download each: with Wi-Fi only on, only on Wi-Fi.
+        waveforms = app.playa.playback.Waveforms(this) { settings.streamWaveforms.value && (!settings.wifiOnly.value || network.unmetered.value) }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

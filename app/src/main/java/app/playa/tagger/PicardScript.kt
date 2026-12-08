@@ -78,7 +78,7 @@ object PicardScript {
             var depth = 0
             while (i < s.length) {
                 when (s[i]) {
-                    '\\' -> { i += 2; continue }
+                    '\\' -> { i = minOf(i + 2, s.length); continue }   // a trailing \ ends the script
                     '(' -> depth++
                     ')' -> if (depth == 0) return else depth--
                     ',' -> if (depth == 0) return
@@ -95,9 +95,9 @@ object PicardScript {
                 "if" -> if (arg(0).isNotEmpty()) arg(1) else arg(2)
                 "if2" -> a.asSequence().map { it() }.firstOrNull { it.isNotEmpty() } ?: ""
                 "noop" -> ""
-                "left" -> arg(0).take(num(1)?.toInt() ?: 0)
-                "right" -> arg(0).takeLast(num(1)?.toInt() ?: 0)
-                "num" -> arg(0).trim().toIntOrNull()?.toString()?.padStart(num(1)?.toInt() ?: 0, '0') ?: arg(0)
+                "left" -> arg(0).take((num(1)?.toInt() ?: 0).coerceAtLeast(0))
+                "right" -> arg(0).takeLast((num(1)?.toInt() ?: 0).coerceAtLeast(0))
+                "num" -> arg(0).trim().toIntOrNull()?.toString()?.padStart((num(1)?.toInt() ?: 0).coerceIn(0, 20), '0') ?: arg(0)
                 "gt" -> bool((num(0) ?: return "") > (num(1) ?: return ""))
                 "gte" -> bool((num(0) ?: return "") >= (num(1) ?: return ""))
                 "lt" -> bool((num(0) ?: return "") < (num(1) ?: return ""))

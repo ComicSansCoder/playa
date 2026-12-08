@@ -1,5 +1,7 @@
 package app.playa.ui
 
+import app.playa.data.Limits
+
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,7 +48,7 @@ private sealed interface Cell {
     data class Open(val album: Album) : Cell
     data class AlbumTrack(val track: Track, val album: Album, val index: Int) : Cell
     /** A track not in a complete album (an incomplete one, or none). */
-    data class Loose(val track: Track, val list: List<Track>, val index: Int) : Cell
+    data class Loose(val track: Track, val list: List<Track>, val index: Int, val head: String?) : Cell
 }
 
 /** The artist an album is filed under, without "The" for sorting. */
@@ -97,7 +99,6 @@ fun LibraryScreen(ui: PlayerUi) {
             shelf()
             Column(Modifier.padding(18.dp)) {
                 Text("Choose your music folder", style = Type.headline)
-                Text("Playa reads only the folders you pick, and nothing else on the phone. You can add more, such as Seeker's downloads, in Settings.", style = Type.deck)
                 LinkText("Choose a folder") { addFolder() }
             }
             return@Column
@@ -160,12 +161,12 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
                     row.filter { it.id != o.id }.takeIf { it.isNotEmpty() }?.let { cells += Cell.Squares(it) }
                 }
             }
-            g.loose.forEachIndexed { i, t -> cells += Cell.Loose(t, g.loose, i) }
+            g.loose.forEachIndexed { i, t -> cells += Cell.Loose(t, g.loose, i, if (sort == "Released") null else head) }
             head to cells.toList()
         }
     }
     if (starredOnly && groups.isEmpty()) {
-        Column { top(); Text("No starred albums. Hold an album and choose Star. Starred tracks are in the Starred tracks playlist.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        Column { top(); Text("No starred albums.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
         return
     }
     val toggle: (Album) -> Unit = { al -> open = if (open == al.id) null else al.id }
@@ -185,13 +186,9 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             is Cell.Open -> OpenAlbum(c.album) { toggle(c.album) }
             is Cell.AlbumTrack -> Box {
                 val t = c.track
-                // Under each title, only who else is on it (the album's artist goes without saying).
-                val feat = t.artist.takeIf { !it.equals(c.album.artist, true) }?.let { ar ->
-                    if (ar.startsWith(c.album.artist, true)) ar.substring(c.album.artist.length).trim().trimStart(',', '&', ' ').trim().ifBlank { null } else ar
-                }
-                TrackRow(t, c.album.tracks, c.index, ui.track?.key == t.key, number = if (t.trackNo > 0) "%02d".format(t.trackNo) else "–", sub = feat)
+                TrackRow(t, c.album.tracks, c.index, ui.track?.key == t.key, number = if (t.trackNo > 0) "%02d".format(t.trackNo) else "–", sub = featuring(t.artist, c.album.artist))
             }
-            is Cell.Loose -> TrackRow(c.track, c.list, c.index, ui.track?.key == c.track.key)
+            is Cell.Loose -> TrackRow(c.track, c.list, c.index, ui.track?.key == c.track.key, sub = if (c.head != null) featuring(c.track.artist, c.head) else c.track.artist)
         }
     }
 }
@@ -289,39 +286,7 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var creating by remember { mutableStateOf<Boolean?>(null) }   // online or not
     var newMenu by remember { mutableStateOf(false) }
-    var importMenu by remember { mutableStateOf(false) }
-    var pasting by remember { mutableStateOf(false) }
     val im = ImportState
-
-    fun importText(text: String, name: String) {
-        im.progress = "Looking up links"
-        app.scope.launch {
-            try {
-                val apple = AppleMusicImport.linkIn(text)
-                im.result = if (apple != null) app.appleImport.import(apple, name) { d, n -> im.progress = "Finding songs  $d / $n" }
-                else app.newPipeImport.importLinks(text, name.ifBlank { "Imported" }) { d, n -> im.progress = "Looking up links  $d / $n" }
-            } catch (e: Exception) { a.snack(Online.explain(e)) }
-            im.progress = null
-        }
-    }
-    val zip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        im.progress = "Importing"
-        app.scope.launch {
-            try { im.result = withContext(Dispatchers.IO) { app.newPipeImport.import(uri, includeBookmarked = true) } }
-            catch (e: Exception) { a.snack(e.message ?: "Import failed") }
-            im.progress = null
-        }
-    }
-    val txt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val name = runCatching {
-            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.getOrNull()?.substringBeforeLast('.') ?: "Imported"
-        val text = runCatching { ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.getOrNull() ?: return@rememberLauncherForActivityResult
-        importText(text, name)
-    }
-
     val shelfOpen by app.settings.playlistsOpen.collectAsState()
     val pinned by app.settings.pinned.collectAsState()
     val folders by app.settings.folderPlaylists.collectAsState()
@@ -339,12 +304,6 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
                         "◆ Library playlist" to { creating = false },
                         "◇ Online playlist" to { creating = true },
                     ))
-                MenuButton("Import", listOf(
-                        "Apple Music playlist link" to { pasting = true },
-                        "List of links (.txt)" to { txt.launch(arrayOf("text/*", "application/octet-stream")) },
-                        "Paste links" to { pasting = true },
-                        "NewPipe backup (.zip)" to { zip.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
-                    ), enabled = im.progress == null)
                 val now = if (sort in PLAYLIST_SORTS) sort else PLAYLIST_SORTS[0]
                 Text("↕ $now", style = Type.action.copy(color = P.ink), modifier = Modifier.tap {
                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
@@ -410,13 +369,64 @@ private fun PlaylistShelf(sort: String, starredOnly: Boolean) {
     creating?.let { online ->
         NamePopup(if (online) "NEW ONLINE PLAYLIST" else "NEW LIBRARY PLAYLIST", app.settings.playlistPrefix.value) { n -> creating = null; if (n != null) scope.launch { a.dao.createWith(app.settings.prefixed(n), emptyList(), online = online) } }
     }
+}
+
+/** Importing playlists (Apple Music link, links, NewPipe backup). Lives in Settings, Playlists. */
+@UnstableApi
+@Composable
+fun ImportLinks() {
+    val a = LocalActions.current
+    val app = a.app
+    val ctx = LocalContext.current
+    val im = ImportState
+    var pasting by remember { mutableStateOf(false) }
+
+    fun importText(text: String, name: String) {
+        im.progress = "Looking up links"
+        app.scope.launch {
+            try {
+                val apple = AppleMusicImport.linkIn(text)
+                im.result = if (apple != null) app.appleImport.import(apple, name) { d, n -> im.progress = "Finding songs  $d / $n" }
+                else app.newPipeImport.importLinks(text, name.ifBlank { "Imported" }) { d, n -> im.progress = "Looking up links  $d / $n" }
+            } catch (e: Exception) { a.snack(Online.explain(e)) }
+            im.progress = null
+        }
+    }
+    val zip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        im.progress = "Importing"
+        app.scope.launch {
+            try { im.result = withContext(Dispatchers.IO) { app.newPipeImport.import(uri, includeBookmarked = true) } }
+            catch (e: Exception) { a.snack(e.message ?: "Import failed") }
+            im.progress = null
+        }
+    }
+    val txt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val name = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()?.substringBeforeLast('.') ?: "Imported"
+        val text = runCatching { ctx.contentResolver.openInputStream(uri)!!.use { Limits.text(it, Limits.TEXT_FILE, "That file") } }.getOrNull() ?: return@rememberLauncherForActivityResult
+        importText(text, name)
+    }
+
+    Row {
+        MenuButton("Import", listOf(
+            "Link or links" to { pasting = true },
+            "Links file (.txt)" to { txt.launch(arrayOf("text/*", "application/octet-stream")) },
+            "NewPipe backup (.zip)" to { zip.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
+        ), enabled = im.progress == null)
+    }
+    im.progress?.let {
+        LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
+        Text(it, style = Type.meta)
+    }
     if (pasting) PastePopup { text, name -> pasting = false; if (text != null) importText(text, name) }
     im.result?.let { r ->
         Popup({ im.result = null }) {
             Text(if (r.playlists == 1) "IMPORTED 1 PLAYLIST" else "IMPORTED ${r.playlists} PLAYLISTS", style = Type.kicker)
-            Text("${r.tracks} tracks." + if (r.skipped.isEmpty()) "" else "\n\n${r.skipped.size} couldn't be found:", style = Type.body)
+            Text("${r.tracks} tracks" + if (r.skipped.isEmpty()) "" else " · ${r.skipped.size} not found", style = Type.body)
             if (r.skipped.isNotEmpty()) Text(r.skipped.take(12).joinToString("\n") + if (r.skipped.size > 12) "\n…" else "", style = Type.nameSmall)
-            LinkText("OK") { im.result = null }
         }
     }
 }
@@ -452,14 +462,10 @@ private fun PastePopup(done: (String?, String) -> Unit) {
     var text by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     Popup({ done(null, "") }) {
-        Text("PASTE A LINK", style = Type.kicker)
-        Text("An Apple Music playlist's share link, or track links one per line (NewPipe's shared playlist text works too). Leave the name empty to use the playlist's own.", style = Type.meta)
-        Field(name, { name = it }, "Playlist name")
+        Text("IMPORT", style = Type.kicker)
+        Field(name, { name = it }, "Name (optional)")
         Box(Modifier.heightIn(max = 260.dp)) { Field(text, { text = it }, "Links", multiline = true, plain = true) }
-        Row {
-            LinkText("Import", enabled = text.isNotBlank()) { done(text, name.trim()) }
-            LinkText("Cancel", color = P.graphite) { done(null, "") }
-        }
+        LinkText("Import", enabled = text.isNotBlank()) { done(text, name.trim()) }
     }
 }
 
@@ -490,13 +496,13 @@ fun PageHeader(title: String, sub: String, tracks: List<Track>, art: Any? = null
 
 @UnstableApi
 @Composable
-fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Library, numbered: Boolean = false, header: (LazyListScope.() -> Unit)? = null) {
+fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Library, numbered: Boolean = false, artist: String? = null, header: (LazyListScope.() -> Unit)? = null) {
     val discs = numbered && tracks.map { it.discNo }.distinct().size > 1
     LazyColumn(Modifier.fillMaxSize()) {
         header?.invoke(this)
         itemsIndexed(tracks, key = { i, t -> "$i:${t.key}" }) { i, t ->
             Box(Modifier) {
-                TrackRow(t, tracks, i, ui.track?.key == t.key, place,
+                TrackRow(t, tracks, i, ui.track?.key == t.key, place, sub = if (artist == null) t.artist else featuring(t.artist, artist),
                     number = if (!numbered) null else (if (t.trackNo > 0) "%02d".format(t.trackNo) else "–").let { if (discs && t.discNo > 0) "${t.discNo}-$it" else it })
             }
         }
@@ -536,7 +542,7 @@ fun AlbumPage(id: Long, ui: PlayerUi) {
                 PlayShuffle(al.tracks)
                 Rule()
             }
-        Box(Modifier.weight(1f)) { TrackList(al.tracks, ui, numbered = true) }
+        Box(Modifier.weight(1f)) { TrackList(al.tracks, ui, numbered = true, artist = al.artist) }
     }
 }
 

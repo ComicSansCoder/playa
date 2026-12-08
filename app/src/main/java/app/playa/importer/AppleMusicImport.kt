@@ -67,7 +67,7 @@ class AppleMusicImport(private val dao: MusicDao, private val library: LocalLibr
         val req = Request.Builder().url(link.trim()).header("User-Agent", NetGate.USER_AGENT).build()
         val html = NetGate.client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) error(if (r.code == 404) "Apple Music says that playlist doesn't exist (or isn't public)" else "Apple Music answered ${r.code}")
-            r.body!!.string()
+            app.playa.data.Limits.text(r.body.byteStream(), app.playa.data.Limits.WEB_PAGE, "That page")
         }
         return parse(html)
     }

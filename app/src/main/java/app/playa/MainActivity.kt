@@ -99,11 +99,11 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     LaunchedEffect(tagged) { if (tagged > 0) { message = "Tagged $tagged new ${if (tagged == 1) "file" else "files"} with MusicBrainz (see Settings)"; app.autoTagged.value = 0 } }
     // Opens where it was left.
     val section by app.settings.lastSection.collectAsState()
-    var searching by rememberSaveable { mutableStateOf(false) }
+    val searching = nav.top == Route.Search
     val sheetScope = rememberCoroutineScope()
     val sheet = remember { Sheet(sheetScope) }
     LaunchedEffect(Unit) { if (openNowPlaying) sheet.pos.snapTo(0f); if (openReleases) nav.push(Route.Releases) }
-    val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); searching = false; nav.stack.clear() } }
+    val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); nav.stack.clear() } }
     var selMenu by remember { mutableStateOf(false) }
     val accent by app.settings.accent.collectAsState()
 
@@ -116,13 +116,12 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     LaunchedEffect(actions.trashRequest) { actions.trashRequest?.let { deleting = it; actions.trashRequest = null } }
     val deleteScope = rememberCoroutineScope()
 
-    BackHandler(menu.open || sheet.isOpen || nav.stack.isNotEmpty() || searching || actions.selection.active || section != "Library") {
+    BackHandler(menu.open || sheet.isOpen || nav.stack.isNotEmpty() || actions.selection.active || section != "Library") {
         when {
             menu.open -> menu.open = false
             actions.selection.active -> actions.selection.clear()
             sheet.isOpen -> sheet.hide()
             nav.stack.isNotEmpty() -> nav.pop()
-            searching -> searching = false
             else -> app.settings.setLastSection("Library")
         }
     }
@@ -143,18 +142,18 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                                 shown.forEach { (label, run) -> LinkText(QUICK_LABELS[label] ?: label, color = P.ink) { run() } }
                                 MoreButton(all.filterNot { it in shown })
                             } else {
-                                if (nav.top != null) Box(Modifier.size(48.dp).tap { nav.pop() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.ArrowBack, "Back", tint = P.ink) }
+                                if (nav.top != null && !searching) Box(Modifier.size(48.dp).tap { nav.pop() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.ArrowBack, "Back", tint = P.ink) }
                                 // The title is the menu: tap it, or hold and slide to a section.
                                 Box(Modifier.weight(1f).padding(start = if (nav.top != null) 0.dp else 12.dp)) {
                                     MenuTitle(menu) {
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)) {
                                             Text(when { searching -> "Search"; section == "Library" -> "Playa"; else -> section },
-                                                style = if (nav.top != null) Type.masthead.copy(fontSize = 22.sp, color = P.graphite) else Type.masthead, maxLines = 1)
+                                                style = if (nav.top != null && !searching) Type.masthead.copy(fontSize = 22.sp, color = P.graphite) else Type.masthead, maxLines = 1)
                                             Text(" ▾", style = Type.body.copy(color = if (menu.open) P.accent else P.graphite))
                                         }
                                     }
                                 }
-                                Box(Modifier.size(48.dp).tap { searching = !searching; nav.stack.clear() }, contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(48.dp).tap { nav.toggleSearch() }, contentAlignment = Alignment.Center) {
                                     Icon(if (searching) Icons.Sharp.Close else Icons.Sharp.Search, "Search", tint = if (searching) P.accent else P.ink)
                                 }
                             }
@@ -163,11 +162,15 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                     }
                     Box(Modifier.weight(1f)) {
                         val slide = with(LocalDensity.current) { 60.dp.roundToPx() }
-                        val key: Any = nav.top ?: if (searching) "Search" else section
+                        val key: Any = nav.top ?: section
+                        // Each page keeps its saved state (scroll position, open album, search) while
+                        // another is on top of it, so Back returns to the same place.
+                        val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                         AnimatedContent(key to nav.stack.size, transitionSpec = {
                             if (initialState.first is Route || targetState.first is Route) Motion.sharedX(targetState.second >= initialState.second, slide)
                             else Motion.fadeThrough()
                         }, contentKey = { it.first }, label = "page") { (k, _) ->
+                          pages.SaveableStateProvider(k.toString()) {
                             when (k) {
                                 is Route.AlbumPage -> AlbumPage(k.id, ui)
                                 is Route.PlaylistPage -> PlaylistPage(k.id, ui)
@@ -176,13 +179,14 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                                 Route.BulkTag -> BulkTagScreen()
                                 Route.Releases -> ReleasesPage(ui)
                                 is Route.Tagger -> TaggerScreen(k.tracks)
-                                "Search" -> SearchScreen(ui)
+                                Route.Search -> SearchScreen(ui)
                                 "History & Stats" -> StatsScreen(ui)
                                 "Settings" -> SettingsScreen()
                                 "Files" -> FilesScreen()
                                 "Downloads" -> DownloadsScreen(ui)
                                 else -> LibraryScreen(ui)
                             }
+                          }
                         }
                         if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(Alignment.BottomCenter)) { message = null; undo = null }
                         SectionMenuPanel(menu, if (searching) null else section, Modifier.padding(start = 12.dp))
@@ -212,7 +216,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                 deleting?.let { list ->
                     Popup({ deleting = null }) {
                         Text(if (list.size == 1) "DELETE THIS FILE?" else "DELETE ${list.size} FILES?", style = Type.kicker)
-                        Text("They'll be removed from the phone for good. This can't be undone.", style = Type.body)
+                        Text("Can't be undone.", style = Type.body)
                         Text(list.take(6).joinToString("\n") { it.title } + if (list.size > 6) "\n…" else "", style = Type.nameSmall, modifier = Modifier.padding(vertical = 6.dp))
                         Row {
                             LinkText("Delete") {

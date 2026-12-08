@@ -23,12 +23,17 @@ import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
  * The queue is kept here; shuffle reorders it in place and remembers the original order.
  */
 @UnstableApi
-class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLooper()) {
+class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off") : SimpleBasePlayer(Looper.getMainLooper()) {
     private class Entry(val uid: Long, val track: Track)
 
     private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val vlc = LibVLC(ctx, arrayListOf("--no-video", "--audio-time-stretch", "--http-reconnect"))
-    private val mp = VlcMediaPlayer(vlc)
+    // Audio only, and nothing libVLC would fetch or open on its own: no subtitle files looked
+    // for next to the media, no artwork or metadata fetched from the network, no cookies passed on.
+    private fun options() = arrayListOf("--no-video", "--audio-time-stretch", "--http-reconnect",
+        "--no-sub-autodetect-file", "--no-metadata-network-access", "--no-http-forward-cookies", "--no-stats",
+        "--audio-replay-gain-mode=" + when (replayGain) { "Track" -> "track"; "Album" -> "album"; else -> "none" })
+    private var vlc = LibVLC(ctx, options())
+    private var mp = VlcMediaPlayer(vlc)
     private var nextUid = 1L
 
     private var queue = mutableListOf<Entry>()
@@ -48,7 +53,9 @@ class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLoope
     private var lengthMs = 0L
     private var pfd: ParcelFileDescriptor? = null
 
-    init {
+    init { listen() }
+
+    private fun listen() {
         mp.setEventListener { e ->
             when (e.type) {
                 VlcMediaPlayer.Event.Playing -> {
@@ -60,13 +67,53 @@ class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLoope
                 }
                 VlcMediaPlayer.Event.Buffering -> state = if (e.buffering < 100f && started) STATE_BUFFERING else STATE_READY
                 VlcMediaPlayer.Event.LengthChanged -> lengthMs = mp.length
-                VlcMediaPlayer.Event.EndReached -> { Handler(Looper.getMainLooper()).post { onEnded() }; return@setEventListener }
+                VlcMediaPlayer.Event.EndReached -> { val from = mp; Handler(Looper.getMainLooper()).post { if (from === mp) onEnded() }; return@setEventListener }
                 VlcMediaPlayer.Event.EncounteredError -> fail(IllegalStateException("libVLC couldn't play this track"))
                 else -> return@setEventListener
             }
             invalidateState()
         }
     }
+
+    // ---------- Sound: ReplayGain, equaliser, volume ----------
+
+    /**
+     * ReplayGain is a libVLC-wide setting, so changing it means a new libVLC: the track carries on
+     * from where it was.
+     */
+    fun setReplayGain(mode: String) {
+        if (mode == replayGain) return
+        replayGain = mode
+        val pos = positionMs()
+        val wasLoaded = loadedUid >= 0 && loadedUid == queue.getOrNull(index)?.uid
+        loadJob?.cancel()
+        mp.setEventListener(null); mp.stop(); mp.release(); vlc.release()
+        vlc = LibVLC(ctx, options()); mp = VlcMediaPlayer(vlc)
+        listen(); applyEqualizer(); started = false; loadedUid = -1
+        if (wasLoaded) load(index, pos) else invalidateState()
+    }
+
+    private var eqPreset: String = "Off"
+
+    /** The equaliser's presets, by name, as libVLC has them. */
+    val equalizerPresets: List<String> by lazy { (0 until VlcMediaPlayer.Equalizer.getPresetCount()).map { VlcMediaPlayer.Equalizer.getPresetName(it) } }
+
+    /** "Off", or the name of one of [equalizerPresets]. */
+    fun setEqualizer(preset: String) { eqPreset = preset; applyEqualizer() }
+
+    private fun applyEqualizer() {
+        val i = equalizerPresets.indexOf(eqPreset)
+        mp.setEqualizer(if (i < 0) null else VlcMediaPlayer.Equalizer.createFromPreset(i))
+    }
+
+    /** libVLC's volume, 0–100 (used by the sleep timer to fade out). */
+    var volume: Int
+        get() = mp.volume
+        set(v) { mp.volume = v.coerceIn(0, 100) }
+
+    /** Pause when the playing track ends (the sleep timer's "end of track"); [onPausedAtEnd] is told. */
+    var pauseAtEnd = false
+    var onPausedAtEnd: (() -> Unit)? = null
 
     // ---------- Track <-> MediaItem ----------
 
@@ -107,6 +154,27 @@ class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLoope
     val currentTrack: Track? get() = queue.getOrNull(index)?.track
     /** True while an online track is being resolved or is buffering. */
     val isBuffering: Boolean get() = state == STATE_BUFFERING
+
+    /**
+     * Whether a file address may be opened: only documents inside the folders the user chose
+     * (set by the app). Anything else, such as another app's provider or a file:// path, is refused
+     * before libVLC sees a byte of it.
+     */
+    var allowLocal: (Uri) -> Boolean = { false }
+
+    private fun openLocal(uri: String): ParcelFileDescriptor {
+        val u = Uri.parse(uri)
+        if (!allowLocal(u)) error("This file isn't in a folder Playa was given")
+        return ctx.contentResolver.openFileDescriptor(u, "r") ?: error("File not found")
+    }
+
+    /** The stream address a site gave us, if it's plain http(s); libVLC could otherwise open smb://, file:// and more. */
+    private fun streamUrl(url: String): String {
+        val u = Uri.parse(url)
+        require(u.scheme == "https" || u.scheme == "http") { "The site gave an address Playa won't open" }
+        require(!u.host.isNullOrBlank()) { "The site gave an address Playa won't open" }
+        return url
+    }
 
     /** Finds the file on the phone for a stream you already own (set by the app). */
     var localFor: ((Track) -> Track?)? = null
@@ -312,11 +380,12 @@ class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLoope
     private fun prefetchNext() {
         val n = nextIndex(); if (n < 0) return
         val e = queue[n]
+        if (e.track.isOnline && app.playa.online.NetGate.offline) return
         if (ready?.uid == e.uid || prefetchJob?.isActive == true) return
         prefetchJob = main.launch {
             runCatching {
-                val r = if (e.track.isOnline) Ready(e.uid, withContext(Dispatchers.IO) { Online.resolveAudio(e.track.uri).url }, null, System.currentTimeMillis())
-                    else Ready(e.uid, null, withContext(Dispatchers.IO) { ctx.contentResolver.openFileDescriptor(Uri.parse(e.track.uri), "r") }, System.currentTimeMillis())
+                val r = if (e.track.isOnline) Ready(e.uid, withContext(Dispatchers.IO) { streamUrl(Online.resolveAudio(e.track.uri).url) }, null, System.currentTimeMillis())
+                    else Ready(e.uid, null, withContext(Dispatchers.IO) { openLocal(e.track.uri) }, System.currentTimeMillis())
                 ready?.fd?.takeIf { it !== pfd }?.close()
                 ready = r
             }
@@ -342,11 +411,12 @@ class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLoope
             try {
                 val early = takeReady(entry)
                 val media = if (entry.track.isOnline) {
-                    val url = early?.url ?: withContext(Dispatchers.IO) { Online.resolveAudio(entry.track.uri).url }
+                    // libVLC does its own downloading, outside NetGate: check here.
+                    app.playa.online.NetGate.check()
+                    val url = early?.url ?: withContext(Dispatchers.IO) { streamUrl(Online.resolveAudio(entry.track.uri).url) }
                     Media(vlc, Uri.parse(url)).apply { addOption(":http-user-agent=${app.playa.online.NetGate.USER_AGENT}") }
                 } else {
-                    val fd = early?.fd ?: withContext(Dispatchers.IO) { ctx.contentResolver.openFileDescriptor(Uri.parse(entry.track.uri), "r") }
-                        ?: error("File not found")
+                    val fd = early?.fd ?: withContext(Dispatchers.IO) { openLocal(entry.track.uri) }
                     pfd?.close(); pfd = fd
                     // Files start faster with a small read-ahead (libVLC's default is a full second).
                     Media(vlc, fd.fileDescriptor).apply { addOption(":file-caching=150") }
@@ -362,6 +432,19 @@ class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLoope
         invalidateState()
     }
 
+    /**
+     * Offline only was just turned on. libVLC fetches streams itself, so a stream that's playing
+     * (or was looked up ahead) would carry on downloading: stop it. Files keep playing.
+     */
+    fun offlineNow() {
+        prefetchJob?.cancel()
+        ready?.takeIf { it.url != null }?.let { ready = null }
+        if (currentTrack?.isOnline != true) return
+        playWhenReady = false
+        handleStop()
+        fail(app.playa.online.OfflineException())
+    }
+
     private fun fail(e: Throwable) {
         state = STATE_IDLE; started = false
         error = PlaybackException(e.message ?: "Playback failed", e, PlaybackException.ERROR_CODE_UNSPECIFIED)
@@ -371,6 +454,12 @@ class VlcPlayer(private val ctx: Context) : SimpleBasePlayer(Looper.getMainLoope
     private fun onEnded() {
         started = false; loadedUid = -1
         val next = nextIndex()
+        if (pauseAtEnd) {
+            pauseAtEnd = false; playWhenReady = false
+            if (next >= 0) load(next, 0) else { state = STATE_ENDED; invalidateState() }
+            onPausedAtEnd?.invoke()
+            return
+        }
         if (next >= 0) load(next, 0) else { state = STATE_ENDED; playWhenReady = false; invalidateState() }
     }
 

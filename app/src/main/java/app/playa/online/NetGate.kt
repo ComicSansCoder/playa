@@ -5,7 +5,7 @@ import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class OfflineException : IOException("Offline-only mode is on")
+class OfflineException : IOException("Offline only is on")
 
 /**
  * The single door to the network. Every HTTP client in the app (NewPipe extractor, artwork,

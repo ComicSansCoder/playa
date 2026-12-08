@@ -29,6 +29,16 @@ object Backup {
      * already here is skipped. [relink] maps a track to the file it is now (files may have moved).
      * Returns (playlists added, playlists skipped).
      */
+    /**
+     * A backup is a file from anywhere, so each entry must look like something Playa made: a
+     * stream ("web:" + an http(s) page) or a file ("local:" + a content:// document address).
+     */
+    fun sane(key: String, uri: String): Boolean = when {
+        key == "web:$uri" -> uri.startsWith("https://") || uri.startsWith("http://")
+        key == "local:$uri" -> uri.startsWith("content://") && "/tree/" in uri && "/document/" in uri
+        else -> false
+    }
+
     suspend fun import(dao: MusicDao, json: String, relink: (Track) -> Track): Pair<Int, Int> {
         val o = JSONObject(json)
         require(o.optString("app") == "Playa") { "That isn't a Playa backup" }
@@ -38,10 +48,13 @@ object Backup {
         for (i in 0 until lists.length()) {
             val p = lists.getJSONObject(i)
             val ts = p.optJSONArray("tracks") ?: JSONArray()
-            val tracks = (0 until ts.length()).map { j ->
+            val tracks = (0 until ts.length()).mapNotNull { j ->
                 val t = ts.getJSONObject(j)
-                relink(Track(t.getString("key"), t.getString("uri"), t.optString("title"), t.optString("artist"), t.optString("album").ifEmpty { null },
-                    t.optLong("durationMs"), t.optString("artUri").ifEmpty { null }, t.optString("folder").ifEmpty { null }, t.optLong("albumId"),
+                val key = t.getString("key"); val uri = t.getString("uri")
+                if (!sane(key, uri)) return@mapNotNull null
+                val art = t.optString("artUri").takeIf { a -> a.startsWith("https://") || a.startsWith("http://") || a == uri }
+                relink(Track(key, uri, t.optString("title"), t.optString("artist"), t.optString("album").ifEmpty { null },
+                    t.optLong("durationMs"), art, t.optString("folder").ifEmpty { null }, t.optLong("albumId"),
                     t.optInt("year"), 0, t.optInt("trackNo"), t.optInt("discNo")))
             }
             val name = p.getString("name")

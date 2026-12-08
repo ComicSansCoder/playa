@@ -43,13 +43,13 @@ class Waveforms(private val ctx: Context, private val streams: () -> Boolean) {
     }
 
     private suspend fun make(t: Track): FloatArray? {
-        if (!t.isOnline) return decode { it.setDataSource(ctx, Uri.parse(t.uri), null) }
+        if (!t.isOnline) return decode(online = false) { it.setDataSource(ctx, Uri.parse(t.uri), null) }
         if (NetGate.offline) return null
         if (t.uri.contains("soundcloud.com")) soundcloud(t.uri)?.let { return it }
         if (!streams()) return null
         val pick = Online.resolveAudio(t.uri)
         if (!pick.progressive) return null
-        return decode { it.setDataSource(pick.url, mapOf("User-Agent" to NetGate.USER_AGENT)) }
+        return decode(online = true) { it.setDataSource(pick.url, mapOf("User-Agent" to NetGate.USER_AGENT)) }
     }
 
     /** SoundCloud's own waveform: the same data its player draws. */
@@ -68,7 +68,7 @@ class Waveforms(private val ctx: Context, private val streams: () -> Boolean) {
     }
 
     /** Decodes the whole track to PCM and keeps the loudest sample of each bin. */
-    private suspend fun decode(open: (MediaExtractor) -> Unit): FloatArray? {
+    private suspend fun decode(online: Boolean, open: (MediaExtractor) -> Unit): FloatArray? {
         val ex = MediaExtractor()
         try {
             open(ex)
@@ -85,6 +85,8 @@ class Waveforms(private val ctx: Context, private val streams: () -> Boolean) {
                 var inDone = false; var outDone = false
                 while (!outDone) {
                     coroutineContext.ensureActive()
+                    // Android's extractor reads the stream itself, outside NetGate.
+                    if (online) NetGate.check()
                     if (!inDone) {
                         val i = codec.dequeueInputBuffer(5_000)
                         if (i >= 0) {

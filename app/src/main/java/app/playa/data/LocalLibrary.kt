@@ -66,6 +66,16 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     /** Keeps access to a folder the user picked, across restarts. */
     fun keep(tree: Uri) = ctx.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
 
+    /** True if [u] is a document inside one of the folders the user gave Playa (and still has access to). */
+    fun allowed(u: Uri): Boolean {
+        if (u.scheme != "content" || u.authority.isNullOrBlank()) return false
+        val tree = runCatching { DocumentsContract.getTreeDocumentId(u) }.getOrNull() ?: return false
+        if (runCatching { DocumentsContract.getDocumentId(u) }.getOrNull() == null) return false
+        return ctx.contentResolver.persistedUriPermissions.any { p ->
+            p.isReadPermission && p.uri.authority == u.authority && runCatching { DocumentsContract.getTreeDocumentId(p.uri) }.getOrNull() == tree
+        }
+    }
+
     fun release(tree: Uri) = runCatching {
         ctx.contentResolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }

@@ -32,7 +32,7 @@ class NewPipeImport(private val ctx: Context, private val dao: MusicDao) {
     suspend fun importLinks(text: String, name: String, progress: (Int, Int) -> Unit): ImportResult = kotlinx.coroutines.coroutineScope {
         val urls = links(text)
         if (urls.isEmpty()) error("No track links found in that text")
-        if (NetGate.offline) error("Offline-only mode is on; links can't be looked up")
+        if (NetGate.offline) error("Offline only is on")
         val done = java.util.concurrent.atomic.AtomicInteger()
         val gate = kotlinx.coroutines.sync.Semaphore(4)
         val found = urls.map { u ->
@@ -66,12 +66,16 @@ class NewPipeImport(private val ctx: Context, private val dao: MusicDao) {
 
     suspend fun import(zip: Uri, includeBookmarked: Boolean): ImportResult {
         val db = File(ctx.cacheDir, "newpipe-import.db")
+        db.delete()
         ctx.contentResolver.openInputStream(zip)!!.use { raw ->
             ZipInputStream(raw).use { z ->
                 var found = false
                 while (true) {
                     val e = z.nextEntry ?: break
-                    if (e.name.substringAfterLast('/') == "newpipe.db") { db.outputStream().use { z.copyTo(it) }; found = true; break }
+                    if (e.name.substringAfterLast('/') == "newpipe.db") {
+                        db.outputStream().use { app.playa.data.Limits.copy(z, it, app.playa.data.Limits.NEWPIPE_DB, "That backup's database") }
+                        found = true; break
+                    }
                 }
                 if (!found) error("That zip has no newpipe.db. Export it from NewPipe → Settings → Backup and restore.")
             }
@@ -80,7 +84,7 @@ class NewPipeImport(private val ctx: Context, private val dao: MusicDao) {
         val skipped = mutableListOf<String>()
         val local = mutableListOf<Pair<String, List<Track>>>()
         val remote = mutableListOf<Pair<String, String>>()
-        SQLiteDatabase.openDatabase(db.path, null, SQLiteDatabase.OPEN_READONLY).use { s ->
+        try { SQLiteDatabase.openDatabase(db.path, null, SQLiteDatabase.OPEN_READONLY).use { s ->
             s.rawQuery("SELECT uid, name FROM playlists ORDER BY name", null).use { p ->
                 while (p.moveToNext()) {
                     val items = mutableListOf<Track>()
@@ -100,8 +104,7 @@ class NewPipeImport(private val ctx: Context, private val dao: MusicDao) {
                     while (c.moveToNext()) remote += (c.getString(0) ?: "Playlist") to c.getString(1)
                 }
             }
-        }
-        db.delete()
+        } } finally { db.delete(); java.io.File(db.path + "-journal").delete() }
         for ((name, items) in local) { dao.createWith(named(name), items); playlists++; tracks += items.size }
         for ((name, url) in remote) {
             if (NetGate.offline) { skipped += "$name (offline-only mode is on)"; continue }

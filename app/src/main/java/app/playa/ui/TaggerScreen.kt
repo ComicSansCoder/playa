@@ -139,7 +139,7 @@ fun TaggerScreen(tracks: List<Track>) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
         item {
             Text(if (albumMode) "Tag ${tracks.size} files as one album" else tracks.first().title, style = if (albumMode) Type.headline else Type.nameBig)
-            if (offline) Text("Offline only: no MusicBrainz lookup or cover art, but tags can still be edited and files renamed.", style = Type.deck)
+            if (offline) Text("Offline: editing only.", style = Type.deck)
         }
         busy?.let { item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp), color = P.accent, trackColor = P.hairline); Text(it, style = Type.meta) } }
         err?.let { item { Text(it, style = Type.deck.copy(color = P.accent)) } }

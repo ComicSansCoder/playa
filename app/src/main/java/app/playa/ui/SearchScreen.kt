@@ -38,9 +38,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The source is kept while the app runs; the words are cleared each time search opens. */
+/**
+ * The source is kept while the app runs. The words and results are cleared each time search
+ * opens, and kept while something opened from them is on top (so Back returns to them).
+ */
 object SearchState {
     var source by mutableStateOf(Source.YT_MUSIC)
+    var query by mutableStateOf("")
+    /** The words last searched online; while the box still says this, online results show. */
+    var submitted by mutableStateOf<String?>(null)
+    var results by mutableStateOf<List<Track>>(emptyList())
+    var albums by mutableStateOf<List<app.playa.online.OnlineAlbum>>(emptyList())
+    var err by mutableStateOf<String?>(null)
+    fun reset() { query = ""; submitted = null; results = emptyList(); albums = emptyList(); err = null }
 }
 
 /**
@@ -55,34 +65,35 @@ fun SearchScreen(ui: PlayerUi) {
     val offlineOnly by settings.offlineOnly.collectAsState()
     val history by settings.searchHistory.collectAsState()
     val lib by a.app.library.library.collectAsState()
+    val saved by remember { a.dao.playlistStreams() }.collectAsState(emptyList())
     val s = SearchState
-    var query by remember { mutableStateOf("") }
-    /** The words last searched online; while the box still says this, online results show. */
-    var submitted by remember { mutableStateOf<String?>(null) }
-    var results by remember { mutableStateOf<List<Track>>(emptyList()) }
-    var albums by remember { mutableStateOf<List<app.playa.online.OnlineAlbum>>(emptyList()) }
+    var query by s::query
+    var submitted by s::submitted
+    var results by s::results
+    var albums by s::albums
     val single by settings.searchPlaysSingle.collectAsState()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val box = remember { FocusRequester() }
     var busy by remember { mutableStateOf(false) }
-    var err by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { runCatching { box.requestFocus() } }
+    var err by s::err
+    // The keyboard comes up for a new search, not when coming back to results.
+    LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { box.requestFocus() } }
 
     fun run(q0: String = query) {
         val q = q0.trim(); if (q.isEmpty()) return
         query = q
         settings.rememberSearch(q)
         focus.clearFocus()
-        if (offlineOnly) { err = "Offline only is on, so this searched your library only."; return }
-        if (app.playa.importer.AppleMusicImport.linkIn(q) != null) { err = "That's an Apple Music playlist. Import it from Library, Playlists, Import, Apple Music playlist link."; return }
+        if (offlineOnly) { err = "Offline only: library results only."; return }
+        if (app.playa.importer.AppleMusicImport.linkIn(q) != null) { err = "A playlist: import it in Settings, Playlists."; return }
         submitted = q; busy = true; err = null; results = emptyList(); albums = emptyList()
         scope.launch {
             try {
                 results = if (q.startsWith("http://") || q.startsWith("https://")) {
                     when (val r = withContext(Dispatchers.IO) { Online.openUrl(q) }) {
                         is UrlResult.Single -> listOf(r.track)
-                        is UrlResult.List -> { err = "That's a playlist. Import it from Library, Playlists, Import."; emptyList() }
+                        is UrlResult.List -> { err = "A playlist: import it in Settings, Playlists."; emptyList() }
                     }
                 } else {
                     // Tracks first, then albums one after the other (the extractor sets itself up on the
@@ -101,7 +112,7 @@ fun SearchScreen(ui: PlayerUi) {
                         }
                     }
                 }
-                if (results.isEmpty() && err == null) err = "Nothing found online."
+                if (results.isEmpty() && err == null) err = "Nothing found."
             } catch (e: Exception) { err = Online.explain(e) }
             busy = false
         }
@@ -114,16 +125,21 @@ fun SearchScreen(ui: PlayerUi) {
         if (q.isEmpty()) emptyList() else lib.albums.filter { q in it.name.lowercase() || q in it.artist.lowercase() }
             .sortedWith(compareBy({ !it.name.lowercase().startsWith(q) }, { it.artist.lowercase() }, { it.year }))
     }
-    val local = remember(query, lib.songs) {
+    val local = remember(query, lib.songs, localAlbums, saved, offlineOnly) {
         val q = query.trim().lowercase()
+        // Tracks of an album already listed above aren't repeated: the album opens to them.
+        val shown = localAlbums.mapTo(HashSet()) { it.id }
+        fun hit(t: Track) = listOfNotNull(t.title, t.artist, t.album).any { q in it.lowercase() }
+        val order = compareBy<Track> { !it.title.lowercase().startsWith(q) }.thenBy { it.title.lowercase() }
         if (q.isEmpty()) emptyList()
-        else lib.songs.filter { t -> listOfNotNull(t.title, t.artist, t.album).any { q in it.lowercase() } }
-            .sortedWith(compareBy<Track> { !it.title.lowercase().startsWith(q) }.thenBy { it.title.lowercase() })
+        else lib.songs.filter { t -> t.albumId !in shown && hit(t) }.sortedWith(order) +
+            // Then streams saved in playlists (not ones you have as files), unless offline only.
+            (if (offlineOnly) emptyList() else saved.filter { hit(it) && !a.isLocal(it) }.sortedWith(order))
     }
 
     Column(Modifier.fillMaxSize()) {
         SearchBox(query, { query = it; err = null; if (it.isEmpty()) { results = emptyList(); submitted = null } },
-            if (offlineOnly) "Search your library" else "Your library as you type; Enter searches online", Modifier.padding(horizontal = 18.dp).focusRequester(box), onSubmit = { run() })
+            if (offlineOnly) "Library" else "Library, or Enter for online", Modifier.padding(horizontal = 18.dp).focusRequester(box), onSubmit = { run() })
         if (online) Switcher(Source.entries.map { it.label }, s.source.label, Modifier.padding(horizontal = 14.dp)) { l ->
             s.source = Source.entries.first { it.label == l }; run()
         }
@@ -134,8 +150,8 @@ fun SearchScreen(ui: PlayerUi) {
             query.isEmpty() -> History(history, onPick = { query = it; run(it) }, onForget = { settings.forget(it) })
             online -> Results(albums.map { AlbumHit.Online(it) }, results, ui, RowPlace.Search, single, null)
             else -> Results(localAlbums.map { AlbumHit.Local(it) }, local, ui, RowPlace.Library, single,
-                if (local.isEmpty() && localAlbums.isEmpty()) "Nothing in your library." + (if (offlineOnly) "" else " Press search to look online.")
-                else "IN YOUR LIBRARY · ${local.size} tracks" + if (localAlbums.isNotEmpty()) " · ${localAlbums.size} albums" else "")
+                if (local.isEmpty() && localAlbums.isEmpty()) "Nothing in your library."
+                else null)
         }
     }
 }
@@ -162,35 +178,53 @@ sealed interface AlbumHit {
 private fun Results(albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, place: RowPlace, single: Boolean, heading: String?) {
     val a = LocalActions.current
     val scope = rememberCoroutineScope()
-    var open by remember(albums) { mutableStateOf<String?>(null) }
+    var open by androidx.compose.runtime.saveable.rememberSaveable(albums.map { it.key }) { mutableStateOf<String?>(null) }
     val loaded = remember(albums) { mutableStateMapOf<String, List<Track>>() }
     var loading by remember { mutableStateOf<String?>(null) }
     // Albums arrive after the tracks, above them: a list keeps its first visible row in place, so
-    // they'd load out of sight. Jump up to them (they come within a few seconds of the tracks).
+    // they'd load out of sight. Jump up to them once, when they first arrive (not when coming back).
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(albums.isEmpty()) { if (albums.isNotEmpty()) state.scrollToItem(0) }
+    var jumped by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(albums.isNotEmpty()) }
+    LaunchedEffect(albums.isEmpty()) { if (albums.isEmpty()) jumped = false else if (!jumped) { jumped = true; state.scrollToItem(0) } }
+
+    /** An album's tracks: at hand for one on the phone, looked up for one online. */
+    fun tracksOf(al: AlbumHit, then: (List<Track>) -> Unit) {
+        when (al) {
+            is AlbumHit.Local -> then(al.album.tracks)
+            is AlbumHit.Online -> loaded[al.key]?.let(then) ?: run {
+                loading = al.key
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { Online.playlist(al.album.url, 200).tracks.map { it.copy(album = al.name) } } }
+                        .onSuccess { loaded[al.key] = it; then(it) }.onFailure { a.snack(Online.explain(it)) }
+                    loading = null
+                }
+            }
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), state = state) {
-        heading?.let { h -> item { Text(h, style = if (h.startsWith("IN")) Type.kicker.copy(color = P.graphite) else Type.deck, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) } }
+        heading?.let { h -> item { Text(h, style = Type.deck, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) } }
         if (albums.isNotEmpty()) item { ListHeading("Albums") }
         albums.forEach { al ->
             item(key = al.key) {
-                Row(Modifier.fillMaxWidth().tap {
-                    open = if (open == al.key) null else al.key
-                    if (open == al.key && al is AlbumHit.Online && al.key !in loaded) {
-                        loading = al.key
-                        scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { Online.playlist(al.album.url, 200).tracks.map { it.copy(album = al.name) } } }
-                                .onSuccess { loaded[al.key] = it }.onFailure { a.snack(Online.explain(it)) }
-                            loading = null
+                // Swipe adds the album to the queue (short: next, long: at the end); the cover plays it;
+                // the name opens its tracks beneath.
+                SwipeRow(listOf(
+                    SwipeAction("Play next") { tracksOf(al) { a.playNext(it) } },
+                    SwipeAction("Add to queue") { tracksOf(al) { a.enqueue(it) } },
+                ), null) {
+                Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.tap { tracksOf(al) { if (it.isNotEmpty()) a.play(it, 0) } }) { Artwork(al.art, 46.dp) }
+                    Row(Modifier.weight(1f).tap {
+                        open = if (open == al.key) null else al.key
+                        if (open == al.key) tracksOf(al) {}
+                    }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(start = 14.dp, end = 4.dp)) {
+                            Text(al.name, style = Type.name.copy(color = if (open == al.key) P.accent else P.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(al.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        Text(if (al.count > 0) "${al.count}" else "", style = Type.meta)
                     }
-                }.padding(start = 18.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Artwork(al.art, 46.dp)
-                    Column(Modifier.weight(1f).padding(start = 14.dp, end = 4.dp)) {
-                        Text(al.name, style = Type.name.copy(color = if (open == al.key) P.accent else P.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(al.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Text(when { al.count < 0 -> ""; al.count == 1 -> "1 track"; else -> "${al.count} tracks" }, style = Type.meta)
+                }
                 }
             }
             if (open == al.key) {
@@ -200,7 +234,7 @@ private fun Results(albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, p
                     // An album's tracks play as the album from the one tapped.
                     Box {
                         TrackRow(t, list, i, ui.track?.key == t.key, place, number = if (al is AlbumHit.Local && t.trackNo > 0) "%02d".format(t.trackNo) else "%02d".format(i + 1),
-                            sub = t.artist.takeIf { !it.equals(al.artist, true) })
+                            sub = featuring(t.artist, al.artist))
                     }
                 }
             }

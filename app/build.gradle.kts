@@ -19,6 +19,9 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
+        // Debug builds are what goes on the phone. Left unsigned here too: signDebug signs them
+        // with the release key, so they install over the release-key build (and each other).
+        debug { signingConfig = null }
         release {
             // R8 shrinks the code; proguard-rules.pro keeps what is reached by reflection or JNI.
             // Left unsigned here: signRelease (below) signs it with the release key.
@@ -76,7 +79,8 @@ dependencies {
 }
 
 /*
- * Release signing, outside AGP because AGP can't sign with a key-rotation lineage.
+ * Signing, outside AGP because AGP can't sign with a key-rotation lineage. Debug and release
+ * builds are both signed with the release key.
  * Playa used to be signed with the debug key; the lineage says the release key replaces it, so
  * the new APK installs as an update (data and folder access kept), and an APK signed only with
  * the debug key can no longer replace it. The key, its password and the lineage live outside the
@@ -86,33 +90,39 @@ val signingProps = file(providers.gradleProperty("playa.signing").getOrElse("${S
 
 fun buildTool(name: String) = androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("build-tools").listFiles()!!
     .filter { it.resolve("apksigner").exists() }.maxBy { it.name }.resolve(name).path
-val releaseDir = layout.buildDirectory.dir("outputs/apk/release")
 
-val alignRelease by tasks.registering(Exec::class) {
-    val unsigned = releaseDir.map { it.file("app-release-unsigned.apk") }
-    val aligned = releaseDir.map { it.file("app-release-aligned.apk") }
-    inputs.file(unsigned); outputs.file(aligned)
-    doFirst { commandLine(buildTool("zipalign"), "-P", "16", "-f", "4", unsigned.get().asFile.path, aligned.get().asFile.path) }
-}
-
-val signRelease by tasks.registering(Exec::class) {
-    description = "Signs the release APK with the release key and its rotation lineage."
-    dependsOn(alignRelease)
-    val aligned = releaseDir.map { it.file("app-release-aligned.apk") }
-    val signed = releaseDir.map { it.file("app-release.apk") }
-    inputs.file(aligned); outputs.file(signed)
-    doFirst {
-        if (!signingProps.exists()) throw GradleException("No signing setup at $signingProps (see README, Release signing)")
-        val p = Properties().apply { signingProps.inputStream().use { load(it) } }
-        commandLine(buildTool("apksigner"), "sign",
-            "--ks", p.getProperty("oldStoreFile"), "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android",
-            "--next-signer", "--ks", p.getProperty("storeFile"), "--ks-key-alias", p.getProperty("keyAlias"), "--ks-pass", "file:" + p.getProperty("passwordFile"),
-            "--lineage", p.getProperty("lineage"),
-            "--out", signed.get().asFile.path, aligned.get().asFile.path)
+/** align<Variant> and sign<Variant>: app-<variant>-unsigned.apk -> app-<variant>.apk. */
+fun signing(variant: String): TaskProvider<Exec> {
+    val cap = variant.replaceFirstChar { it.uppercase() }
+    val dir = layout.buildDirectory.dir("outputs/apk/$variant")
+    val unsigned = dir.map { it.file("app-$variant-unsigned.apk") }
+    val aligned = dir.map { it.file("app-$variant-aligned.apk") }
+    val signed = dir.map { it.file("app-$variant.apk") }
+    val align = tasks.register<Exec>("align$cap") {
+        inputs.file(unsigned); outputs.file(aligned)
+        doFirst { commandLine(buildTool("zipalign"), "-P", "16", "-f", "4", unsigned.get().asFile.path, aligned.get().asFile.path) }
     }
-    doLast { aligned.get().asFile.delete() }
+    return tasks.register<Exec>("sign$cap") {
+        description = "Signs the $variant APK with the release key and its rotation lineage."
+        dependsOn(align)
+        inputs.file(aligned); outputs.file(signed)
+        doFirst {
+            if (!signingProps.exists()) throw GradleException("No signing setup at $signingProps (see README, Signing)")
+            val p = Properties().apply { signingProps.inputStream().use { load(it) } }
+            commandLine(buildTool("apksigner"), "sign",
+                "--ks", p.getProperty("oldStoreFile"), "--ks-key-alias", "androiddebugkey", "--ks-pass", "pass:android",
+                "--next-signer", "--ks", p.getProperty("storeFile"), "--ks-key-alias", p.getProperty("keyAlias"), "--ks-pass", "file:" + p.getProperty("passwordFile"),
+                "--lineage", p.getProperty("lineage"),
+                "--out", signed.get().asFile.path, aligned.get().asFile.path)
+        }
+        doLast { aligned.get().asFile.delete() }
+    }
 }
+val signDebug = signing("debug")
+val signRelease = signing("release")
 afterEvaluate {
-    alignRelease.configure { dependsOn("packageRelease") }
+    tasks.named("alignDebug") { dependsOn("packageDebug") }
+    tasks.named("alignRelease") { dependsOn("packageRelease") }
+    tasks.named("assembleDebug") { finalizedBy(signDebug) }
     tasks.named("assembleRelease") { finalizedBy(signRelease) }
 }

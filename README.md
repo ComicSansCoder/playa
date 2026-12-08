@@ -7,16 +7,20 @@ spirit of Picard. Colours follow the playing track's cover art.
 ## Build and install (from this folder)
 Uses the SDK and JDK in `~/android-dev` (see `local.properties` and `gradle.properties`).
 
-    ./gradlew :app:assembleRelease
-    ~/android-dev/sdk/platform-tools/adb install -r app/build/outputs/apk/release/app-release.apk
+    ./gradlew :app:assembleDebug
+    ~/android-dev/sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk
 
-### Release signing
-Release builds are signed by the `signRelease` task with the release key in `~/android-dev/playa-signing`
-(outside the repo, owner-only): `release.jks`, its password in `store.pass`, and `lineage.bin`, the record
-that the release key replaces the old debug key. Because of the lineage, the release APK installs as an
-update over builds signed with the debug key (data and folder access kept), and an APK signed only with
-the debug key can no longer replace it. **Back up that folder**: without it, future updates need an uninstall.
-Another location: `./gradlew assembleRelease -Pplaya.signing=/path/to/keystore.properties`.
+Debug builds are what goes on the phone (quick to build, and their files can be inspected with
+`adb shell run-as app.playa`). `assembleRelease` makes a smaller, optimised build the same way.
+
+### Signing
+Both builds are signed by the `signDebug` / `signRelease` tasks with the release key in
+`~/android-dev/playa-signing` (outside the repo, owner-only): `release.jks`, its password in
+`store.pass`, and `lineage.bin`, the record that the release key replaces the old debug key
+(`~/.android/debug.keystore`, also needed). The phone now only accepts updates signed this way.
+**Keep a copy of those files off this laptop**: without them, future updates need an uninstall.
+Restore a backup with `tar xzf playa-signing-backup-*.tar.gz -C ~`.
+Another location: `./gradlew assembleDebug -Pplaya.signing=/path/to/keystore.properties`.
 
 Tests: `./gradlew :app:testDebugUnitTest` (add `-Dplaya.online=true` to also hit the live services).
 

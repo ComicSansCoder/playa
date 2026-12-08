@@ -81,6 +81,14 @@ object Online {
         return SearchInfo.getInfo(svc, handler).relatedItems.filterIsInstance<StreamInfoItem>().map { toTrack(it) }
     }
 
+    /** Like [search], with each track's play count on the site (-1 if it doesn't say). Blocking. */
+    fun searchWithViews(query: String, source: Source): kotlin.collections.List<Pair<Track, Long>> {
+        init()
+        val svc = service(source)
+        val handler = svc.searchQHFactory.fromQuery(query, filters(source), "")
+        return SearchInfo.getInfo(svc, handler).relatedItems.filterIsInstance<StreamInfoItem>().map { toTrack(it) to it.viewCount }
+    }
+
     /** Albums (or playlists, where the site has no albums) for [query]. Blocking. */
     fun searchAlbums(query: String, source: Source): kotlin.collections.List<OnlineAlbum> {
         init()

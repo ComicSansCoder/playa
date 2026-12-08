@@ -129,6 +129,12 @@ fun SettingsScreen() {
             Toggle("Sleep timer", s.sleepTimer.collectAsState().value, "In Now Playing's + menu") { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
         }
 
+        Section("Mixes", "Sorting, wild cards") {
+            Toggle("Sort by sound and lyrics", s.smartMix.collectAsState().value,
+                "Closest first, sorted while the mix plays. Listens to 30 s of each stream; with Wi-Fi only, lyrics alone without Wi-Fi") { s.setSmartMix(it) }
+            Choice("Discovery mix wild cards", s.wildCards, listOf("Fewer", "Some", "More"), "Tracks from loosely related artists and from genres you don't play") { s.setWildCards(it) }
+        }
+
         Section("New releases", "From your artists") {
             Choice("Show releases from the last", s.releaseWeeks.asLabel(), listOf("1 week", "2 weeks", "3 weeks", "4 weeks")) { s.setReleaseWeeks(it.take(1).toInt()) }
             val notify by s.releaseNotify.collectAsState()

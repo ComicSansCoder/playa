@@ -207,6 +207,16 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     val sleepTimer = pref(kSleep, false)
     fun setSleepTimer(v: Boolean) = set(kSleep, v)
 
+    // ---- Mixes ----
+    private val kSmartMix = booleanPreferencesKey("smart_mix")
+    private val kWild = stringPreferencesKey("wild_cards")
+    /** Sorts a mix by how close each track sounds and reads to the one it started from. */
+    val smartMix = pref(kSmartMix, true)
+    fun setSmartMix(v: Boolean) = set(kSmartMix, v)
+    /** How far the Discovery mix strays: "Fewer", "Some" or "More" adjacent and wild-card tracks. */
+    val wildCards = pref(kWild, "Some")
+    fun setWildCards(v: String) = set(kWild, v)
+
     fun setOffline(v: Boolean) = set(kOffline, v)
     fun setScript(v: String) = set(kScript, v.ifBlank { DEFAULT_SCRIPT })
     fun setLibraryFolder(v: String) = set(kFolder, v)

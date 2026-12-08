@@ -24,6 +24,15 @@ Another location: `./gradlew assembleDebug -Pplaya.signing=/path/to/keystore.pro
 
 Tests: `./gradlew :app:testDebugUnitTest` (add `-Dplaya.online=true` to also hit the live services).
 
+Debugging playback: `adb shell run-as app.playa touch files/vlc-verbose`, restart Playa, and libVLC
+logs in detail to logcat (tag `VLC`; debug builds only). Delete the file to stop.
+
+## How streams play
+libVLC never fetches streams itself. YouTube answers libVLC's own requests only after about 30
+seconds, so `StreamRelay` serves each stream to libVLC from the phone's loopback address, fetching
+it with OkHttp through NetGate a few megabytes at a time. Each stream gets an unguessable address;
+nothing else is served. HLS streams (rare) still go to libVLC directly.
+
 ## Using it
 - **Offline only** (Settings) blocks every network request; the Search tab disappears.
 - **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then Playlists →

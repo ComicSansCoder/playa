@@ -24,16 +24,29 @@ import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
  */
 @UnstableApi
 class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off") : SimpleBasePlayer(Looper.getMainLooper()) {
-    private class Entry(val uid: Long, val track: Track)
+    private inner class Entry(val uid: Long, val track: Track) {
+        /** Built once: the session asks for the whole queue on every change of state. */
+        val item: MediaItem by lazy { track.toItem() }
+    }
 
-    private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val main = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        CoroutineExceptionHandler { _, e -> android.util.Log.e("Playa", "player job failed", e) })
     // Audio only, and nothing libVLC would fetch or open on its own: no subtitle files looked
     // for next to the media, no artwork or metadata fetched from the network, no cookies passed on.
-    private fun options() = arrayListOf("--no-video", "--audio-time-stretch", "--http-reconnect",
+    private val debug = (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    // Debug builds log libVLC in detail while a file named vlc-verbose is in the app's files.
+    private fun options() = arrayListOf(*(if (debug && java.io.File(ctx.filesDir, "vlc-verbose").exists()) arrayOf("-vv") else emptyArray()), "--no-video", "--audio-time-stretch", "--http-reconnect",
         "--no-sub-autodetect-file", "--no-metadata-network-access", "--no-http-forward-cookies", "--no-stats",
         "--audio-replay-gain-mode=" + when (replayGain) { "Track" -> "track"; "Album" -> "album"; else -> "none" })
     private var vlc = LibVLC(ctx, options())
     private var mp = VlcMediaPlayer(vlc)
+    /**
+     * libVLC's stop waits for the stream it's reading to close, which for a stalled network
+     * stream can take many seconds. Never on the main thread: a player that's done with is
+     * handed to this thread to stop and free, and a fresh one takes its place.
+     */
+    private val reaper = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "vlc-reaper") }
+    private var vol = 100
     private var nextUid = 1L
 
     private var queue = mutableListOf<Entry>()
@@ -53,26 +66,52 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     private var lengthMs = 0L
     private var pfd: ParcelFileDescriptor? = null
 
-    init { listen() }
+    init { listen(mp) }
 
-    private fun listen() {
-        mp.setEventListener { e ->
+    private fun listen(player: VlcMediaPlayer) {
+        player.setEventListener { e ->
+            // Events still queued from a player that's been replaced are ignored.
+            if (player !== mp) return@setEventListener
             when (e.type) {
                 VlcMediaPlayer.Event.Playing -> {
-                    state = STATE_READY
+                    if (debug) android.util.Log.d("Playa", "playing after ${System.currentTimeMillis() - loadAt}ms")
+                    state = STATE_READY; error = null; failedInRow = 0
                     prefetchNext()
                     if (pendingSeekMs > 0) { mp.time = pendingSeekMs; pendingSeekMs = 0 }
                     if (speed != 1f) mp.rate = speed
                     if (!playWhenReady) mp.pause()
                 }
-                VlcMediaPlayer.Event.Buffering -> state = if (e.buffering < 100f && started) STATE_BUFFERING else STATE_READY
+                VlcMediaPlayer.Event.Buffering -> {
+                    // After an error the player stays failed until something new is loaded.
+                    if (error != null) return@setEventListener
+                    val s = if (e.buffering < 100f && started) STATE_BUFFERING else STATE_READY
+                    // libVLC reports buffering many times a second; only a change is news.
+                    if (s == state) return@setEventListener
+                    state = s
+                }
                 VlcMediaPlayer.Event.LengthChanged -> lengthMs = mp.length
-                VlcMediaPlayer.Event.EndReached -> { val from = mp; Handler(Looper.getMainLooper()).post { if (from === mp) onEnded() }; return@setEventListener }
+                VlcMediaPlayer.Event.EndReached -> { Handler(Looper.getMainLooper()).post { if (player === mp) onEnded() }; return@setEventListener }
                 VlcMediaPlayer.Event.EncounteredError -> fail(IllegalStateException("libVLC couldn't play this track"))
                 else -> return@setEventListener
             }
             invalidateState()
         }
+    }
+
+    /** Swaps in a fresh libVLC player; the old one is stopped and freed off the main thread, with the file it had open. */
+    private fun retire(alsoVlc: LibVLC? = null) {
+        val old = mp; val oldFd = pfd
+        old.setEventListener(null)
+        pfd = null
+        if (alsoVlc == null) {
+            mp = VlcMediaPlayer(vlc); listen(mp); applyEqualizer(); mp.volume = vol
+        }
+        reaper.execute {
+            runCatching { old.stop() }; runCatching { old.release() }
+            runCatching { oldFd?.close() }
+            alsoVlc?.let { runCatching { it.release() } }
+        }
+        // A file got ready for the next track was open alongside; it stays open for that track.
     }
 
     // ---------- Sound: ReplayGain, equaliser, volume ----------
@@ -87,9 +126,9 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         val pos = positionMs()
         val wasLoaded = loadedUid >= 0 && loadedUid == queue.getOrNull(index)?.uid
         loadJob?.cancel()
-        mp.setEventListener(null); mp.stop(); mp.release(); vlc.release()
+        retire(alsoVlc = vlc)
         vlc = LibVLC(ctx, options()); mp = VlcMediaPlayer(vlc)
-        listen(); applyEqualizer(); started = false; loadedUid = -1
+        listen(mp); applyEqualizer(); mp.volume = vol; started = false; loadedUid = -1
         if (wasLoaded) load(index, pos) else invalidateState()
     }
 
@@ -108,8 +147,8 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     /** libVLC's volume, 0–100 (used by the sleep timer to fade out). */
     var volume: Int
-        get() = mp.volume
-        set(v) { mp.volume = v.coerceIn(0, 100) }
+        get() = vol
+        set(v) { vol = v.coerceIn(0, 100); mp.volume = vol }
 
     /** Pause when the playing track ends (the sleep timer's "end of track"); [onPausedAtEnd] is told. */
     var pauseAtEnd = false
@@ -176,6 +215,15 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         return url
     }
 
+    /**
+     * What libVLC is given for a stream: a plain file over http(s) goes through [StreamRelay]
+     * (libVLC's own requests wait half a minute for YouTube); a playlist (HLS) as it is.
+     */
+    private fun playable(pick: app.playa.online.AudioPick): String {
+        val url = streamUrl(pick.url)
+        return if (pick.progressive) StreamRelay.address(url) else url
+    }
+
     /** Finds the file on the phone for a stream you already own (set by the app). */
     var localFor: ((Track) -> Track?)? = null
     private fun own(t: List<Track>) = t.map { if (it.isOnline) localFor?.invoke(it) ?: it else it }
@@ -238,20 +286,22 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         val playlist = queue.mapIndexed { i, e ->
             val dur = if (i == index && lengthMs > 0) lengthMs else e.track.durationMs
             MediaItemData.Builder(e.uid)
-                .setMediaItem(e.track.toItem())
+                .setMediaItem(e.item)
                 .setDurationUs(if (dur > 0) dur * 1000 else C.TIME_UNSET)
                 .setIsSeekable(true)
                 .build()
         }
+        val st = if (queue.isEmpty()) STATE_IDLE else state
         return State.Builder()
             .setAvailableCommands(commands)
             .setPlaylist(playlist)
             .setCurrentMediaItemIndex(if (queue.isEmpty()) C.INDEX_UNSET else index)
             .setPlayWhenReady(playWhenReady, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-            .setPlaybackState(if (queue.isEmpty()) STATE_IDLE else state)
+            .setPlaybackState(st)
             .setRepeatMode(repeat)
             .setShuffleModeEnabled(shuffle)
-            .setPlayerError(error)
+            // Media3 allows an error only while idle.
+            .setPlayerError(if (st == STATE_IDLE) error else null)
             .setPlaybackParameters(PlaybackParameters(speed))
             .setContentPositionMs(PositionSupplier { positionMs() })
             .build()
@@ -278,12 +328,16 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        loadJob?.cancel(); mp.stop(); started = false; loadedUid = -1; state = STATE_IDLE
+        loadJob?.cancel(); retire(); started = false; loadedUid = -1; state = STATE_IDLE
         return done()
     }
 
     override fun handleRelease(): ListenableFuture<*> {
-        handleStop(); main.cancel(); mp.release(); vlc.release(); pfd?.close()
+        loadJob?.cancel(); prefetchJob?.cancel(); main.cancel()
+        val r = ready; ready = null
+        retire(alsoVlc = vlc)
+        reaper.execute { runCatching { r?.fd?.close() } }
+        started = false; loadedUid = -1; state = STATE_IDLE
         return done()
     }
 
@@ -384,7 +438,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         if (ready?.uid == e.uid || prefetchJob?.isActive == true) return
         prefetchJob = main.launch {
             runCatching {
-                val r = if (e.track.isOnline) Ready(e.uid, withContext(Dispatchers.IO) { streamUrl(Online.resolveAudio(e.track.uri).url) }, null, System.currentTimeMillis())
+                val r = if (e.track.isOnline) Ready(e.uid, withContext(Dispatchers.IO) { playable(Online.resolveAudio(e.track.uri)) }, null, System.currentTimeMillis())
                     else Ready(e.uid, null, withContext(Dispatchers.IO) { openLocal(e.track.uri) }, System.currentTimeMillis())
                 ready?.fd?.takeIf { it !== pfd }?.close()
                 ready = r
@@ -401,11 +455,14 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         return r
     }
 
+    private var loadAt = 0L
+
     private fun load(i: Int, startMs: Long) {
-        loadJob?.cancel()
+        loadJob?.cancel(); skipJob?.cancel()
+        loadAt = System.currentTimeMillis()
         index = i; error = null; started = false; loadedUid = -1; lengthMs = 0
         pendingSeekMs = startMs; state = STATE_BUFFERING
-        mp.stop()
+        retire()
         val entry = queue[i]
         loadJob = main.launch {
             try {
@@ -413,11 +470,15 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
                 val media = if (entry.track.isOnline) {
                     // libVLC does its own downloading, outside NetGate: check here.
                     app.playa.online.NetGate.check()
-                    val url = early?.url ?: withContext(Dispatchers.IO) { streamUrl(Online.resolveAudio(entry.track.uri).url) }
+                    val url = early?.url ?: withContext(Dispatchers.IO) { playable(Online.resolveAudio(entry.track.uri)) }
+                    if (debug) android.util.Log.d("Playa", "stream address ${if (early != null) "ready" else "looked up"} after ${System.currentTimeMillis() - loadAt}ms")
                     Media(vlc, Uri.parse(url)).apply { addOption(":http-user-agent=${app.playa.online.NetGate.USER_AGENT}") }
                 } else {
-                    val fd = early?.fd ?: withContext(Dispatchers.IO) { openLocal(entry.track.uri) }
-                    pfd?.close(); pfd = fd
+                    // If a quicker tap replaces this load while the file opens, the file is closed again.
+                    var opened: ParcelFileDescriptor? = null
+                    val fd = early?.fd ?: try { withContext(Dispatchers.IO) { openLocal(entry.track.uri).also { opened = it } } }
+                        catch (c: CancellationException) { opened?.let { f -> reaper.execute { runCatching { f.close() } } }; throw c }
+                    pfd?.let { old -> reaper.execute { runCatching { old.close() } } }; pfd = fd
                     // Files start faster with a small read-ahead (libVLC's default is a full second).
                     Media(vlc, fd.fileDescriptor).apply { addOption(":file-caching=150") }
                 }
@@ -441,7 +502,10 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         ready?.takeIf { it.url != null }?.let { ready = null }
         if (currentTrack?.isOnline != true) return
         playWhenReady = false
+        // Back online, it carries on from here.
+        val pos = positionMs()
         handleStop()
+        pendingSeekMs = pos
         fail(app.playa.online.OfflineException())
     }
 
@@ -449,6 +513,24 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         state = STATE_IDLE; started = false
         error = PlaybackException(e.message ?: "Playback failed", e, PlaybackException.ERROR_CODE_UNSPECIFIED)
         invalidateState()
+        skipAfterFailure(e)
+    }
+
+    /**
+     * A track that can't be played (a video taken down, a file gone) doesn't stop the music: after
+     * a moment to show why, the next one starts. Not when offline, and not round and round.
+     */
+    private var failedInRow = 0
+    private var skipJob: Job? = null
+    private fun skipAfterFailure(e: Throwable) {
+        if (!playWhenReady || e is app.playa.online.OfflineException || e.cause is app.playa.online.OfflineException) return
+        val n = nextIndex()
+        if (n < 0 || n == index || ++failedInRow >= 5) { failedInRow = 0; return }
+        val from = queue.getOrNull(index)?.uid
+        skipJob = main.launch {
+            delay(1500)
+            if (error != null && playWhenReady && queue.getOrNull(index)?.uid == from) load(nextIndex().takeIf { it >= 0 } ?: return@launch, 0)
+        }
     }
 
     private fun onEnded() {

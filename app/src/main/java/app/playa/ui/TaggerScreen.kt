@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -166,7 +167,7 @@ fun TaggerScreen(tracks: List<Track>) {
         }
         if (albumMode && relMatches.isNotEmpty()) {
             item { Kicker("Releases") }
-            items(relMatches.take(12), key = { it.id }) { m ->
+            itemsIndexed(relMatches.take(12), key = { n, m -> "$n:" + m.id }) { _, m ->
                 MatchRow(chosen == m.id, m.score, "${m.title} — ${m.artist}",
                     listOf(m.date, m.country, m.format, "${m.trackCount} tracks").filter { it.isNotBlank() }.joinToString("  ")) { pickRelease(m) }
             }

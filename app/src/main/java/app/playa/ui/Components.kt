@@ -252,16 +252,21 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
      */
     fun startMix(t: Track) {
         if (app.settings.offlineOnly.value) return snack("Offline only is on")
+        if (mixing) return snack("Already finding a mix")
         snack("Starting a mix…")
+        mixing = true
         app.scope.launch {
             try {
                 val mix = withContext(Dispatchers.IO) { Online.mix(t) }.filterNot { it.key == t.key }
                 if (mix.isEmpty()) return@launch snack("No mix found for this track")
                 if (player.currentTrack?.key == t.key) player.replaceUpcoming(mix) else player.playTracks(listOf(t) + mix)
                 snack("Mix: ${mix.size} tracks up next")
-            } catch (e: Exception) { snack(Online.explain(e)) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Exception) { snack(Online.explain(e)) } finally { mixing = false }
         }
     }
+    /** True while a mix is being looked up (the queue shows it). */
+    var mixing by mutableStateOf(false); private set
 
     /** Plays (or with [download], saves with Playa) a release found by its title on YouTube Music. */
     fun getRelease(r: Release, download: Boolean) {
@@ -396,7 +401,8 @@ sealed interface RowPlace {
     data object Search : RowPlace
     /** [pos] is the row's place in the stored playlist when the page is sorted differently. */
     data class InPlaylist(val id: Long, val pos: Int = -1) : RowPlace
-    data class InQueue(val remove: () -> Unit) : RowPlace
+    /** A row of the queue: swipes move it ([next], [last]) or take it out ([remove]). */
+    class InQueue(val remove: () -> Unit, val next: () -> Unit, val last: () -> Unit) : RowPlace
 }
 
 /** ◇ online only, ◆ on the phone (downloaded), ★ starred. */
@@ -465,7 +471,8 @@ fun TrackRow(
     val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
-    val lead = listOf(
+    val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next), SwipeAction("Move to end", place.last))
+    else listOf(
         SwipeAction("Play next") { a.playNext(listOf(t)) },
         SwipeAction("Add to queue") { a.enqueue(listOf(t)) },
     )
@@ -506,7 +513,10 @@ fun TrackRow(
  * Under a track listed beneath its artist (an album, an artist's page or heading): only who
  * else is on it, or nothing. "Burial & Four Tet" under Burial gives "Four Tet".
  */
-fun featuring(artist: String, main: String): String? {
+fun featuring(artist0: String, main0: String): String? {
+    // YouTube's automatic channels are "Name - Topic": that's still the artist.
+    val topic = Regex("(?i)\\s*-\\s*topic$")
+    val artist = artist0.replace(topic, "").trim(); val main = main0.replace(topic, "").trim()
     if (artist.isBlank() || artist.equals(main, true)) return null
     // "Lowell" isn't "Low" plus someone.
     if (!artist.startsWith(main, true) || artist[main.length].isLetterOrDigit()) return artist

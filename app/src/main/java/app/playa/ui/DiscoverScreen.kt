@@ -135,7 +135,7 @@ fun ArtistPage(name: String, ui: PlayerUi) {
         info?.let { i ->
             if (missing.isNotEmpty()) {
                 item { ListHeading("Not in your library · ${missing.size}") }
-                items(missing, key = { "r:" + it.id }) { r -> ReleaseRow(r, showArtist = false) }
+                itemsIndexed(missing, key = { n, r -> "r:$n:" + r.id }) { _, r -> ReleaseRow(r, showArtist = false) }
             }
             val similar = i.similar.filter { it.lowercase() !in mine }.map { it to null }
             if (similar.isNotEmpty()) { item { ListHeading("Similar") }; item { NameRow(similar) } }
@@ -178,6 +178,6 @@ fun ReleasesPage(ui: PlayerUi) {
             if (checking) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
         }
         if (list.isEmpty() && !checking) item { Text("Nothing new yet.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
-        items(list, key = { it.id }) { rel -> ReleaseRow(rel, showArtist = true, fresh = rel.id !in seenAtOpen) }
+        itemsIndexed(list, key = { n, r -> "$n:" + r.id }) { _, rel -> ReleaseRow(rel, showArtist = true, fresh = rel.id !in seenAtOpen) }
     }
 }

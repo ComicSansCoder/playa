@@ -17,6 +17,11 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     private fun <T> pref(key: Preferences.Key<T>, default: T): StateFlow<T> =
         prefs.map { it[key] ?: default }.stateIn(scope, SharingStarted.Eagerly, initial[key] ?: default)
     private fun <T> set(key: Preferences.Key<T>, v: T) = scope.launch { ctx.store.edit { it[key] = v } }
+    /**
+     * Changes a value from what's stored at the moment of writing, not from what was last read:
+     * two quick changes (removing two searches) each keep the other's.
+     */
+    private fun <T> update(key: Preferences.Key<T>, f: (T?) -> T) = scope.launch { ctx.store.edit { it[key] = f(it[key]) } }
 
     private val kOffline = booleanPreferencesKey("offline_only")
     private val kScript = stringPreferencesKey("naming_script")
@@ -70,21 +75,28 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     fun setStarredOnly(v: Boolean) = set(kStarred, v)
 
     /** Recent searches, newest first. */
-    val searchHistory = prefs.map { p -> p[kHistory]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList() }
-        .stateIn(scope, SharingStarted.Eagerly, initial[kHistory]?.split('\n')?.filter { it.isNotBlank() } ?: emptyList())
+    private fun splitLines(s: String?) = s?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
+    // Shown from memory, so a row goes the moment it's removed; saved behind.
+    private val history = kotlinx.coroutines.flow.MutableStateFlow(splitLines(initial[kHistory]))
+    val searchHistory: StateFlow<List<String>> = history
     fun rememberSearch(query: String) {
         val q = query.trim().replace('\n', ' '); if (q.isEmpty()) return
-        set(kHistory, (listOf(q) + searchHistory.value.filterNot { it.equals(q, true) }).take(30).joinToString("\n"))
+        fun add(l: List<String>) = (listOf(q) + l.filterNot { it.equals(q, true) }).take(30)
+        history.value = add(history.value)
+        update(kHistory) { add(splitLines(it)).joinToString("\n") }
     }
-    fun forget(query: String) = set(kHistory, searchHistory.value.filterNot { it == query }.joinToString("\n"))
-    fun clearSearchHistory() = set(kHistory, "")
+    fun forget(query: String) {
+        history.value = history.value - query
+        update(kHistory) { splitLines(it).filterNot { l -> l == query }.joinToString("\n") }
+    }
+    fun clearSearchHistory() { history.value = emptyList(); set(kHistory, "") }
 
     /** Tag new files with MusicBrainz when Playa starts, if the match is certain. */
     val autoTag = pref(kAutoTag, true)
     fun setAutoTag(v: Boolean) = set(kAutoTag, v)
     /** What auto-tagging last did, one line per file, newest first. */
     val autoTagLog = prefs.map { it[kTagLog] ?: "" }.stateIn(scope, SharingStarted.Eagerly, initial[kTagLog] ?: "")
-    fun logAutoTag(lines: List<String>) { if (lines.isNotEmpty()) set(kTagLog, (lines + autoTagLog.value.lines().filter { it.isNotBlank() }).take(100).joinToString("\n")) }
+    fun logAutoTag(lines: List<String>) { if (lines.isNotEmpty()) update(kTagLog) { old -> (lines + splitLines(old)).take(100).joinToString("\n") } }
 
     fun logAutoTagClear() = set(kTagLog, "")
 
@@ -106,19 +118,19 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** Playlist ids ("12") and automatic lists ("auto:most") shown first in the row, whatever the order. */
     val pinned = pref(kPinned, emptySet())
     fun setPinned(id: String, on: Boolean) = setPinned(listOf(id), on)
-    fun setPinned(ids: Collection<String>, on: Boolean) = set(kPinned, if (on) pinned.value + ids else pinned.value - ids.toSet())
+    fun setPinned(ids: Collection<String>, on: Boolean) = update(kPinned) { old -> (old ?: emptySet()).let { if (on) it + ids else it - ids.toSet() } }
     /** Put in front of the name of every playlist you make or import ("" = none). */
     val playlistPrefix = pref(kPrefix, "")
     fun setPlaylistPrefix(v: String) = set(kPrefix, v)
     fun prefixed(name: String): String { val p = playlistPrefix.value; return if (p.isEmpty() || name.startsWith(p)) name else p + name }
     /** Folders shown as automatic playlists (their path, "Music/Soulseek Complete"). */
     val folderPlaylists = pref(kFolderLists, emptySet())
-    fun setFolderPlaylist(path: String, on: Boolean) = set(kFolderLists, if (on) folderPlaylists.value + path else folderPlaylists.value - path)
+    fun setFolderPlaylist(path: String, on: Boolean) = update(kFolderLists) { old -> (old ?: emptySet()).let { if (on) it + path else it - path } }
     /** Extra seed per playlist key, bumped by "New art" so the picture changes but keeps its style. */
     val artSeeds = prefs.map { p -> seeds(p[kArtSeeds]) }.stateIn(scope, SharingStarted.Eagerly, seeds(initial[kArtSeeds]))
     private fun seeds(s: String?) = s?.split('\n')?.mapNotNull { l -> l.split('=').takeIf { it.size == 2 }?.let { it[0] to (it[1].toIntOrNull() ?: 0) } }?.toMap() ?: emptyMap()
     fun newArt(key: String) = newArt(listOf(key))
-    fun newArt(keys: Collection<String>) = set(kArtSeeds, (artSeeds.value + keys.associateWith { (artSeeds.value[it] ?: 0) + 1 }).entries.joinToString("\n") { "${it.key}=${it.value}" })
+    fun newArt(keys: Collection<String>) = update(kArtSeeds) { old -> seeds(old).let { m -> m + keys.associateWith { (m[it] ?: 0) + 1 } }.entries.joinToString("\n") { "${it.key}=${it.value}" } }
 
     // ---- Playlist art: a style and an effect for each kind of playlist ----
     private fun kArt(kind: String) = stringPreferencesKey("art_$kind")

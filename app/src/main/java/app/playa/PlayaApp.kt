@@ -24,7 +24,9 @@ import kotlinx.coroutines.flow.onEach
 
 @UnstableApi
 class PlayaApp : Application(), SingletonImageLoader.Factory {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // A background job that fails is logged; it doesn't take the app (and the music) down with it.
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e("Playa", "background job failed", e) })
     lateinit var settings: Settings; private set
     lateinit var db: MusicDb; private set
     lateinit var library: LocalLibrary; private set

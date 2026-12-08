@@ -115,6 +115,10 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** Which row the home feed's tabs show: "Playlists" or "Shared". */
     val homeTab = pref(kHomeTab, "Playlists")
     fun setHomeTab(v: String) = set(kHomeTab, v)
+    private val kSharedSort = stringPreferencesKey("shared_sort")
+    /** How the Shared tab orders its lists: "Played", "Added" or "A–Z". */
+    val sharedSort = pref(kSharedSort, "Played")
+    fun setSharedSort(v: String) = set(kSharedSort, v)
     /** Home feed order: "A–Z" (artists) or "Released" (years). */
     val homeSort = pref(kHomeSort, "A–Z")
     fun setHomeSort(v: String) = set(kHomeSort, v)

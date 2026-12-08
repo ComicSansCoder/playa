@@ -99,7 +99,15 @@ fun SharedRow() {
             style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
         return
     }
-    val sorted = remember(all) { all.sortedWith(compareByDescending<SharedList> { it.fresh > 0 }.thenByDescending { maxOf(it.playedAt, it.createdAt) }) }
+    val sort by a.app.settings.sharedSort.collectAsState()
+    val sorted = remember(all, sort) {
+        when (sort) {
+            "Added" -> all.sortedByDescending { it.createdAt }
+            "A–Z" -> all.sortedBy { it.name.lowercase() }
+            // Played: lists with new songs first, then the most recently played or added.
+            else -> all.sortedWith(compareByDescending<SharedList> { it.fresh > 0 }.thenByDescending { maxOf(it.playedAt, it.createdAt) })
+        }
+    }
     LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(sorted, key = { it.id }) { l -> SharedSquare(l, Modifier.width(112.dp)) }
     }
@@ -246,7 +254,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
             notes.forEach { Text(it, style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) }
         }
         itemsIndexed(shown, key = { i, t -> "$i:${t.key}" }) { i, t ->
-            Box { TrackRow(t, shown, i, ui.track?.key == t.key, RowPlace.Library) }
+            Box { TrackRow(t, shown, i, ui.track?.key == t.key, RowPlace.Shared) }
         }
         if (shown.isEmpty() && id !in busy) item {
             Text(if (offline && tracks.isNotEmpty()) "None of these songs are on the phone." else "No songs yet.", style = Type.deck, modifier = Modifier.padding(18.dp))
@@ -286,15 +294,11 @@ fun SharedKeys() {
     var sec by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
-    Text("Without a key, Spotify and Apple Music show only the first 100 songs of a playlist. With your own key Playa reads all of it. Keys stay on this phone, encrypted, and are only sent to Spotify or Apple.",
-        style = Type.meta, modifier = Modifier.padding(vertical = 6.dp))
-
-    Text("SPOTIFY", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 10.dp))
+    Text("SPOTIFY", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 6.dp))
     if (Secrets.SPOTIFY_ID in names && Secrets.SPOTIFY_SECRET in names) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Your key is saved.", style = Type.body, modifier = Modifier.weight(1f))
+        Text("Key saved", style = Type.body, modifier = Modifier.weight(1f))
         LinkText("Remove", color = P.graphite) { secrets.put(Secrets.SPOTIFY_ID, null); secrets.put(Secrets.SPOTIFY_SECRET, null); a.snack("Spotify key removed") }
     } else {
-        Text("At developer.spotify.com, open the Dashboard, create an app (any name; redirect URI https://localhost), then copy its Client ID and Client secret here.", style = Type.meta)
         Field(cid, { cid = it }, "Client ID", plain = true)
         Field(sec, { sec = it }, "Client secret", secret = true)
         LinkText(if (testing) "Checking…" else "Save", enabled = cid.isNotBlank() && sec.isNotBlank() && !testing) {
@@ -313,10 +317,9 @@ fun SharedKeys() {
 
     Text("APPLE MUSIC", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 14.dp))
     if (Secrets.APPLE_TOKEN in names) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Your token is saved.", style = Type.body, modifier = Modifier.weight(1f))
+        Text("Token saved", style = Type.body, modifier = Modifier.weight(1f))
         LinkText("Remove", color = P.graphite) { secrets.put(Secrets.APPLE_TOKEN, null); a.snack("Apple Music token removed") }
     } else {
-        Text("A MusicKit developer token, made with an Apple Developer account (developer.apple.com → Keys → Media Services).", style = Type.meta)
         Field(token, { token = it }, "Developer token", secret = true)
         LinkText(if (testing) "Checking…" else "Save", enabled = token.isNotBlank() && !testing) {
             testing = true

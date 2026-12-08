@@ -219,6 +219,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                 }
                 AddToPlaylistPopup()
                 LibraryChoicePopup()
+                StreamChoicePopup()
                 RenamePopup()
                 deleting?.let { list ->
                     Popup({ deleting = null }) {

@@ -76,6 +76,22 @@ class SharedSync(
         return id
     }
 
+    /**
+     * Imports a Spotify playlist as one of your own playlists, once (it doesn't follow the site).
+     * Without a key, only the first 100 songs; [named] applies the playlist prefix.
+     */
+    suspend fun importPlaylist(link: String, name: String, named: (String) -> String, progress: (Int, Int) -> Unit): ImportResult {
+        if (NetGate.offline) error("Offline only is on")
+        val (service, url) = tidy(link) ?: error("That isn't a playlist link")
+        val remote = withContext(Dispatchers.IO) { sites.read(service, url) }
+        val songs = remote.songs.orEmpty()
+        if (songs.isEmpty()) error("That playlist lists no songs. Is it public?")
+        val f = find(service, songs, retryMisses = true, progress = progress)
+        if (f.tracks.isNotEmpty()) dao.createWith(named(name.ifBlank { remote.name }), f.tracks)
+        val note = if (remote.total > songs.size) "First ${songs.size} of ${remote.total} songs" else null
+        return ImportResult(if (f.tracks.isEmpty()) 0 else 1, f.tracks.size, f.missing, note)
+    }
+
     suspend fun remove(id: Long) {
         dao.deleteShared(id)
         withContext(Dispatchers.IO) { artFile(id).delete() }
@@ -141,30 +157,32 @@ class SharedSync(
      * Each song as a file on the phone, or what it was found as before, or a YouTube Music search.
      * Searches that fail aren't remembered as not found, so the next check tries them again.
      */
-    private suspend fun find(service: String, songs: List<Song>, retryMisses: Boolean): Found = coroutineScope {
+    private suspend fun find(service: String, songs: List<Song>, retryMisses: Boolean, progress: ((Int, Int) -> Unit)? = null): Found = coroutineScope {
         val known = HashMap<String, SharedMatch>()
         songs.map { it.id }.distinct().chunked(500).forEach { ids -> dao.sharedMatches(service, ids).forEach { known[it.songId] = it } }
         val gate = Semaphore(4)
         val now = System.currentTimeMillis()
         val learned = java.util.Collections.synchronizedList(mutableListOf<SharedMatch>())
         val failed = java.util.concurrent.atomic.AtomicInteger()
-        val found = songs.map { s ->
-            async(Dispatchers.IO) {
-                library.owned(probe(s))?.let { return@async it }
-                val m = known[s.id]
-                if (m != null) {
-                    if (m.trackKey != null) dao.track(m.trackKey)?.let { return@async it }
-                    // Not found a few days ago: don't search again yet.
-                    else if (!retryMisses && now - m.at < RETRY_MS) return@async null
-                }
-                val t = try { gate.withPermit { search(s) } } catch (e: kotlinx.coroutines.CancellationException) { throw e
-                } catch (e: Exception) {
-                    if (failed.getAndIncrement() == 0) android.util.Log.w("Playa", "Shared playlist search failed", e)
-                    return@async null
-                }
-                learned += SharedMatch(service, s.id, t?.key, now)
-                t
+        val done = java.util.concurrent.atomic.AtomicInteger()
+        suspend fun one(s: Song): Track? {
+            library.owned(probe(s))?.let { return it }
+            val m = known[s.id]
+            if (m != null) {
+                if (m.trackKey != null) dao.track(m.trackKey)?.let { return it }
+                // Not found a few days ago: don't search again yet.
+                else if (!retryMisses && now - m.at < RETRY_MS) return null
             }
+            val t = try { gate.withPermit { search(s) } } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Exception) {
+                if (failed.getAndIncrement() == 0) android.util.Log.w("Playa", "Shared playlist search failed", e)
+                return null
+            }
+            learned += SharedMatch(service, s.id, t?.key, now)
+            return t
+        }
+        val found = songs.map { s ->
+            async(Dispatchers.IO) { one(s).also { progress?.invoke(done.incrementAndGet(), songs.size) } }
         }.awaitAll()
         if (learned.isNotEmpty()) dao.putSharedMatches(learned.toList())
         val hit = songs.indices.filter { found[it] != null }

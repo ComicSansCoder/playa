@@ -13,7 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.withPermit
 
-data class ImportResult(val playlists: Int, val tracks: Int, val skipped: List<String>)
+data class ImportResult(val playlists: Int, val tracks: Int, val skipped: List<String>, val note: String? = null)
 
 /**
  * Imports playlists from a NewPipe backup (NewPipe → Settings → Backup and restore → Export database).

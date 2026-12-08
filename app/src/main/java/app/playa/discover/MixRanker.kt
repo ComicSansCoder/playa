@@ -26,29 +26,52 @@ object MixRanker {
         }
     }
 
+    /** Tracks between two by the same artist, while there's anything else to play. */
+    const val ARTIST_GAP = 4
+
     /**
-     * Best first, but the same artist isn't played twice within three tracks, and a run of
-     * near-identical sounding tracks is broken up, while there's another choice nearly as good.
+     * Best first, with the artists spread out: the same artist doesn't come back within
+     * [ARTIST_GAP] tracks while there's another choice (whatever it scores), and each further
+     * track by an artist already in the mix counts for less, so the start of a mix is mostly
+     * different artists rather than the closest one over and over. A run of near-identical
+     * sounding tracks is broken up too. [before]: the artists just played, the playing one last
+     * (the track the mix started from counts).
      */
-    fun order(cands: List<Candidate>, scores: Map<String, Double>): List<String> {
+    fun order(cands: List<Candidate>, scores: Map<String, Double>, before: List<String> = emptyList()): List<String> {
         val left = cands.sortedByDescending { scores[it.key] ?: 0.0 }.toMutableList()
         val out = mutableListOf<Candidate>()
+        val recent = ArrayDeque(before.takeLast(ARTIST_GAP).map(::artistKey))
+        val count = HashMap<String, Int>()
+        before.forEach { val k = artistKey(it); count[k] = (count[k] ?: 0) + 1 }
         while (left.isNotEmpty()) {
-            val recent = out.takeLast(2)
             val pick = left.maxBy { c ->
+                val k = artistKey(c.artist)
                 var s = scores[c.key] ?: 0.0
-                if (recent.any { same(it.artist, c.artist) }) s -= 0.3
+                if (k.isNotEmpty() && k in recent) s -= 10.0            // only if there's nothing else
+                s -= 0.12 * (count[k] ?: 0)                               // the third track by an artist counts much less than the first
                 val last = out.lastOrNull()
                 if (last?.sound != null && c.sound != null && SoundMath.similarity(last.sound, c.sound) > 0.92) s -= 0.08
                 s
             }
             left.remove(pick); out += pick
+            val k = artistKey(pick.artist)
+            recent.addLast(k); while (recent.size > ARTIST_GAP) recent.removeFirst()
+            count[k] = (count[k] ?: 0) + 1
         }
         return out.map { it.key }
     }
 
-    private fun same(a: String, b: String) = norm(a) == norm(b)
-    private fun norm(s: String) = s.lowercase().removeSuffix(" - topic").trim()
+    /**
+     * Who a track is by, for spacing: the main artist only, so "Four Tet", "Four Tet - Topic",
+     * "FourTetVEVO" and "Four Tet, Burial" count as one.
+     */
+    fun artistKey(artist: String): String {
+        val main = artist.lowercase()
+            .replace(Regex("""\s*-\s*topic$"""), "")
+            .split(Regex(""",\s*|\s+(?:&|x|×|and|feat\.?|ft\.?|featuring|with|vs\.?)\s+"""))
+            .first()
+        return main.replace(Regex("""[^\p{L}\p{N}]+"""), "").removeSuffix("vevo").removeSuffix("official")
+    }
 
     /**
      * The queue's new order: the places after [after] held by tracks in [ranked] are refilled in

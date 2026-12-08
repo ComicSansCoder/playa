@@ -66,10 +66,12 @@ class SmartMix(private val app: PlayaApp) {
             val cands = mix.withIndex().filter { it.value.key in sound }.map { (i, t) ->
                 MixRanker.Candidate(t.key, t.artist, i, sound[t.key], lyric[t.key])
             }
-            val ranked = MixRanker.order(cands, MixRanker.scores(seedSound, cands))
             // Leave the next track alone when it's about to start.
             val left = p.duration - p.currentPosition
             val after = p.currentMediaItemIndex + if (left in 0..15_000) 1 else 0
+            // What's just played (the playing track last) counts when spacing artists.
+            val before = p.queueTracks.take(after + 1).takeLast(MixRanker.ARTIST_GAP).map { it.artist }.ifEmpty { listOf(seed.artist) }
+            val ranked = MixRanker.order(cands, MixRanker.scores(seedSound, cands), before)
             p.arrange(ranked, after)
         }
         Log.i("Playa", "mix sorted: ${mix.size} tracks, ${sound.values.count { it != null }} listened to, ${words.values.count { it != null }} with lyrics" +

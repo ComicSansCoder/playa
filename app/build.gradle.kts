@@ -19,8 +19,9 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
-        // Debug builds are what goes on the phone. Left unsigned here too: signDebug signs them
-        // with the release key, so they install over the release-key build (and each other).
+        // Release builds are what goes on the phone (Compose is much faster shrunk and optimised).
+        // Debug builds are left unsigned here too: signDebug signs them with the release key, so
+        // either installs over the other.
         debug { signingConfig = null }
         release {
             // R8 shrinks the code; proguard-rules.pro keeps what is reached by reflection or JNI.

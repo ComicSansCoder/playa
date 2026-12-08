@@ -12,16 +12,40 @@ private val Context.store by preferencesDataStore("settings")
 
 class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     private val initial = runBlocking { ctx.store.data.first() }
-    private val prefs = ctx.store.data.stateIn(scope, SharingStarted.Eagerly, initial)
+    /**
+     * The settings as the app sees them. A change shows here at once and is written to disk after,
+     * so a tap answers in the same frame instead of waiting for the file to be saved. Playa is the
+     * only writer, so what's on disk never differs from this except while a write is on its way.
+     */
+    private val prefs = MutableStateFlow(initial)
+    /** Changes waiting to be written, in the order they were made. */
+    private val writes = kotlinx.coroutines.channels.Channel<(MutablePreferences) -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+
+    init {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            for (first in writes) {
+                // Changes made while the last write was saving go to disk together.
+                val batch = mutableListOf(first)
+                while (true) batch += writes.tryReceive().getOrNull() ?: break
+                runCatching { ctx.store.edit { p -> batch.forEach { it(p) } } }
+                    .onFailure { android.util.Log.w("Playa", "Couldn't save settings", it) }
+            }
+        }
+    }
+
+    private fun change(f: (MutablePreferences) -> Unit) {
+        prefs.update { old -> old.toMutablePreferences().also(f).toPreferences() }
+        writes.trySend(f)
+    }
 
     private fun <T> pref(key: Preferences.Key<T>, default: T): StateFlow<T> =
         prefs.map { it[key] ?: default }.stateIn(scope, SharingStarted.Eagerly, initial[key] ?: default)
-    private fun <T> set(key: Preferences.Key<T>, v: T) = scope.launch { ctx.store.edit { it[key] = v } }
+    private fun <T> set(key: Preferences.Key<T>, v: T) = change { it[key] = v }
     /**
-     * Changes a value from what's stored at the moment of writing, not from what was last read:
+     * Changes a value from what it is at the moment of the change, not from what a screen last read:
      * two quick changes (removing two searches) each keep the other's.
      */
-    private fun <T> update(key: Preferences.Key<T>, f: (T?) -> T) = scope.launch { ctx.store.edit { it[key] = f(it[key]) } }
+    private fun <T> update(key: Preferences.Key<T>, f: (T?) -> T) = change { it[key] = f(it[key]) }
 
     private val kOffline = booleanPreferencesKey("offline_only")
     private val kScript = stringPreferencesKey("naming_script")

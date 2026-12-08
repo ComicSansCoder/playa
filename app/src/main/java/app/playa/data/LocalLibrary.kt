@@ -58,7 +58,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     /** Called with each file whose address changed (old key, new key), to re-link playlists and history. */
     var onRekey: (suspend (List<Pair<String, String>>) -> Unit)? = null
 
-    fun refresh() { job?.cancel(); job = scope.launch(Dispatchers.IO) { scan() } }
+    fun refresh() { job?.cancel(); job = scope.launch(Dispatchers.IO) { guard("scan") { scan() } } }
 
     /** Rescans now and returns how many files were new. */
     suspend fun rescan(): Int = withContext(Dispatchers.IO) { job?.cancelAndJoin(); scan() }
@@ -141,15 +141,21 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                     publish(files, cache, done to stale.size)
                 }
             }
-            saveCache(cache.filterKeys { k -> files.any { it.uri == k } })
+            saveCache(cache.filterKeys { k -> k in present })
         }
         publish(files, cache, null)
         fresh = _lib.value.songs.filter { it.uri in newUris }
-        if (moves.isNotEmpty()) { saveCache(cache.filterKeys { it in present }); onRekey?.invoke(moves) }
-        relinkOld()
-        if (fresh.isNotEmpty()) onFresh?.invoke(fresh)
-        onScanned?.invoke()
+        // What follows reads and moves files that can vanish meanwhile (a download finishing in
+        // another app): a failure is logged, never the end of the app.
+        if (moves.isNotEmpty()) { saveCache(cache.filterKeys { it in present }); guard("relink") { onRekey?.invoke(moves) } }
+        guard("relink old") { relinkOld() }
+        if (fresh.isNotEmpty()) guard("auto-tag") { onFresh?.invoke(fresh) }
+        guard("after scan") { onScanned?.invoke() }
         return stale.size
+    }
+
+    private suspend fun guard(what: String, f: suspend () -> Unit) {
+        try { f() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("Playa", "$what failed", e) }
     }
 
     /** Every audio file under [tree], with the folder path shown to the user. */
@@ -166,7 +172,8 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                     while (c.moveToNext()) {
                         val docId = c.getString(0); val name = c.getString(1) ?: continue; val mime = c.getString(2) ?: ""
                         if (name.startsWith(".")) continue
-                        if (mime == Document.MIME_TYPE_DIR) todo += docId to "$path/$name"
+                        // Soulseek's unfinished downloads: partial files that come and go.
+                        if (mime == Document.MIME_TYPE_DIR) { if (!name.equals("Soulseek Incomplete", true)) todo += docId to "$path/$name" }
                         else if (mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase() in audio)
                             out += Entry(DocumentsContract.buildDocumentUriUsingTree(tree, docId).toString(), name, c.getLong(3), c.getLong(4), path)
                     }

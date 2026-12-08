@@ -388,6 +388,9 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     }
 }
 
+/** Where a queue entry at [at] goes to play right after the entry at [cur] (its index once moved). */
+fun nextSlot(at: Int, cur: Int) = if (at > cur) cur + 1 else cur
+
 /**
  * The queue, in place of the art. Drag a row by its ≡ handle to move it; swipe right to left to
  * remove; hold to select; tap to play.
@@ -401,23 +404,29 @@ private fun QueueList(ui: PlayerUi) {
     var dragging by remember { mutableIntStateOf(-1) }
     var offset by remember { mutableFloatStateOf(0f) }
     var rowH by remember { mutableIntStateOf(1) }
+    // One copy of the queue for this pass: the list reads it again while measuring, and rows and
+    // keys must come from the same copy (a mix arriving mid-frame made them disagree).
+    val queue = ui.queue
     // Keys that stay with a track as it moves, so the row being dragged keeps its gesture.
-    val keys = remember(ui.queue) { val seen = HashMap<String, Int>(); ui.queue.map { t -> val n = seen.merge(t.key, 1, Int::plus)!!; "${t.key}#$n" } }
+    val rows = remember(queue) { val seen = HashMap<String, Int>(); queue.map { t -> val n = seen.merge(t.key, 1, Int::plus)!!; "${t.key}#$n" to t } }
+    val current = ui.index
     LazyColumn(Modifier.fillMaxSize(), state = state) {
         item(key = "queue-head") {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${ui.queue.size} ${if (ui.queue.size == 1) "TRACK" else "TRACKS"} · ${fmt(ui.queue.sumOf { it.durationMs })}", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.weight(1f))
+                // Count and length on one line, even beside both buttons.
+                Text("${queue.size} · ${fmt(queue.sumOf { it.durationMs })}", style = Type.kicker.copy(color = P.graphite), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                 // Everything after the playing track goes; Undo puts it back.
-                if (ui.index < ui.queue.size - 1) LinkText("Clear upcoming", color = P.graphite) {
-                    val from = ui.index + 1
-                    val gone = ui.queue.drop(from)
-                    ui.p.removeMediaItems(from, ui.queue.size)
+                if (current < queue.size - 1) LinkText("Clear upcoming", color = P.graphite) {
+                    val from = ui.p.currentMediaItemIndex + 1
+                    val gone = ui.p.queueTracks.drop(from)
+                    if (gone.isEmpty()) return@LinkText
+                    ui.p.removeMediaItems(from, from + gone.size)
                     a.undoable(if (gone.size == 1) "Cleared 1 upcoming track" else "Cleared ${gone.size} upcoming tracks") { ui.p.insert(from, gone) }
                 }
-                LinkText("Save as playlist") { a.addToPlaylist = ui.queue }
+                LinkText("Save as playlist") { a.addToPlaylist = ui.p.queueTracks }
             }
         }
-        itemsIndexed(ui.queue, key = { i, _ -> keys[i] }) { i, t ->
+        itemsIndexed(rows, key = { _, r -> r.first }) { i, (_, t) ->
             val index by rememberUpdatedState(i)
             val lifted = i == dragging
             Box(Modifier
@@ -425,13 +434,29 @@ private fun QueueList(ui: PlayerUi) {
                 .graphicsLayer { if (lifted) { translationY = offset; shadowElevation = 0f } }
                 .onSizeChanged { rowH = it.height.coerceAtLeast(1) }
                 .background(if (lifted) Color(0xFF1A1A1A) else Color.Transparent)) {
-                TrackRow(t, ui.queue, i, playing = i == ui.index,
-                    place = RowPlace.InQueue {
-                        val at = index
-                        ui.p.removeMediaItem(at)
-                        a.undoable("Removed from queue") { ui.p.insert(at, listOf(t)) }
-                    },
-                    onTap = { ui.p.seekTo(index, 0); ui.p.play() },
+                TrackRow(t, queue, i, playing = i == current,
+                    place = RowPlace.InQueue(
+                        remove = {
+                            val at = index
+                            if (at < ui.p.mediaItemCount) {
+                                ui.p.removeMediaItem(at)
+                                a.undoable("Removed from queue") { ui.p.insert(at, listOf(t)) }
+                            }
+                        },
+                        // Already in the queue: a swipe moves it rather than adding it again.
+                        next = {
+                            val at = index; val cur = ui.p.currentMediaItemIndex
+                            if (at < ui.p.mediaItemCount && at != cur) {
+                                ui.p.moveMediaItem(at, nextSlot(at, cur))
+                                a.snack("Playing next")
+                            }
+                        },
+                        last = {
+                            val at = index; val end = ui.p.mediaItemCount - 1
+                            if (at < end && at != ui.p.currentMediaItemIndex) { ui.p.moveMediaItem(at, end); a.snack("Moved to the end") }
+                        },
+                    ),
+                    onTap = { if (index < ui.p.mediaItemCount) { ui.p.seekTo(index, 0); ui.p.play() } },
                     trailing = {
                         Box(Modifier.size(width = 44.dp, height = 46.dp).pointerInput(Unit) {
                             detectDragGestures(
@@ -442,13 +467,20 @@ private fun QueueList(ui: PlayerUi) {
                                 c.consume()
                                 offset += d.y
                                 // Past half a row: move the track one place and carry on dragging it.
-                                while (offset > rowH / 2f && dragging < ui.queue.size - 1) { ui.p.moveMediaItem(dragging, dragging + 1); dragging++; offset -= rowH; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) }
+                                while (offset > rowH / 2f && dragging < ui.p.mediaItemCount - 1) { ui.p.moveMediaItem(dragging, dragging + 1); dragging++; offset -= rowH; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) }
                                 while (offset < -rowH / 2f && dragging > 0) { ui.p.moveMediaItem(dragging, dragging - 1); dragging--; offset += rowH; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) }
                             }
                         }, contentAlignment = Alignment.Center) {
                             Text("≡", style = Type.nameBig.copy(color = if (lifted) P.accent else P.graphite))
                         }
                     })
+            }
+        }
+        // A mix being looked up: its tracks arrive here when found.
+        if (a.mixing) item(key = "mixing") {
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                PixelSpinner(Modifier.size(22.dp), P.accent)
+                Text("Finding the mix…", style = Type.nameSmall, modifier = Modifier.padding(start = 14.dp))
             }
         }
     }

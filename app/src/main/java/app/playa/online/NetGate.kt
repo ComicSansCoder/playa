@@ -10,7 +10,7 @@ class OfflineException : IOException("Offline only is on")
 /**
  * The single door to the network. Every HTTP client in the app (NewPipe extractor, artwork,
  * downloads, MusicBrainz) is built from [client], so the offline-only switch blocks all of them.
- * libVLC only ever receives stream urls that were resolved through here, so it is covered too.
+ * libVLC gets streams through StreamRelay, which fetches them with [client], so it is covered too.
  */
 object NetGate {
     @Volatile var offline = false

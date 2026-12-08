@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -147,7 +148,8 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                                 Box(Modifier.weight(1f).padding(start = if (nav.top != null) 0.dp else 12.dp)) {
                                     MenuTitle(menu) {
                                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)) {
-                                            Text(when { searching -> "Search"; section == "Library" -> "Playa"; else -> section },
+                                            if (searching && (SearchState.busy || SearchState.albumLoading)) Searching(Type.masthead)
+                                            else Text(when { searching -> "Search"; section == "Library" -> "Playa"; else -> section },
                                                 style = if (nav.top != null && !searching) Type.masthead.copy(fontSize = 22.sp, color = P.graphite) else Type.masthead, maxLines = 1)
                                             Text(" ▾", style = Type.body.copy(color = if (menu.open) P.accent else P.graphite))
                                         }
@@ -236,6 +238,17 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
             }
         }
     }
+}
+
+/** "Searching…" with its dots filling in one by one; the hidden ones keep their space, so nothing shifts. */
+@Composable
+private fun Searching(style: androidx.compose.ui.text.TextStyle) {
+    val n by produceState(0) { while (true) { delay(350); value = (value + 1) % 4 } }
+    val dots = androidx.compose.ui.text.buildAnnotatedString {
+        repeat(3) { i -> this.withStyle(androidx.compose.ui.text.SpanStyle(color = if (i < n) style.color else Color.Transparent)) { append('.') } }
+    }
+    Text("Searching", style = style, maxLines = 1)
+    Text(dots, style = style, maxLines = 1)
 }
 
 /** Messages rise from the bottom edge and leave on their own. */

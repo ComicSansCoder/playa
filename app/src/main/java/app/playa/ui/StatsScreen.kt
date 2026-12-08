@@ -68,7 +68,7 @@ fun StatsScreen(ui: PlayerUi) {
         }
         item { Kicker("Top tracks") }
         if (topTracks.isEmpty()) item { Text("Nothing yet.", style = Type.deck) }
-        itemsIndexed(topTracks, key = { _, r -> "tt:" + r.track.key }) { i, r ->
+        itemsIndexed(topTracks, key = { i, r -> "tt:$i:" + r.track.key }) { i, r ->
             Row(Modifier.fillMaxWidth().tap { a.play(topTracks.map { it.track }, i) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${i + 1}", style = Type.meta, modifier = Modifier.width(26.dp))
                 Artwork(r.track.artUri, 40.dp)
@@ -81,7 +81,7 @@ fun StatsScreen(ui: PlayerUi) {
         }
         item { Kicker("Top albums") }
         if (topAlbums.isEmpty()) item { Text("No albums yet.", style = Type.deck) }
-        itemsIndexed(topAlbums, key = { _, r -> "tal:" + r.album + r.artist }) { i, r ->
+        itemsIndexed(topAlbums, key = { i, r -> "tal:$i:" + r.album }) { i, r ->
             val max = topAlbums.first().plays.coerceAtLeast(1)
             val local = lib.albums.firstOrNull { it.id == r.albumId } ?: lib.albums.firstOrNull { it.name == r.album }
             Row(Modifier.fillMaxWidth().tap { if (local != null) a.nav.push(Route.AlbumPage(local.id)) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -96,7 +96,7 @@ fun StatsScreen(ui: PlayerUi) {
             }
         }
         item { Kicker("Top artists") }
-        itemsIndexed(topArtists, key = { _, r -> "ta:" + r.artist }) { i, r ->
+        itemsIndexed(topArtists, key = { i, r -> "ta:$i:" + r.artist }) { i, r ->
             val max = topArtists.first().plays.coerceAtLeast(1)
             Column(Modifier.padding(vertical = 5.dp)) {
                 Row {

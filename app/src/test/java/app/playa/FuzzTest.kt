@@ -163,11 +163,29 @@ class SmallChecksTest {
         val f: (String, String) -> String? = { a, b -> app.playa.ui.featuring(a, b) }
         assertNull(f("Burial", "Burial"))
         assertNull(f("burial", "Burial"))
+        // YouTube's "- Topic" channels are the same artist.
+        assertNull(f("Horace Andy - Topic", "Horace Andy"))
+        assertEquals("Horace Andy", f("Horace Andy - Topic", "Massive Attack"))
         assertEquals("Four Tet", f("Burial & Four Tet", "Burial"))
         assertEquals("Drake", f("Rihanna feat. Drake", "Rihanna"))
         assertEquals("Kendrick Lamar", f("SZA, Kendrick Lamar", "SZA"))
         assertEquals("Lowell", f("Lowell", "Low"))
         assertEquals("Four Tet & Burial", f("Four Tet & Burial", "Burial"))
+    }
+
+    /** Swiping a queue entry to "play next" lands it right after the playing one, from either side. */
+    @Test fun queuePlayNext() {
+        fun move(q: List<String>, at: Int, cur: Int): List<String> {
+            val to = app.playa.ui.nextSlot(at, cur)
+            val m = q.toMutableList(); val x = m.removeAt(at); m.add(to, x); return m
+        }
+        val q = listOf("a", "b", "c", "d", "e")
+        // Playing "b" (1): "e" moves up to after it.
+        assertEquals(listOf("a", "b", "e", "c", "d"), move(q, 4, 1))
+        // Playing "d" (3): "a" moves down to after it.
+        assertEquals(listOf("b", "c", "d", "a", "e"), move(q, 0, 3))
+        // Already next: unchanged.
+        assertEquals(q, move(q, 2, 1))
     }
 
     /** Restored backups only bring back entries shaped like Playa's own. */

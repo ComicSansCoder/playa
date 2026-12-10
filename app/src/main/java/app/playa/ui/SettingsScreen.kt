@@ -89,8 +89,9 @@ fun SettingsScreen() {
             Toggle("Waveforms for streams", streamWaves) { s.setStreamWaveforms(it) }
         }
 
-        Section("Home", "Order, playlists row") {
+        Section("Home", "Order, tabs, playlists row") {
             Choice("Order", s.homeSort, listOf("A–Z", "Released")) { s.setHomeSort(it) }
+            Choice("Tabs", s.homeTabsAt, listOf("Top", "Bottom")) { s.setHomeTabsAt(it) }
             Toggle("Playlists row", s.playlistsOpen.collectAsState().value) { s.setPlaylistsOpen(it) }
         }
 

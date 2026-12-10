@@ -29,16 +29,18 @@ data class Lyrics(val lines: List<Line>, val plain: String?, val instrumental: B
 
 /**
  * Finds lyrics: first in the file's own tags, then on LRCLIB (lrclib.net, free and open).
- * LRCLIB answers are cached on the phone, including "none" and "instrumental", so each track
- * is looked up once. Nothing is looked up in offline-only mode.
+ * LRCLIB answers are cached on the phone, including "instrumental"; "none" is asked again after
+ * a week. Nothing is looked up in offline-only mode. Streams' names are tidied first: YouTube's
+ * "Artist - Topic" channels and titles like "Artist - Song (Official Video)".
  */
 class LyricsFinder(private val ctx: Context, private val tags: TagWriter) {
     private val dir = File(ctx.cacheDir, "lyrics").apply { mkdirs() }
 
     suspend fun find(t: Track): Lyrics? = withContext(Dispatchers.IO) {
         if (!t.isOnline) runCatching { tags.readLyrics(Uri.parse(t.uri)) }.getOrNull()?.let { return@withContext parse(it, fromFile = true, source = "the file") }
-        val f = File(dir, t.key.hashCode().toUInt().toString(16) + "-" + t.key.length + ".json")
+        val f = File(dir, "v2-" + t.key.hashCode().toUInt().toString(16) + "-" + t.key.length + ".json")
         val cached = runCatching { JSONObject(f.readText()) }.getOrNull()
+            ?.takeUnless { it.optBoolean("none") && System.currentTimeMillis() - f.lastModified() > 7 * 86_400_000L }
         val json = cached ?: run {
             if (NetGate.offline) return@withContext null
             val got = runCatching { lrclib(t) }.getOrElse { return@withContext null } ?: JSONObject().put("none", true)
@@ -76,6 +78,25 @@ class LyricsFinder(private val ctx: Context, private val tags: TagWriter) {
     }
 
     companion object {
+        private val TOPIC = Regex("(?i)\\s*-\\s*topic$|vevo$")
+        private val DECOR = Regex("""(?i)\s*[(\[][^)\]]*(official|video|audio|lyric|visuali[sz]er|music video|hd|hq|4k|remaster(ed)?|explicit)[^)\]]*[)\]]""")
+        private val FEAT = Regex("""(?i)\s+[(\[]?(feat|ft)\.?\s[^)\]]*[)\]]?""")
+
+        /** A stream's artist and title as LRCLIB has them: no "- Topic", no "(Official Video)", "Artist - Song" split. */
+        fun tidy(artist0: String, title0: String): Pair<String, String> {
+            var artist = artist0.replace(TOPIC, "").trim()
+            var title = title0.replace(DECOR, "").replace(FEAT, "").trim()
+            val parts = title.split(" - ", " – ", " — ", limit = 2)
+            if (parts.size == 2) {
+                val lead = parts[0].trim()
+                if (artist.isBlank() || lead.equals(artist, true) || lead.lowercase().startsWith(artist.lowercase()) || artist.lowercase().startsWith(lead.lowercase())) {
+                    if (artist.isBlank()) artist = lead
+                    title = parts[1].trim()
+                }
+            }
+            return artist to title.trim('"', ' ')
+        }
+
         private val STAMP = Regex("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?]")
 
         /** Reads LRC ("[01:02.34]words"); lines may carry several stamps. */

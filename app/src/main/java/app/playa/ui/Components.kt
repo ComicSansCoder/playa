@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.sharp.MusicNote
@@ -233,8 +234,6 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
     }
     /** Streams waiting for "Playa or Seeker?" (see the root). */
     var libraryChoice by mutableStateOf<List<Track>?>(null)
-    /** A library stream swiped left: Playa, Seeker, or out of the library (see the root). */
-    var streamChoice by mutableStateOf<Track?>(null)
 
     /** Takes a stream out of every playlist it's in, which takes it out of the library. Undoable. */
     suspend fun removeStream(t: Track) {
@@ -347,7 +346,7 @@ class SwipeAction(val label: String, val run: () -> Unit)
 
 /**
  * Apple Music's swipes. Left to right: a short swipe runs [lead][0] (play next), a long one
- * [lead][1] (add to queue). Right to left runs [trail]: remove, or for a search result, add to library. The label shows on the black behind the row; a tick of
+ * [lead][1] (add to queue). Right to left runs [trail]: the playlists, or in the queue, remove. The label shows on the black behind the row; a tick of
  * haptics marks each stage as it's reached.
  */
 @Composable
@@ -484,15 +483,11 @@ fun TrackRow(
         SwipeAction("Play next") { a.playNext(listOf(t)) },
         SwipeAction("Add to queue") { a.enqueue(listOf(t)) },
     )
-    val trail = when (place) {
-        is RowPlace.InQueue -> SwipeAction("Remove from queue", place.remove)
-        is RowPlace.InPlaylist -> SwipeAction("Remove from playlist") { scope.launch { a.removeFromPlaylist(place.id, listOf(stored)) } }
-        // A stream you don't have yet: right to left gets it (Seeker searches for it).
-        RowPlace.Search, RowPlace.Shared -> if (!local) SwipeAction("Add to library") { a.addToLibrary(listOf(t)) } else null
-        // A stream in the library: right to left asks Playa, Seeker, or take it out of the library.
-        // Files on the phone are never deleted by a swipe; that's in the long-press menu only.
-        RowPlace.Library -> if (!local && t.isOnline) SwipeAction("Download") { a.streamChoice = t } else null
-    }
+    // Right to left: in the queue it comes out; anywhere else the playlists open, to add it (or,
+    // where it's already in one, take it out), and a stream not on the phone can be downloaded.
+    // Files on the phone are never deleted by a swipe; that's in the long-press menu only.
+    val trail = if (place is RowPlace.InQueue) SwipeAction("Remove from queue", place.remove)
+        else SwipeAction(if (local) "Add to playlist" else "Add to library") { a.addToPlaylist = listOf(t) }
     SwipeRow(lead, trail) {
         Row(
             Modifier.fillMaxWidth()
@@ -573,40 +568,93 @@ fun ListHeading(text: String, trailing: (@Composable () -> Unit)? = null) {
 }
 
 /**
- * Adding to a playlist. Library playlists hold only songs on the phone, so streams you don't own
- * can go only into online playlists. Streams you do own are added as the file.
+ * Adding to playlists, opened by a swipe from right to left or by "Add to playlist": the
+ * playlists as a row of squares, each marked ✓ when it already holds what's being added. Tap a
+ * square to add to it, tap a ✓ one to take it out again. Library playlists hold only songs on the
+ * phone, so streams you don't own can go only into online playlists; streams you do own are
+ * added as the file. Streams not on the phone also get Playa and Seeker, to download them.
  */
 @UnstableApi
 @Composable
 fun AddToPlaylistPopup() {
     val a = LocalActions.current
     val raw = a.addToPlaylist ?: return
-    val tracks = remember(raw) { raw.map(a::localOf) }
-    val needsOnline = tracks.any { it.isOnline }
+    val tracks = remember(raw) { raw.map(a::localOf).distinctBy { it.key } }
+    val keys = remember(tracks) { tracks.map { it.key } }
+    val streams = remember(tracks) { tracks.filter { it.isOnline } }
+    val needsOnline = streams.isNotEmpty()
     val scope = rememberCoroutineScope()
-    val all by a.dao.playlists().collectAsState(emptyList())
-    val lists = if (needsOnline) all.filter { it.online } else all
-    var newName by remember { mutableStateOf("") }
+    val all by a.dao.playlists().collectAsState(null)
+    val holding by a.dao.holding(keys).collectAsState(emptyList())
+    val held = remember(holding) { holding.associate { it.playlistId to it.n } }
+    val sort by a.app.settings.playlistSort.collectAsState()
+    val pinned by a.app.settings.pinned.collectAsState()
+    val lists = remember(all, sort, pinned, needsOnline) {
+        val l = (all ?: emptyList()).filter { !needsOnline || it.online }
+        val sorted = when (sort) {
+            "Modified" -> l.sortedByDescending { maxOf(it.modifiedAt, it.createdAt) }
+            "A–Z" -> l.sortedBy { it.name.lowercase() }
+            else -> l.sortedWith(compareByDescending<app.playa.data.PlaylistSummary> { it.playedAt }.thenByDescending { it.modifiedAt })
+        }
+        sorted.filter { "pl:${it.id}" in pinned } + sorted.filterNot { "pl:${it.id}" in pinned }
+    }
+    var creating by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val dismiss = { a.addToPlaylist = null }
     Popup(dismiss) {
-        Text("ADD ${if (tracks.size == 1) "1 TRACK" else "${tracks.size} TRACKS"} TO", style = Type.kicker)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Field(newName, { newName = it }, if (needsOnline) "New online playlist" else "New playlist", Modifier.weight(1f))
-            LinkText("Create", enabled = newName.isNotBlank()) {
-                scope.launch { val n = a.app.settings.prefixed(newName.trim()); a.dao.createWith(n, tracks, online = needsOnline); a.snack("Created $n"); dismiss() }
-            }
+        Text(when {
+            streams.isNotEmpty() && streams.size == tracks.size -> "ADD TO LIBRARY"
+            tracks.size == 1 -> "ADD TO PLAYLIST"
+            else -> "ADD ${tracks.size} TRACKS"
+        }, style = Type.kicker)
+        if (tracks.size == 1) {
+            Text(tracks[0].title, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(tracks[0].artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        LazyColumn(Modifier.heightIn(max = 340.dp)) {
-            items(lists, key = { it.id }) { p ->
-                Row(Modifier.fillMaxWidth().tap { scope.launch { a.snack(addedMessage(tracks.size, a.dao.append(p.id, tracks), p.name)); dismiss() } }
-                    .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (p.online) "◇ " else "◆ ", style = Type.meta)
-                    Text(p.name, style = Type.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${p.count}", style = Type.meta)
+        if (needsOnline) Text(if (streams.size == tracks.size) "Into an online playlist, or download it." else "Streams can go only into online playlists.",
+            style = Type.meta, modifier = Modifier.padding(top = 4.dp))
+        LazyRow(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            item(key = "new") {
+                Column(Modifier.width(96.dp).tap { creating = true }) {
+                    Box(Modifier.size(96.dp).border(1.dp, P.graphite), contentAlignment = Alignment.Center) { Text("+", style = Type.headline.copy(color = P.accent)) }
+                    Text(if (needsOnline) "New online" else "New", style = Type.nameSmall.copy(color = P.ink), maxLines = 2, modifier = Modifier.padding(top = 4.dp))
                 }
-                Rule()
+            }
+            items(lists, key = { it.id }) { p ->
+                val n = held[p.id] ?: 0
+                val full = n >= keys.size
+                Column(Modifier.width(96.dp).tap {
+                    haptic.performHapticFeedback(if (full) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                    scope.launch {
+                        if (full) { a.dao.removeKeys(p.id, keys); a.snack("Removed from ${p.name}") }
+                        else a.snack(addedMessage(tracks.size, a.dao.append(p.id, tracks), p.name))
+                    }
+                }) {
+                    Box(Modifier.size(96.dp)) {
+                        PlaylistArt("pl:${p.id}", p.name, if (p.online) "online" else "library", Modifier.fillMaxSize())
+                        if (n > 0) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+                            Text(if (full) "✓" else "$n/${keys.size}", style = Type.headline.copy(color = P.accent))
+                        }
+                        Text(if (p.online) "◇" else "◆", style = Type.body.copy(color = P.ink, fontSize = 12.sp),
+                            modifier = Modifier.align(Alignment.TopEnd).background(Color(0xAA000000)).padding(horizontal = 4.dp))
+                    }
+                    Text(p.name, style = Type.nameSmall.copy(color = if (n > 0) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
             }
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (needsOnline) {
+                Text("DOWNLOAD", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(end = 6.dp))
+                LinkText("Playa") { dismiss(); a.downloadInApp(streams) }
+                LinkText("Seeker") { dismiss(); a.soulseek(streams) }
+            }
+            Spacer(Modifier.weight(1f))
+            LinkText("Done", color = P.graphite) { dismiss() }
+        }
+    }
+    if (creating) NamePopup(if (needsOnline) "NEW ONLINE PLAYLIST" else "NEW PLAYLIST", a.app.settings.playlistPrefix.value) { n ->
+        creating = false
+        if (n != null) scope.launch { val name = a.app.settings.prefixed(n); a.dao.createWith(name, tracks, online = needsOnline); a.snack("Added to $name") }
     }
 }
 
@@ -627,25 +675,6 @@ fun LibraryChoicePopup() {
             LinkText("Playa", Modifier.weight(1f)) { dismiss(); a.downloadInApp(t) }
             LinkText("Seeker", Modifier.weight(1f)) { dismiss(); a.soulseek(t) }
         }
-    }
-}
-
-/** A library stream swiped left: download it with Playa or Seeker, or take it out of its playlists. */
-@UnstableApi
-@Composable
-fun StreamChoicePopup() {
-    val a = LocalActions.current
-    val t = a.streamChoice ?: return
-    val dismiss = { a.streamChoice = null }
-    val scope = rememberCoroutineScope()
-    Popup(dismiss) {
-        Text("DOWNLOAD", style = Type.kicker)
-        Text(t.title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(t.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        LinkText("Playa") { dismiss(); a.downloadInApp(listOf(t)) }
-        LinkText("Seeker") { dismiss(); a.soulseek(listOf(t)) }
-        LinkText("Remove from playlist & library") { dismiss(); scope.launch { a.removeStream(t) } }
-        LinkText("Cancel", color = P.graphite) { dismiss() }
     }
 }
 

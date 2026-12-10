@@ -13,8 +13,8 @@ android {
         applicationId = "app.playa"
         minSdk = 34
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.8"
+        versionCode = 6
+        versionName = "1.0"
         // Pixel 7 is arm64. One ABI keeps the libVLC native libraries (and the APK) small.
         ndk { abiFilters += "arm64-v8a" }
     }

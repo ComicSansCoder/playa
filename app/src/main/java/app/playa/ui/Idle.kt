@@ -9,11 +9,11 @@ import kotlinx.coroutines.delay
 
 /**
  * Whether anything moving should move. Sheens and other endless animations run only while Playa
- * is in front ([resumed]) and someone has touched it in the last [QUIET_MS]; left alone, they fade
- * away and stop (no sensor, no redrawing), and come back at the next touch.
+ * is in front ([resumed]) and it has been touched, or the phone tilted, in the last [QUIET_MS];
+ * left still, they fade away and stop (no sensor, no redrawing), and come back at the next touch.
  */
 object Idle {
-    const val QUIET_MS = 20_000L
+    const val QUIET_MS = 5_000L
     /** Set by the activity: false while Playa isn't the app in front. */
     var resumed by mutableStateOf(true)
     /** False once the screen hasn't been touched for a while. */

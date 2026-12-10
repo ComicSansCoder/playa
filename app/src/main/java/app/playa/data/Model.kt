@@ -125,6 +125,8 @@ data class Play(@PrimaryKey(autoGenerate = true) val id: Long = 0, val trackKey:
 data class PlayCount(@Embedded val track: Track, val plays: Int, val ms: Long)
 data class ArtistCount(val artist: String, val plays: Int, val ms: Long)
 data class AlbumCount(val album: String, val artist: String, val artUri: String?, val albumId: Long, val plays: Int, val ms: Long)
+/** How many of some tracks a playlist holds. */
+data class ListCount(val playlistId: Long, val n: Int)
 data class HistoryRow(@Embedded val track: Track, val at: Long)
 
 @Dao
@@ -274,6 +276,18 @@ interface MusicDao {
             touch(id)
         }
         return tracks.size - fresh.size
+    }
+
+    /** Which playlists hold any of [keys], and how many of them each holds. */
+    @Query("SELECT playlistId, COUNT(DISTINCT trackKey) AS n FROM playlist_entries WHERE trackKey IN (:keys) GROUP BY playlistId")
+    fun holding(keys: List<String>): Flow<List<ListCount>>
+
+    /** Takes every entry of [keys] out of a playlist. */
+    @Transaction
+    suspend fun removeKeys(id: Long, keys: List<String>) {
+        val drop = keys.toSet()
+        val now = orderedKeys(id)
+        if (now.any { it in drop }) replaceEntries(id, now.filterNot { it in drop })
     }
 
     /** The playlists that hold [key]. */

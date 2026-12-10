@@ -71,7 +71,7 @@ fun StatsScreen(ui: PlayerUi) {
                 Artwork(r.track.artUri, 40.dp)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(r.track.title, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(r.track.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(r.track.artist.replace(Regex("(?i)\\s*-\\s*topic$"), ""), style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text("${r.plays}×", style = Type.meta, textAlign = TextAlign.End)
             }

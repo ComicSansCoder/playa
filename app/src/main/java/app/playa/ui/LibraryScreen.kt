@@ -90,6 +90,7 @@ fun LibraryScreen(ui: PlayerUi) {
         // row folds away as the feed is scrolled down; pulling down at the top of the feed (or a
         // tap on a tab) brings the last one back. SYNC isn't offered offline or with ★ on.
         val homeTab by s.homeTab.collectAsState()
+        val tabsBottom = s.homeTabsAt.collectAsState().value == "Bottom"
         val offline by s.offlineOnly.collectAsState()
         val syncShown = !offline && !starredOnly
         val tab = if (homeTab == "Shared" && syncShown) "Shared" else "Playlists"
@@ -113,7 +114,7 @@ fun LibraryScreen(ui: PlayerUi) {
             }
         }
         val shelf: @Composable () -> Unit = {
-            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded, syncShown) { t ->
+            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded, syncShown, tabsBottom) { t ->
                 tick()
                 val open = !(t == tab && expanded)
                 expanded = open
@@ -129,10 +130,11 @@ fun LibraryScreen(ui: PlayerUi) {
             return@Column
         }
         val songs by a.app.songs.collectAsState()
-        shelf()
+        if (!tabsBottom) shelf()
         Box(Modifier.weight(1f).nestedScroll(pull)) {
             LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, feedState)
         }
+        if (tabsBottom) shelf()
     }
 }
 
@@ -344,7 +346,7 @@ private object ImportState {
  */
 @UnstableApi
 @Composable
-private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, syncShown: Boolean, onTab: (String) -> Unit) {
+private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, syncShown: Boolean, bottom: Boolean = false, onTab: (String) -> Unit) {
     val a = LocalActions.current
     val app = a.app
     // Null until the database answers, so the row isn't drawn with only the automatic lists and
@@ -367,7 +369,8 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     val folders by app.settings.folderPlaylists.collectAsState()
     val lib by app.library.library.collectAsState()
     val most by a.dao.mostPlayed(50).collectAsState(emptyList())
-    Column(Modifier.fillMaxWidth()) {
+    // The tabs sit above the feed, or (Settings) at the bottom above the player, their row opening upwards.
+    val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             HomeTab("PLAYLISTS", shelfOpen) { onTab("Playlists") }
             if (syncShown) HomeTab("SYNC", sharedOpen, dot = sharedNew) { onTab("Shared") }
@@ -394,6 +397,9 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 app.settings.setStarredOnly(!starredOnly)
             }.padding(horizontal = 6.dp, vertical = 10.dp))
         }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        if (bottom) Rule() else header()
         im.progress?.let { ImportProgress(it, Modifier.padding(horizontal = 18.dp)) }
         if (shelfOpen) {
             val sorted = remember(lists, sort) {
@@ -446,7 +452,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
             }
         }
         if (sharedOpen) SharedRow()
-        Rule()
+        if (bottom) header() else Rule()
     }
     if (importing) SharedImportPopup { importing = false }
     creating?.let { online ->

@@ -27,13 +27,34 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Lyrics for [t], looked up when the track changes; null while looking or when there are none. */
+/** Where the lyrics of one track are: not asked for yet, being looked for, found, or none. */
+@Stable
+class LyricsLookup {
+    enum class State { Idle, Loading, Found, None }
+    var state by mutableStateOf(State.Idle)
+    var lyrics by mutableStateOf<Lyrics?>(null)
+    /** Found, but marked as an instrumental. */
+    val instrumental get() = lyrics?.instrumental == true
+}
+
+/**
+ * Lyrics for [t]. Nothing is looked up until [want] (the Lyrics button was tapped); while it
+ * stays wanted, each new track is looked up as it starts.
+ */
 @UnstableApi
 @Composable
-fun rememberLyrics(t: Track?): Lyrics? {
+fun rememberLyrics(t: Track?, want: Boolean): LyricsLookup {
     val a = LocalActions.current
-    var l by remember(t?.key) { mutableStateOf<Lyrics?>(null) }
-    LaunchedEffect(t?.key) { l = t?.let { runCatching { a.app.lyrics.find(it) }.getOrNull() } }
+    val l = remember(t?.key) { LyricsLookup() }
+    LaunchedEffect(t?.key, want) {
+        if (!want || t == null || l.state != LyricsLookup.State.Idle) return@LaunchedEffect
+        l.state = LyricsLookup.State.Loading
+        try {
+            val r = runCatching { a.app.lyrics.find(t) }.getOrNull()
+            l.lyrics = r
+            l.state = if (r?.hasText == true) LyricsLookup.State.Found else LyricsLookup.State.None
+        } catch (e: kotlinx.coroutines.CancellationException) { l.state = LyricsLookup.State.Idle; throw e }
+    }
     return l
 }
 

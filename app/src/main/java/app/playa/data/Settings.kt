@@ -143,6 +143,10 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** How the Sync tab (stored as "Shared") orders its lists: "Played", "Added" or "A–Z". */
     val sharedSort = pref(kSharedSort, "Played")
     fun setSharedSort(v: String) = set(kSharedSort, v)
+    private val kTabsAt = stringPreferencesKey("home_tabs_at")
+    /** Where the Home tabs (with sort and ★) sit: "Top", under the title, or "Bottom", above the player. */
+    val homeTabsAt = pref(kTabsAt, "Top")
+    fun setHomeTabsAt(v: String) = set(kTabsAt, v)
     /** Home feed order: "A–Z" (artists) or "Released" (years). */
     val homeSort = pref(kHomeSort, "A–Z")
     fun setHomeSort(v: String) = set(kHomeSort, v)

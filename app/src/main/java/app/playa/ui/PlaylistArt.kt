@@ -236,7 +236,11 @@ private object Tilt : SensorEventListener {
         val ny = ((e.values[1] - 6f) / 4f).coerceIn(-1f, 1f)   // held at a reading angle is the middle
         sx += (nx - sx) * 0.25f; sy += (ny - sy) * 0.25f
         // A phone lying still still reads a little noise: only redraw for a change that shows.
-        if (kotlin.math.abs(sx - x) > 0.004f || kotlin.math.abs(sy - y) > 0.004f) { x = sx; y = sy }
+        if (kotlin.math.abs(sx - x) > 0.004f || kotlin.math.abs(sy - y) > 0.004f) {
+            // A real turn of the phone (not resting-hand drift) keeps the sheens awake like a touch.
+            if (kotlin.math.abs(sx - x) > 0.02f || kotlin.math.abs(sy - y) > 0.02f) Idle.touched()
+            x = sx; y = sy
+        }
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 }

@@ -322,9 +322,17 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     val wave = rememberWave(t)
     // What fills the space above the controls: the art, the queue or the lyrics.
     var view by remember { mutableStateOf("art") }
-    val lyrics = rememberLyrics(t)
-    val lyrical = lyrics?.hasText == true
-    LaunchedEffect(lyrical) { if (!lyrical && view == "lyrics") view = "art" }
+    // Lyrics are looked up only once asked for (and then for each track while they stay wanted).
+    var wantLyrics by remember { mutableStateOf(false) }
+    val look = rememberLyrics(t, wantLyrics)
+    val lyrics = look.lyrics?.takeIf { look.state == LyricsLookup.State.Found }
+    LaunchedEffect(look, look.state, wantLyrics) {
+        when (look.state) {
+            LyricsLookup.State.Found -> if (wantLyrics && view != "queue") view = "lyrics"
+            LyricsLookup.State.None -> if (view == "lyrics") view = "art"
+            else -> {}
+        }
+    }
     var scrub by remember { mutableStateOf<Float?>(null) }
     val sleepOn by a.app.settings.sleepTimer.collectAsState()
     var sleepAsk by remember { mutableStateOf(false) }
@@ -336,11 +344,19 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 CtlButton(Icons.Sharp.KeyboardArrowDown, "Close", 48.dp, 30.dp, P.ink) { onClose() }
                 Text("NOW PLAYING", style = Type.kicker, modifier = Modifier.weight(1f))
-                // Shown only for tracks with words.
-                if (lyrical) Text("LYRICS", style = Type.kicker.copy(color = if (view == "lyrics") P.accent else P.ink),
-                    modifier = Modifier.tap { view = if (view == "lyrics") "art" else "lyrics" }.padding(horizontal = 10.dp, vertical = 14.dp))
+                // Grey while looking and when there are none; a tap then says which.
+                val grey = look.state == LyricsLookup.State.Loading || look.state == LyricsLookup.State.None
+                if (t != null) Text("LYRICS", style = Type.kicker.copy(color = when { view == "lyrics" -> P.accent; grey -> P.graphite.copy(alpha = 0.6f); else -> P.ink }),
+                    modifier = Modifier.tap {
+                        when (look.state) {
+                            LyricsLookup.State.Idle -> wantLyrics = true
+                            LyricsLookup.State.Loading -> { wantLyrics = true; a.snack("Searching lyrics…") }
+                            LyricsLookup.State.None -> a.snack(if (look.instrumental) "Instrumental: no lyrics" else "Lyrics unavailable")
+                            LyricsLookup.State.Found -> if (view == "lyrics") { view = "art"; wantLyrics = false } else { view = "lyrics"; wantLyrics = true }
+                        }
+                    }.padding(horizontal = 10.dp, vertical = 14.dp))
                 CtlButton(if (view == "queue") Icons.Sharp.Image else Icons.AutoMirrored.Sharp.QueueMusic, if (view == "queue") "Show art" else "Show queue", 48.dp, 26.dp,
-                    if (view == "queue") P.accent else P.ink) { view = if (view == "queue") "art" else "queue" }
+                    if (view == "queue") P.accent else P.ink) { view = if (view == "queue") "art" else { wantLyrics = false; "queue" } }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {

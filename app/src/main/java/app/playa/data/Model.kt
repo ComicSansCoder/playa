@@ -181,6 +181,18 @@ interface MusicDao {
         upsertTracks(listOf(new)); rekeyEntries(old, new.key); rekeyPlays(old, new.key); rekeyStars(old, new.key)
         if (old != new.key) deleteTrack(old)
     }
+    /**
+     * A stream that is now on the phone as a file: its playlist entries, stars and listens move to
+     * the file. Playlists that already held the file keep it once. (The stream's own row stays, for
+     * synced playlists that list it.)
+     */
+    @Transaction
+    suspend fun replaceStream(old: String, file: Track) {
+        if (old == file.key) return
+        val lists = playlistsWith(old)
+        upsertTracks(listOf(file)); rekeyEntries(old, file.key); rekeyPlays(old, file.key); rekeyStars(old, file.key)
+        for (id in lists) { val keys = orderedKeys(id); val once = keys.distinct(); if (once.size != keys.size) replaceEntries(id, once) else touch(id) }
+    }
     @Query("SELECT t.*, p.at FROM plays p JOIN tracks t ON t.`key` = p.trackKey ORDER BY p.at DESC LIMIT :n")
     fun history(n: Int): Flow<List<HistoryRow>>
     @Query("SELECT t.*, COUNT(*) AS plays, SUM(p.ms) AS ms FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE p.at >= :since GROUP BY p.trackKey ORDER BY plays DESC, ms DESC LIMIT :n")
@@ -191,7 +203,6 @@ interface MusicDao {
     fun topAlbums(since: Long, n: Int): Flow<List<AlbumCount>>
     @Query("SELECT COALESCE(SUM(ms), 0) FROM plays WHERE at >= :since") fun listenedMs(since: Long): Flow<Long>
     @Query("SELECT COUNT(*) FROM plays WHERE at >= :since") fun playCount(since: Long): Flow<Int>
-    @Query("SELECT DISTINCT (at / 86400000) FROM plays ORDER BY 1 DESC") fun playDays(): Flow<List<Long>>
 
     @Query("SELECT p.id, p.name, p.createdAt, p.online, p.modifiedAt, p.playedAt, (SELECT COUNT(*) FROM playlist_entries e WHERE e.playlistId = p.id) AS count, (SELECT COUNT(*) FROM playlist_entries e WHERE e.playlistId = p.id AND e.trackKey LIKE 'web:%') AS streams, (SELECT COALESCE(SUM(t.durationMs), 0) FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = p.id) AS durationMs FROM playlists p ORDER BY p.name COLLATE NOCASE")
     fun playlists(): Flow<List<PlaylistSummary>>

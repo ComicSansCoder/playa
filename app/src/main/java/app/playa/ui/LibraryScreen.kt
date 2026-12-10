@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,8 +64,8 @@ private val HOME_SORTS = listOf("A–Z", "Released")
  * The library, as one feed: a line of what's waiting, the playlists in a sideways row (tap
  * PLAYLISTS to fold it), then the albums: by artist A–Z or by release year. Complete albums are
  * squares that open in place to show their tracks; everything else follows as tracks, so every
- * file appears. ★ narrows it to starred playlists and albums (starred tracks are in the
- * "Starred tracks" playlist).
+ * file appears. ★ narrows it to starred playlists, then the starred albums and starred tracks,
+ * without artist or year headings.
  */
 @UnstableApi
 @OptIn(ExperimentalFoundationApi::class)
@@ -85,17 +86,34 @@ fun LibraryScreen(ui: PlayerUi) {
             LinearProgressIndicator(progress = { if (n == 0) 0f else d / n.toFloat() }, modifier = Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
             Text("Reading $d of $n new files", style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
         }
-        // PLAYLISTS and SHARED: tabs above the feed, so they stay while it scrolls. The open one's
-        // row folds away as soon as the feed is scrolled; tap a tab to bring it back.
+        // PLAYLISTS and SYNC: tabs above the feed, so they stay while it scrolls. The open one's
+        // row folds away as the feed is scrolled down; pulling down at the top of the feed (or a
+        // tap on a tab) brings the last one back. SYNC isn't offered offline or with ★ on.
         val homeTab by s.homeTab.collectAsState()
-        val tab = if (homeTab == "Shared") "Shared" else "Playlists"
+        val offline by s.offlineOnly.collectAsState()
+        val syncShown = !offline && !starredOnly
+        val tab = if (homeTab == "Shared" && syncShown) "Shared" else "Playlists"
         var expanded by rememberSaveable { mutableStateOf(s.playlistsOpen.value) }
         val feedState = androidx.compose.foundation.lazy.rememberLazyListState()
-        LaunchedEffect(feedState) {
-            androidx.compose.runtime.snapshotFlow { feedState.isScrollInProgress }.collect { if (it) expanded = false }
+        val pullPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
+        val pull = remember(feedState) {
+            object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                var pulled = 0f
+                override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset,
+                                          source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                    if (source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
+                    if (consumed.y < 0f) { pulled = 0f; if (expanded) expanded = false }
+                    else if (available.y > 0f && !feedState.canScrollBackward) {
+                        pulled += available.y
+                        if (pulled > pullPx && !expanded) { pulled = 0f; expanded = true; tick() }
+                    }
+                    return androidx.compose.ui.geometry.Offset.Zero
+                }
+                override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity { pulled = 0f; return androidx.compose.ui.unit.Velocity.Zero }
+            }
         }
         val shelf: @Composable () -> Unit = {
-            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded) { t ->
+            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded, syncShown) { t ->
                 tick()
                 val open = !(t == tab && expanded)
                 expanded = open
@@ -112,7 +130,9 @@ fun LibraryScreen(ui: PlayerUi) {
         }
         val songs by a.app.songs.collectAsState()
         shelf()
-        LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, feedState)
+        Box(Modifier.weight(1f).nestedScroll(pull)) {
+            LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, feedState)
+        }
     }
 }
 
@@ -125,15 +145,34 @@ val SHARED_SORTS = listOf("Played", "Added", "A–Z")
 /** What a group of the feed holds before any album is opened. */
 private class FeedGroup(val albums: List<Album>, val loose: List<Track>)
 
+/** The ★ feed's headings: the starred albums one after another, then the starred tracks and streams. */
+private const val STARRED_TRACKS = "Starred tracks"
+private const val STARRED_ALBUMS = "Starred albums"
+
 private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolean, stars: Set<String>, sort: String): List<Pair<String, FeedGroup>> {
-    val albums = if (starredOnly) all.filter { "al:${it.id}" in stars } else all.filter { !it.partial }
-    val inSquares = HashSet<String>().apply { albums.forEach { al -> al.tracks.forEach { add(it.key) } } }
-    // Starred: only albums (starred tracks have their own playlist).
-    val rest = if (starredOnly) emptyList() else songs.filter { it.key !in inSquares }
     val albumArtist = all.associate { it.id to it.artist }
     fun artistOf(t: Track) = if (t.isOnline) t.artist.replace(TOPIC, "").trim() else if (t.album != null) albumArtist[t.albumId] ?: t.artist else t.artist
     val looseOrder = compareBy<Track> { it.album == null }.thenBy { if (it.year > 0) it.year else 9999 }
         .thenBy { it.album?.lowercase() ?: "" }.thenBy { it.discNo }.thenBy { it.trackNo }.thenBy { it.title.lowercase() }
+    val year = { y: Int -> if (y > 0) y else 9999 }
+    // Starred: no artist or year headings. The starred albums first, in the chosen order (by
+    // artist, or by release) one straight after another, then the starred tracks and streams.
+    if (starredOnly) {
+        val tracks = songs.filter { "t:${it.key}" in stars }
+        val albums = all.filter { "al:${it.id}" in stars }
+        val (t, al) = if (sort == "Released")
+            tracks.sortedWith(compareBy<Track> { year(it.year) }.thenBy { sortName(artistOf(it)) }.then(looseOrder)) to
+                albums.sortedWith(compareBy({ year(it.year) }, { sortName(it.artist) }, { it.name.lowercase() }))
+        else tracks.sortedWith(compareBy<Track> { sortName(artistOf(it)) }.then(looseOrder)) to
+                albums.sortedWith(compareBy({ sortName(it.artist) }, { year(it.year) }, { it.name.lowercase() }))
+        return listOfNotNull(
+            (STARRED_ALBUMS to FeedGroup(al, emptyList())).takeIf { al.isNotEmpty() },
+            (STARRED_TRACKS to FeedGroup(emptyList(), t)).takeIf { t.isNotEmpty() },
+        )
+    }
+    val albums = all.filter { !it.partial }
+    val inSquares = HashSet<String>().apply { albums.forEach { al -> al.tracks.forEach { add(it.key) } } }
+    val rest = songs.filter { it.key !in inSquares }
     return if (sort == "Released") {
         val years = (albums.map { it.year } + rest.map { it.year }).distinct().sortedBy { if (it > 0) it else 99999 }
         val byYearA = albums.groupBy { it.year }; val byYearT = rest.groupBy { it.year }
@@ -173,7 +212,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
         base = withContext(Dispatchers.Default) { feedGroups(all, songs, starredOnly, stars, sort) }
         made = inputs
     }
-    val groups = remember(base, open) {
+    val groups = remember(base, open, starredOnly) {
         base.map { (head, g) ->
             val cells = mutableListOf<Cell>()
             // An open album takes its own line (cover and details), its tracks follow, then the rest of its row.
@@ -186,12 +225,12 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
                     row.filter { it.id != o.id }.takeIf { it.isNotEmpty() }?.let { cells += Cell.Squares(it) }
                 }
             }
-            g.loose.forEachIndexed { i, t -> cells += Cell.Loose(t, g.loose, i, if (sort == "Released") null else head) }
+            g.loose.forEachIndexed { i, t -> cells += Cell.Loose(t, g.loose, i, if (sort == "Released" || starredOnly) null else head) }
             head to cells.toList()
         }
     }
     if (starredOnly && groups.isEmpty()) {
-        Text("No starred albums.", style = Type.deck, modifier = Modifier.padding(18.dp))
+        Text("Nothing starred yet. Tap ◆ beside a track or album to star it.", style = Type.deck, modifier = Modifier.padding(18.dp))
         return
     }
     val toggle: (Album) -> Unit = { al -> open = if (open == al.id) null else al.id }
@@ -202,7 +241,13 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             is Cell.AlbumTrack -> "at:${c.album.id}:${c.index}"
             is Cell.Loose -> "l:$i:${c.track.key}"
         }
-    }, state = state, alwaysHeadings = true, onHeading = if (sort == "Released") null else ({ h -> a.nav.push(Route.ArtistPage(h)) }), railKey = if (sort == "Released") ::railLabel else ::artistLetter) { _, c ->
+    }, state = state, alwaysHeadings = true,
+        onHeading = when {
+            starredOnly -> ({ h -> if (h == STARRED_TRACKS) a.nav.push(Route.AutoPlaylist("starred")) })
+            sort == "Released" -> null
+            else -> ({ h -> a.nav.push(Route.ArtistPage(h)) })
+        },
+        railKey = if (sort == "Released" || starredOnly) ::railLabel else ::artistLetter) { _, c ->
         when (c) {
             is Cell.Squares -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 c.albums.forEach { al -> AlbumSquare(al, Modifier.weight(1f)) { toggle(al) } }
@@ -293,13 +338,13 @@ private object ImportState {
 
 /**
  * Two tabs over the library: PLAYLISTS (every playlist, then the automatic ones, in a sideways
- * row; the order cycles on tap; with ★ on, Starred tracks and the starred playlists) and SHARED
- * (playlists mirrored from Spotify, Apple Music or YouTube). One row shows at a time; tapping
- * the open tab folds it.
+ * row; the order cycles on tap; with ★ on, Starred tracks and the starred playlists) and SYNC
+ * (playlists mirrored from Spotify, Apple Music or YouTube; not shown offline or with ★ on).
+ * One row shows at a time; tapping the open tab folds it, and then neither tab looks chosen.
  */
 @UnstableApi
 @Composable
-private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, onTab: (String) -> Unit) {
+private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, syncShown: Boolean, onTab: (String) -> Unit) {
     val a = LocalActions.current
     val app = a.app
     // Null until the database answers, so the row isn't drawn with only the automatic lists and
@@ -324,8 +369,8 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     val most by a.dao.mostPlayed(50).collectAsState(emptyList())
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            HomeTab("PLAYLISTS", tab == "Playlists", expanded) { onTab("Playlists") }
-            HomeTab("SHARED", tab == "Shared", expanded, dot = sharedNew) { onTab("Shared") }
+            HomeTab("PLAYLISTS", shelfOpen) { onTab("Playlists") }
+            if (syncShown) HomeTab("SYNC", sharedOpen, dot = sharedNew) { onTab("Shared") }
             Spacer(Modifier.weight(1f))
             if (sharedOpen) LinkText("Import") { importing = true }
             if (shelfOpen) MenuButton("New", listOf(
@@ -409,13 +454,13 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     }
 }
 
-/** One of the home tabs: ink and underlined when it's the chosen one, ▾/▸ for open or folded. */
+/** One of the home tabs: ink, underlined and ▾ while its row is open; grey when folded. */
 @Composable
-private fun HomeTab(label: String, chosen: Boolean, expanded: Boolean, dot: Boolean = false, onClick: () -> Unit) {
+private fun HomeTab(label: String, open: Boolean, dot: Boolean = false, onClick: () -> Unit) {
     Column(Modifier.tap(onClick).padding(start = 4.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)) {
-        Text(label + (if (chosen) (if (expanded) " ▾" else " ▸") else "") + (if (dot) " ●" else ""),
-            style = Type.kicker.copy(color = if (chosen) P.ink else P.graphite))
-        Box(Modifier.padding(top = 4.dp).height(2.dp).width(if (chosen) 24.dp else 0.dp).background(P.accent))
+        Text(label + (if (open) " ▾" else "") + (if (dot) " ●" else ""),
+            style = Type.kicker.copy(color = if (open) P.ink else P.graphite))
+        Box(Modifier.padding(top = 4.dp).height(2.dp).width(if (open) 24.dp else 0.dp).background(P.accent))
     }
 }
 
@@ -441,19 +486,7 @@ fun ImportLinks(leading: @Composable () -> Unit = {}) {
     val im = ImportState
     var pasting by remember { mutableStateOf(false) }
 
-    fun importText(text: String, name: String) {
-        im.progress = "Looking up links"
-        app.scope.launch {
-            try {
-                val apple = AppleMusicImport.linkIn(text)
-                val spotify = SharedSync.SPOTIFY.find(text)?.value
-                im.result = if (apple != null) app.appleImport.import(apple, name) { d, n -> im.progress = "Finding songs  $d / $n" }
-                else if (spotify != null) app.shared.importPlaylist(spotify, name, app.settings::prefixed) { d, n -> im.progress = "Finding songs  $d / $n" }
-                else app.newPipeImport.importLinks(text, name.ifBlank { "Imported" }) { d, n -> im.progress = "Looking up links  $d / $n" }
-            } catch (e: Exception) { a.snack(Online.explain(e)) }
-            im.progress = null
-        }
-    }
+    fun importText(text: String, name: String) = startImport(a, text, name) { im.result = it }
     val zip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         im.progress = "Importing"
@@ -490,6 +523,70 @@ fun ImportLinks(leading: @Composable () -> Unit = {}) {
             Text("${r.tracks} tracks" + (if (r.skipped.isEmpty()) "" else " · ${r.skipped.size} not found") + (r.note?.let { " · $it" } ?: ""), style = Type.body)
             if (r.skipped.isNotEmpty()) Text(r.skipped.take(12).joinToString("\n") + if (r.skipped.size > 12) "\n…" else "", style = Type.nameSmall)
         }
+    }
+}
+
+/**
+ * Imports the playlist (or links) in [text] as one of your own playlists, once: Apple Music and
+ * Spotify songs are found, links are read. Progress shows on Home; [done] gets the result.
+ */
+@UnstableApi
+fun startImport(a: Actions, text: String, name: String, done: (ImportResult) -> Unit) {
+    val app = a.app
+    val im = ImportState
+    if (im.progress != null) return a.snack("An import is already running")
+    im.progress = "Looking up links"
+    app.scope.launch {
+        try {
+            val apple = AppleMusicImport.linkIn(text)
+            val spotify = SharedSync.SPOTIFY.find(text)?.value
+            done(if (apple != null) app.appleImport.import(apple, name) { d, n -> im.progress = "Finding songs  $d / $n" }
+            else if (spotify != null) app.shared.importPlaylist(spotify, name, app.settings::prefixed) { d, n -> im.progress = "Finding songs  $d / $n" }
+            else app.newPipeImport.importLinks(text, name.ifBlank { "Imported" }) { d, n -> im.progress = "Looking up links  $d / $n" })
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) { a.snack(Online.explain(e)) }
+        im.progress = null
+    }
+}
+
+private val LINK = Regex("""https?://\S+""")
+
+/**
+ * A link shared to Playa from another app. A Spotify, Apple Music or YouTube playlist can be
+ * synced (kept as it is on the site, in the Sync tab) or imported (a copy of your own, once).
+ * Other links can be imported as a playlist.
+ */
+@UnstableApi
+@Composable
+fun SharePopup(text: String, done: () -> Unit) {
+    val a = LocalActions.current
+    val offline by a.app.settings.offlineOnly.collectAsState()
+    val playlist = remember(text) { SharedSync.tidy(text) }
+    val link = remember(text) { LINK.find(text)?.value }
+    fun imported(r: ImportResult) = a.snack(if (r.playlists == 0) "Nothing found to import"
+        else "Imported ${r.tracks} tracks" + (if (r.skipped.isEmpty()) "" else " · ${r.skipped.size} not found") + (r.note?.let { " · $it" } ?: ""))
+    Popup(done) {
+        Text("SHARED TO PLAYA", style = Type.kicker)
+        Text(playlist?.let { SharedSync.serviceName(it.first) + " playlist" } ?: link ?: text.take(200), style = Type.body, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        when {
+            offline -> Text("Offline only is on: links can't be read.", style = Type.meta)
+            link == null -> Text("There's no link in it.", style = Type.meta)
+            else -> {
+                if (playlist != null) {
+                    Text("Sync keeps it as it is there: songs added or removed on the site follow when you open it. Import makes a copy of your own.", style = Type.meta)
+                    LinkText("Sync") {
+                        done()
+                        a.app.scope.launch {
+                            try { val id = a.app.shared.add(text); a.app.settings.setLastSection("Library"); a.nav.stack.clear(); a.nav.push(Route.SharedPage(id)) }
+                            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { a.snack(e.message ?: "Couldn't add that playlist") }
+                        }
+                    }
+                }
+                LinkText("Import as a playlist") { done(); a.app.settings.setLastSection("Library"); a.nav.stack.clear(); startImport(a, text, "", ::imported) }
+            }
+        }
+        LinkText("Cancel", color = P.graphite) { done() }
     }
 }
 

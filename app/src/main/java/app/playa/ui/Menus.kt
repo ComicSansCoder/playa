@@ -56,7 +56,6 @@ fun selectionItems(): List<Pair<String, () -> Unit>> {
         // Streams you don't own yet: adding them to the library means downloading with Seeker.
         if (picks.any { it.stream || (it.starKey == null && it.playlistId == null) }) add("Add to library" to run { a.addToLibrary(it) })
         if (picks.size == 1 && picks[0].stream && a.streamsInLibrary) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
-        if (picks.size == 1 && picks[0].id.startsWith("t:")) add("Start mix" to run { it.firstOrNull()?.let(a::startMix) })
         add("Tag with MusicBrainz" to run { a.tag(it) })
         if (rows.isNotEmpty() && rows.size == picks.size) add("Remove from playlist" to {
             val byList = rows.groupBy { it.inPlaylist!! }; a.selection.clear()

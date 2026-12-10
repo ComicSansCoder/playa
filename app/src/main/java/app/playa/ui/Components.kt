@@ -273,28 +273,6 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         if (local.isEmpty()) snack("Only files on the phone can be tagged") else nav.push(Route.Tagger(local))
     }
 
-    /**
-     * A mix that starts from [t]: YouTube's radio for it (found on YouTube Music when [t] is a file),
-     * or a stream's related tracks elsewhere. If [t] is playing, the mix replaces what comes next.
-     */
-    fun startMix(t: Track) {
-        if (app.settings.offlineOnly.value) return snack("Offline only is on")
-        if (mixing) return snack("Already finding a mix")
-        snack("Starting a mix…")
-        mixing = true
-        app.scope.launch {
-            try {
-                val mix = withContext(Dispatchers.IO) { Online.mix(t) }.filterNot { it.key == t.key }
-                if (mix.isEmpty()) return@launch snack("No mix found for this track")
-                if (player.currentTrack?.key == t.key) player.replaceUpcoming(mix) else player.playTracks(listOf(t) + mix)
-                snack("Mix: ${mix.size} tracks up next")
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) { snack(Online.explain(e)) } finally { mixing = false }
-        }
-    }
-    /** True while a mix is being looked up (the queue shows it). */
-    var mixing by mutableStateOf(false); private set
-
     /** Plays (or with [download], saves with Playa) a release found by its title on YouTube Music. */
     fun getRelease(r: Release, download: Boolean) {
         if (app.settings.offlineOnly.value) return snack("Offline only is on.")
@@ -430,8 +408,8 @@ sealed interface RowPlace {
     data object Shared : RowPlace
     /** [pos] is the row's place in the stored playlist when the page is sorted differently. */
     data class InPlaylist(val id: Long, val pos: Int = -1) : RowPlace
-    /** A row of the queue: swipes move it ([next], [last]) or take it out ([remove]). */
-    class InQueue(val remove: () -> Unit, val next: () -> Unit, val last: () -> Unit) : RowPlace
+    /** A row of the queue: left to right plays it next ([next]), right to left takes it out ([remove]). */
+    class InQueue(val remove: () -> Unit, val next: () -> Unit) : RowPlace
 }
 
 /** ◇ online only, ◆ on the phone (downloaded), ★ starred. */
@@ -501,7 +479,7 @@ fun TrackRow(
     val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
-    val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next), SwipeAction("Move to end", place.last))
+    val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next))
     else listOf(
         SwipeAction("Play next") { a.playNext(listOf(t)) },
         SwipeAction("Add to queue") { a.enqueue(listOf(t)) },

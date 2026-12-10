@@ -97,13 +97,6 @@ class SharedSync(
         withContext(Dispatchers.IO) { artFile(id).delete() }
     }
 
-    /** Checks every list not checked in the last [olderThanMs], one at a time. */
-    fun refreshStale(olderThanMs: Long) = scope.launch {
-        if (NetGate.offline) return@launch
-        val now = System.currentTimeMillis()
-        dao.sharedListsOnce().filter { now - it.checkedAt > olderThanMs }.forEach { runCatching { sync(it.id) } }
-    }
-
     /**
      * Reads the playlist from its site and makes Playa's copy the same. Throws if the site can't be
      * read (the list keeps what it had, and says why). Null if offline or the list is gone.

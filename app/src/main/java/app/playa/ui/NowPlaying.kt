@@ -162,7 +162,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
             }
             .offset { IntOffset(shift.value.roundToInt(), 0) },
             verticalAlignment = Alignment.CenterVertically) {
-            // Tap the art to pause or play. Everything else is on the + at the right.
+            // Tap the art to pause or play. Everything else is on the + at the right (a ★ when it's starred).
             Box(Modifier.size(52.dp).tap { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.toggle() }, contentAlignment = Alignment.Center) {
                 Artwork(t.artUri, 52.dp)
                 if (ui.buffering && t.isOnline) Box(Modifier.size(52.dp).background(Color(0xAA000000)), contentAlignment = Alignment.Center) { PixelSpinner(Modifier.size(30.dp)) }
@@ -174,7 +174,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 Text(t.title, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(seekPreview?.let { "${fmt(it)} / ${fmt(ui.durationMs)}" } ?: t.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            PlusButton(trackOptions(a, t, full = false), size = 44.dp, iconSize = 26.dp)
+            PlusButton(trackOptions(a, t, full = false), size = 44.dp, iconSize = 26.dp, starred = a.starred(t))
         }
         // Grey-black waveform, bottom-most. Dragging it seeks back or ahead from where it was.
         var startPos by remember { mutableLongStateOf(0L) }
@@ -195,7 +195,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
 
 /**
  * The + menu for the playing track. On the playing bar: add to library (streams), add to a
- * playlist, star (files), start a mix. In the full player also: play again next, add to queue.
+ * playlist, star (files). In the full player also: play again next, add to queue.
  */
 @UnstableApi
 private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit)? = null): List<Pair<String, () -> Unit>> = buildList {
@@ -206,8 +206,6 @@ private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit
     if (local || a.streamsInLibrary) { val key = a.starKey(t); add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) }) }
     if (t.isOnline) add("Copy link" to { a.copyLink(t) })
     if (!local && a.streamsInLibrary) add("Rename" to { a.renaming = t })
-    // A new mix from what's playing: replaces what comes next.
-    add("Start mix" to { a.startMix(t) })
     if (full) {
         add("Play again next" to { a.playNext(listOf(t)) })
         add("Add to queue" to { a.enqueue(listOf(t)) })
@@ -364,7 +362,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                     }
                     if (t != null) {
                         // One + for everything: tap for the menu, or hold and slide to an option.
-                        PlusButton(trackOptions(a, t, full = true, sleep = if (sleepOn) ({ sleepAsk = true }) else null))
+                        PlusButton(trackOptions(a, t, full = true, sleep = if (sleepOn) ({ sleepAsk = true }) else null), starred = a.starred(t))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -458,10 +456,6 @@ private fun QueueList(ui: PlayerUi) {
                                 a.snack("Playing next")
                             }
                         },
-                        last = {
-                            val at = index; val end = ui.p.mediaItemCount - 1
-                            if (at < end && at != ui.p.currentMediaItemIndex) { ui.p.moveMediaItem(at, end); a.snack("Moved to the end") }
-                        },
                     ),
                     onTap = { if (index < ui.p.mediaItemCount) { ui.p.seekTo(index, 0); ui.p.play() } },
                     trailing = {
@@ -481,13 +475,6 @@ private fun QueueList(ui: PlayerUi) {
                             Text("≡", style = Type.nameBig.copy(color = if (lifted) P.accent else P.graphite))
                         }
                     })
-            }
-        }
-        // A mix being looked up: its tracks arrive here when found.
-        if (a.mixing) item(key = "mixing") {
-            Row(Modifier.fillMaxWidth().padding(start = 18.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                PixelSpinner(Modifier.size(22.dp), P.accent)
-                Text("Finding the mix…", style = Type.nameSmall, modifier = Modifier.padding(start = 14.dp))
             }
         }
     }

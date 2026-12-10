@@ -35,6 +35,9 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
 
 ## Using it
 - **Offline only** (Settings) blocks every network request; the Search tab disappears.
+- **Sharing to Playa**: share a Spotify, Apple Music or YouTube playlist link to Playa and choose
+  **Sync** (kept as it is on the site, in the Sync tab on Home, checked when opened) or **Import**
+  (a copy of your own). Other links can be imported as a playlist.
 - **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then Playlists →
   Import from NewPipe and pick the zip. Bookmarked remote playlists are fetched too (when online).
 - **Downloads** go to `Music/Playa`, M4A where available so they can be tagged.

@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -46,14 +47,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.playa.R
 
-/** True black so an OLED screen leaves its pixels off. Settings sits on dark grey to stand apart. */
+/**
+ * The colours of the moment. Dark: true black so an OLED screen leaves its pixels off. Light:
+ * warm paper and near-black ink. Settings sits on a slightly different ground to stand apart.
+ */
 object P {
+    var light by mutableStateOf(false); private set
     var paper by mutableStateOf(Color(0xFF000000))
-    val ink = Color(0xFFEDEBE6)
-    val graphite = Color(0xFFA8A6A0)
-    val hairline = Color(0xFF3A3A38)
-    val scrim = Color(0xDD000000)
+    var ink by mutableStateOf(Color(0xFFEDEBE6)); private set
+    var graphite by mutableStateOf(Color(0xFFA8A6A0)); private set
+    var hairline by mutableStateOf(Color(0xFF3A3A38)); private set
+    var scrim by mutableStateOf(Color(0xDD000000)); private set
+    /** Pop-ups and the playing bar. */
+    var card by mutableStateOf(Color.Black); private set
+    /** Menus, and the ground of something raised (a row being dragged, a message). */
+    var raised by mutableStateOf(Color(0xFF2B2B2A)); private set
+    var lifted by mutableStateOf(Color(0xFF1A1A1A)); private set
+    /** Words and ticks on the accent colour. */
+    var onAccent by mutableStateOf(Color.Black); private set
+    /** Controls that are off (shuffle, repeat). */
+    var off by mutableStateOf(Color(0xFF6A6A68)); private set
     var accent by mutableStateOf(Color(0xFFE8877F))
+
+    fun use(light: Boolean) {
+        this.light = light
+        if (light) {
+            ink = Color(0xFF1C1B19); graphite = Color(0xFF5F5D58); hairline = Color(0xFFD3D0C9); scrim = Color(0x88000000)
+            card = Color(0xFFFFFFFF); raised = Color(0xFFE6E3DC); lifted = Color(0xFFEDEAE3); onAccent = Color.White; off = Color(0xFFAAA7A0)
+        } else {
+            ink = Color(0xFFEDEBE6); graphite = Color(0xFFA8A6A0); hairline = Color(0xFF3A3A38); scrim = Color(0xDD000000)
+            card = Color.Black; raised = Color(0xFF2B2B2A); lifted = Color(0xFF1A1A1A); onAccent = Color.Black; off = Color(0xFF6A6A68)
+        }
+    }
 }
 
 /** Accent colours offered in Settings (Snoopy's dark-theme set). */
@@ -61,6 +86,50 @@ val ACCENTS: Map<String, Color> = linkedMapOf(
     "red" to Color(0xFFE8877F), "blue" to Color(0xFF8AB4F8), "green" to Color(0xFF81C995),
     "purple" to Color(0xFFC3A6F0), "orange" to Color(0xFFF2A35E), "pink" to Color(0xFFF48FB1),
 )
+/** The same accents, deep enough to read on light paper. */
+val ACCENTS_LIGHT: Map<String, Color> = linkedMapOf(
+    "red" to Color(0xFFB23B32), "blue" to Color(0xFF1F5FBF), "green" to Color(0xFF2A7A46),
+    "purple" to Color(0xFF6E45B5), "orange" to Color(0xFFB35A0E), "pink" to Color(0xFFB0306A),
+)
+
+/**
+ * Night light: everything drawn in shades of the light of a [kelvin] lamp (1,000 K is candle-deep
+ * orange), by brightness, so nothing disappears. Applied to the whole screen and to pop-ups.
+ */
+object Night {
+    /** Colour temperature while on; 0 when off. */
+    var kelvin by mutableIntStateOf(0)
+
+    /** RGB (0–1) of a black body at [k] kelvin (Tanner Helland's fit). */
+    fun rgb(k: Int): Triple<Float, Float, Float> {
+        val t = k / 100.0
+        val r = if (t <= 66) 255.0 else 329.698727446 * Math.pow(t - 60, -0.1332047592)
+        val g = if (t <= 66) 99.4708025861 * kotlin.math.ln(t) - 161.1195681661 else 288.1221695283 * Math.pow(t - 60, -0.0755148492)
+        val b = if (t >= 66) 255.0 else if (t <= 19) 0.0 else 138.5177312231 * kotlin.math.ln(t - 10) - 305.0447927307
+        fun c(v: Double) = (v.coerceIn(0.0, 255.0) / 255.0).toFloat()
+        return Triple(c(r), c(g), c(b))
+    }
+
+    fun filter(k: Int): android.graphics.RenderEffect {
+        val (r, g, b) = rgb(k)
+        // Brightness (Rec. 601) times the lamp's colour, on every channel.
+        val l = floatArrayOf(0.299f, 0.587f, 0.114f)
+        val m = android.graphics.ColorMatrix(floatArrayOf(
+            l[0] * r, l[1] * r, l[2] * r, 0f, 0f,
+            l[0] * g, l[1] * g, l[2] * g, 0f, 0f,
+            l[0] * b, l[1] * b, l[2] * b, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        ))
+        return android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(m))
+    }
+}
+
+/** Puts the night light over everything drawn inside (when it's on). */
+fun Modifier.nightLight(): Modifier = composed {
+    val k = Night.kelvin
+    val fx = remember(k) { if (k > 0) Night.filter(k).asComposeRenderEffect() else null }
+    if (fx == null) this else graphicsLayer { renderEffect = fx }
+}
 
 @OptIn(ExperimentalTextApi::class)
 private fun serif(w: Int, italic: Boolean = false) = Font(
@@ -92,18 +161,24 @@ private val Square = androidx.compose.foundation.shape.CutCornerShape(0.dp)
 private val Sharp = Shapes(Square, Square, Square, Square, Square)
 
 @Composable
-fun PlayaTheme(accent: String, settings: Boolean, content: @Composable () -> Unit) {
-    val target = ACCENTS[accent] ?: ACCENTS.getValue("red")
-    val a = target
-    val paper = if (settings) Color(0xFF141414) else Color.Black
+fun PlayaTheme(accent: String, settings: Boolean, light: Boolean = false, content: @Composable () -> Unit) {
+    P.use(light)
+    val a = (if (light) ACCENTS_LIGHT[accent] ?: ACCENTS_LIGHT.getValue("red") else ACCENTS[accent] ?: ACCENTS.getValue("red"))
+    val ground = if (light) Color(0xFFF7F5F0) else Color.Black
+    val paper = if (settings) (if (light) Color(0xFFEDEAE3) else Color(0xFF141414)) else ground
     P.accent = a; P.paper = paper
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = (if (light) lightColorScheme(
+            primary = a, onPrimary = P.onAccent, secondary = a, background = ground, surface = ground,
+            onSurface = P.ink, onBackground = P.ink, surfaceVariant = ground, onSurfaceVariant = P.graphite,
+            outline = P.hairline, outlineVariant = P.hairline, surfaceContainer = P.card,
+            surfaceContainerHigh = P.lifted, surfaceContainerHighest = P.raised, surfaceContainerLow = ground,
+        ) else darkColorScheme(
             primary = a, onPrimary = Color.Black, secondary = a, background = Color.Black, surface = Color.Black,
             onSurface = P.ink, onBackground = P.ink, surfaceVariant = Color.Black, onSurfaceVariant = P.graphite,
             outline = P.hairline, outlineVariant = P.hairline, surfaceContainer = Color.Black,
             surfaceContainerHigh = Color(0xFF0E0E0E), surfaceContainerHighest = Color(0xFF141414), surfaceContainerLow = Color.Black,
-        ),
+        )),
         shapes = Sharp,
         typography = Typography(bodyLarge = Type.body, bodyMedium = Type.body, labelLarge = Type.action, labelSmall = Type.meta),
     ) { CompositionLocalProvider(LocalContentColor provides P.ink, content = content) }
@@ -169,7 +244,7 @@ fun Switcher(options: List<String>, selected: String, modifier: Modifier = Modif
         Row(Modifier.border(1.dp, P.hairline)) {
             options.forEach { o ->
                 val on = o == selected
-                Text(o, style = Type.action.copy(color = if (on) Color.Black else P.graphite), maxLines = 1,
+                Text(o, style = Type.action.copy(color = if (on) P.onAccent else P.graphite), maxLines = 1,
                     modifier = Modifier.background(if (on) P.accent else Color.Transparent).tap { onSelect(o) }.padding(horizontal = 12.dp, vertical = 7.dp))
             }
         }
@@ -220,7 +295,7 @@ fun Check(checked: Boolean, onChange: (Boolean) -> Unit) {
     val fill = if (checked) P.accent else Color.Transparent
     Box(Modifier.clickable(remember { MutableInteractionSource() }, ripple(bounded = false)) { onChange(!checked) }.padding(10.dp)) {
         Box(Modifier.size(20.dp).border(1.5.dp, if (checked) P.accent else P.graphite).background(fill), contentAlignment = Alignment.Center) {
-            if (checked) Text("✓", style = Type.meta.copy(color = Color.Black))
+            if (checked) Text("✓", style = Type.meta.copy(color = P.onAccent))
         }
     }
 }
@@ -246,14 +321,14 @@ fun Popup(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
         val shown = remember { Animatable(0f) }
         LaunchedEffect(Unit) { shown.animateTo(1f, Motion.enter()) }
         Box(
-            Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }.background(P.scrim).imePadding()
+            Modifier.fillMaxSize().nightLight().graphicsLayer { alpha = shown.value }.background(P.scrim).imePadding()
                 .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 Modifier.padding(20.dp).fillMaxWidth()
                     .graphicsLayer { val s = 0.92f + 0.08f * shown.value; scaleX = s; scaleY = s }
-                    .background(Color.Black).border(0.5.dp, P.hairline)
+                    .background(P.card).border(0.5.dp, P.hairline)
                     .clickable(remember { MutableInteractionSource() }, null) {}.padding(18.dp),
                 content = content,
             )

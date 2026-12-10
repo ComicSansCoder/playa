@@ -4,10 +4,91 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Playlists (and stars) as a JSON file, so they survive reinstalling Playa or a new phone.
- * Each track keeps its address and its tags, so files that moved can be found again by name.
+ * Playa's data as a JSON file, so it survives reinstalling Playa or a new phone: playlists, stars,
+ * synced playlists (as links), listening history, renamed streams, and the settings. Each track
+ * keeps its address and its tags, so files that moved can be found again by name. With a
+ * password the file is sealed (AES-256-GCM, the key made from the password with PBKDF2); without
+ * one it's plain JSON. Keys for Spotify and Apple Music are never in it.
  */
 object Backup {
+    class NeedsPassword : Exception("This backup is locked with a password")
+    class WrongPassword : Exception("That password doesn't open this backup")
+
+    private fun trackJson(t: Track) = JSONObject().put("key", t.key).put("uri", t.uri).put("title", t.title).put("artist", t.artist).put("album", t.album ?: "")
+        .put("durationMs", t.durationMs).put("artUri", t.artUri ?: "").put("folder", t.folder ?: "").put("albumId", t.albumId)
+        .put("year", t.year).put("trackNo", t.trackNo).put("discNo", t.discNo)
+
+    private fun trackOf(t: JSONObject): Track? {
+        val key = t.getString("key"); val uri = t.getString("uri")
+        if (!sane(key, uri)) return null
+        val art = t.optString("artUri").takeIf { a -> a.startsWith("https://") || a.startsWith("http://") || a == uri }
+        return Track(key, uri, t.optString("title").take(500), t.optString("artist").take(500), t.optString("album").ifEmpty { null }?.take(500),
+            t.optLong("durationMs"), art, t.optString("folder").ifEmpty { null }, t.optLong("albumId"),
+            t.optInt("year"), 0, t.optInt("trackNo"), t.optInt("discNo"))
+    }
+
+    /** Everything, as a file's text; sealed with [password] when it isn't blank. */
+    suspend fun exportAll(dao: MusicDao, settings: Settings, password: String?): String {
+        val o = JSONObject(export(dao))
+        val plays = JSONArray(); dao.allPlays().forEach { plays.put(JSONArray().put(it.trackKey).put(it.at).put(it.ms)) }
+        val played = JSONArray(); dao.playedTracks().forEach { played.put(trackJson(it)) }
+        val renames = JSONArray(); dao.allRenames().forEach { renames.put(JSONObject().put("key", it.key).put("title", it.title).put("artist", it.artist)) }
+        o.put("version", 2).put("plays", plays).put("playedTracks", played).put("renames", renames).put("settings", settings.exportJson())
+        val text = o.toString()
+        return if (password.isNullOrEmpty()) o.toString(2) else seal(text, password)
+    }
+
+    /** What a restore brought back. */
+    data class Restored(val playlists: Int, val skipped: Int, val plays: Int, val settings: Int)
+
+    /** Restores from a file's [text] ([password] if it's sealed). */
+    suspend fun importAll(dao: MusicDao, settings: Settings, text: String, password: String?, withSettings: Boolean, relink: (Track) -> Track): Restored {
+        val outer = JSONObject(text)
+        val json = if (outer.optBoolean("sealed")) open(outer, password ?: throw NeedsPassword()) else text
+        val (added, skipped) = import(dao, json, relink)
+        val o = JSONObject(json)
+        var plays = 0
+        o.optJSONArray("playedTracks")?.let { a -> dao.upsertTracks((0 until a.length()).mapNotNull { trackOf(a.getJSONObject(it)) }.map(relink)) }
+        o.optJSONArray("plays")?.let { a ->
+            val have = dao.allPlays().mapTo(HashSet()) { it.trackKey to it.at }
+            val known = dao.playedTracks().mapTo(HashSet()) { it.key }
+            val fresh = (0 until a.length()).mapNotNull { i -> a.optJSONArray(i)?.let { e -> Play(trackKey = e.getString(0), at = e.getLong(1), ms = e.getLong(2)) } }
+                .filter { (it.trackKey to it.at) !in have && it.trackKey in known }
+            fresh.chunked(500).forEach { dao.insertPlays(it) }
+            plays = fresh.size
+        }
+        o.optJSONArray("renames")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("key").startsWith("web:") }
+            .forEach { dao.putRename(Rename(it.getString("key"), it.optString("title").take(500), it.optString("artist").take(500))) } }
+        val n = if (withSettings) o.optJSONObject("settings")?.let { settings.importJson(it) } ?: 0 else 0
+        return Restored(added, skipped, plays, n)
+    }
+
+    private const val ROUNDS = 210_000
+    private fun keyFrom(password: String, salt: ByteArray): javax.crypto.SecretKey {
+        val f = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val k = f.generateSecret(javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, ROUNDS, 256)).encoded
+        return javax.crypto.spec.SecretKeySpec(k, "AES")
+    }
+    private val b64 = java.util.Base64.getEncoder(); private val unb64 = java.util.Base64.getDecoder()
+
+    fun seal(text: String, password: String): String {
+        val rnd = java.security.SecureRandom()
+        val salt = ByteArray(16).also(rnd::nextBytes); val iv = ByteArray(12).also(rnd::nextBytes)
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, keyFrom(password, salt), javax.crypto.spec.GCMParameterSpec(128, iv))
+        val data = c.doFinal(text.toByteArray(Charsets.UTF_8))
+        return JSONObject().put("app", "Playa").put("sealed", true).put("rounds", ROUNDS)
+            .put("salt", b64.encodeToString(salt)).put("iv", b64.encodeToString(iv)).put("data", b64.encodeToString(data)).toString()
+    }
+
+    fun open(o: JSONObject, password: String): String {
+        require(o.optString("app") == "Playa") { "That isn't a Playa backup" }
+        val salt = unb64.decode(o.getString("salt")); val iv = unb64.decode(o.getString("iv")); val data = unb64.decode(o.getString("data"))
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, keyFrom(password, salt), javax.crypto.spec.GCMParameterSpec(128, iv))
+        return try { String(c.doFinal(data), Charsets.UTF_8) } catch (e: javax.crypto.AEADBadTagException) { throw WrongPassword() }
+    }
+
     suspend fun export(dao: MusicDao): String {
         val stars = dao.starKeysOnce().toSet()
         val lists = JSONArray()

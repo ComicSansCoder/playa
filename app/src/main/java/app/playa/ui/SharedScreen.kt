@@ -61,7 +61,7 @@ fun SharedArt(list: SharedList, modifier: Modifier = Modifier, showMark: Boolean
     val bmp by produceState<ImageBitmap?>(null, list.id, list.art, list.checkedAt) {
         value = withContext(Dispatchers.IO) { if (file.exists()) BitmapFactory.decodeFile(file.path)?.asImageBitmap() else null }
     }
-    Box(modifier.background(Color.Black).then(if (list.id in busy) sweep() else Modifier)) {
+    Box(modifier.background(P.card).then(if (list.id in busy) sweep() else Modifier)) {
         val pic = bmp ?: remember(list.id) { Dither.generated(list.id * 7919L + 17).asImageBitmap() }
         Image(pic, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.None)
         if (showMark) Text(mark(list.service), style = Type.kicker.copy(fontSize = 9.sp, color = P.ink),
@@ -226,8 +226,13 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                 artContent = { SharedArt(l, Modifier.fillMaxSize()) }) {
                 Text(if (checking) (if (l.checkedAt == 0L) "Reading the playlist…" else "Checking for changes…") else run { now; ago(l.checkedAt) },
                     style = Type.meta.copy(color = if (checking) P.accent else P.graphite), modifier = Modifier.weight(1f).padding(vertical = 10.dp))
+                val autoDl = "sh:$id" in a.app.settings.autoDownload.collectAsState().value
                 MoreButton(listOfNotNull(
                     ("Check now" to { check(true) }).takeIf { !checking },
+                    (if (autoDl) "Stop downloading new tracks" else "Download new tracks") to {
+                        a.app.settings.setAutoDownload("sh:$id", !autoDl)
+                        a.snack(if (autoDl) "New tracks won't be downloaded" else "Downloading its songs with Playa")
+                    },
                     "Copy link" to {
                         ctx.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText(l.name, l.url))
                         a.snack("Link copied")

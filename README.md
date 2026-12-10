@@ -38,6 +38,15 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
 - **Sharing to Playa**: share a Spotify, Apple Music or YouTube playlist link to Playa and choose
   **Sync** (kept as it is on the site, in the Sync tab on Home, checked when opened) or **Import**
   (a copy of your own). Other links can be imported as a playlist.
+- **Quick settings** (the sliders button left of search): offline, Light / Dark / Night, streams in
+  the library, and Import, Equaliser and Sleep timer. Night light draws everything in the warm
+  light of a 1,000 K lamp (adjustable), always on, or on a routine (Settings → Look).
+- **Adding to playlists** (swipe a row right to left, or "Add to playlist") opens the PLAYLISTS
+  row: ✓ marks playlists that already hold it; tap to add, tap a ✓ to take it out.
+- **Android Auto**: Playlists, Starred, Most played, Albums and Sync can be browsed in the car.
+  Debug builds: `adb shell am broadcast -a app.playa.DEBUG_AUTO` logs that tree (tag PlayaAuto).
+- **Backup** (Settings → Backup): playlists, stars, Sync, history and settings in one file,
+  optionally locked with a password (AES-256-GCM). Spotify/Apple keys are never included.
 - **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then Playlists →
   Import from NewPipe and pick the zip. Bookmarked remote playlists are fetched too (when online).
 - **Downloads** go to `Music/Playa`, M4A where available so they can be tagged.

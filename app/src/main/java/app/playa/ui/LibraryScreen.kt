@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,7 +115,7 @@ fun LibraryScreen(ui: PlayerUi) {
             }
         }
         val shelf: @Composable () -> Unit = {
-            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded, syncShown, tabsBottom) { t ->
+            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded, syncShown, tabsBottom, picking = a.addToPlaylist) { t ->
                 tick()
                 val open = !(t == tab && expanded)
                 expanded = open
@@ -343,25 +344,36 @@ private object ImportState {
  * row; the order cycles on tap; with ★ on, Starred tracks and the starred playlists) and SYNC
  * (playlists mirrored from Spotify, Apple Music or YouTube; not shown offline or with ★ on).
  * One row shows at a time; tapping the open tab folds it, and then neither tab looks chosen.
+ *
+ * Adding to playlists ([picking], from a swipe or "Add to playlist") opens the PLAYLISTS row in
+ * its place: ✓ on the playlists that already hold it, tap to add, tap a ✓ to take it out. Sort and
+ * New work as usual; Sync, ★ and the automatic lists wait until Done. Streams you don't own can
+ * go only into online playlists (library ones are dimmed), and can be downloaded from here.
  */
 @UnstableApi
 @Composable
-private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, syncShown: Boolean, bottom: Boolean = false, onTab: (String) -> Unit) {
+private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, syncShown: Boolean, bottom: Boolean = false,
+                      picking: List<Track>? = null, onTab: (String) -> Unit) {
     val a = LocalActions.current
     val app = a.app
     // Null until the database answers, so the row isn't drawn with only the automatic lists and
     // then left scrolled sideways when the playlists arrive in front of them.
     val loaded by a.dao.playlists().collectAsState(null)
     val all = loaded ?: emptyList()
-    val lists = if (starredOnly) all.filter { "pl:${it.id}" in a.stars } else all
+    val pickTracks = remember(picking) { picking?.map(a::localOf)?.distinctBy { it.key } }
+    val pickKeys = remember(pickTracks) { pickTracks?.map { it.key } }
+    val needsOnline = pickTracks?.any { it.isOnline } == true
+    val holding by remember(pickKeys) { if (pickKeys != null) a.dao.holding(pickKeys) else kotlinx.coroutines.flow.flowOf(emptyList()) }.collectAsState(emptyList())
+    val held = remember(holding) { holding.associate { it.playlistId to it.n } }
+    val lists = if (starredOnly && pickTracks == null) all.filter { "pl:${it.id}" in a.stars } else all
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var creating by remember { mutableStateOf<Boolean?>(null) }   // online or not
     var newMenu by remember { mutableStateOf(false) }
     val im = ImportState
-    val shelfOpen = expanded && tab == "Playlists"
-    val sharedOpen = expanded && tab == "Shared"
+    val shelfOpen = pickTracks != null || expanded && tab == "Playlists"
+    val sharedOpen = pickTracks == null && expanded && tab == "Shared"
     var importing by remember { mutableStateOf(false) }
     val sharedLists by a.dao.sharedLists().collectAsState(emptyList())
     val sharedNew = sharedLists.any { it.fresh > 0 }
@@ -369,14 +381,16 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     val folders by app.settings.folderPlaylists.collectAsState()
     val lib by app.library.library.collectAsState()
     val most by a.dao.mostPlayed(50).collectAsState(emptyList())
-    // The tabs sit above the feed, or (Settings) at the bottom above the player, their row opening upwards.
+    // The tabs sit above the feed, or (Settings) at the bottom above the player.
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            HomeTab("PLAYLISTS", shelfOpen) { onTab("Playlists") }
-            if (syncShown) HomeTab("SYNC", sharedOpen, dot = sharedNew) { onTab("Shared") }
+            HomeTab("PLAYLISTS", shelfOpen) { if (pickTracks == null) onTab("Playlists") }
+            if (syncShown) HomeTab("SYNC", sharedOpen, dot = sharedNew, dim = pickTracks != null) {
+                if (pickTracks != null) a.snack("Finish adding to playlists first") else onTab("Shared")
+            }
             Spacer(Modifier.weight(1f))
             if (sharedOpen) LinkText("Import") { importing = true }
-            if (shelfOpen) MenuButton("New", listOf(
+            if (shelfOpen) MenuButton("New", if (needsOnline) listOf("◇ Online playlist" to { creating = true }) else listOf(
                     "◆ Library playlist" to { creating = false },
                     "◇ Online playlist" to { creating = true },
                 ))
@@ -392,14 +406,16 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
                 setSort(sorts[(sorts.indexOf(now) + 1) % sorts.size])
             }.padding(start = 8.dp, end = 4.dp, top = 10.dp, bottom = 10.dp))
-            Text(if (starredOnly) "★" else "☆", style = Type.body.copy(color = if (starredOnly) P.accent else P.graphite, fontSize = 18.sp), modifier = Modifier.tap {
+            if (pickTracks == null) Text(if (starredOnly) "★" else "☆", style = Type.body.copy(color = if (starredOnly) P.accent else P.graphite, fontSize = 18.sp), modifier = Modifier.tap {
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
                 app.settings.setStarredOnly(!starredOnly)
             }.padding(horizontal = 6.dp, vertical = 10.dp))
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        if (bottom) Rule() else header()
+        // At the bottom the tabs (with sort and ★) still sit above the row they open.
+        if (bottom) Rule()
+        header()
         im.progress?.let { ImportProgress(it, Modifier.padding(horizontal = 18.dp)) }
         if (shelfOpen) {
             val sorted = remember(lists, sort) {
@@ -444,28 +460,87 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                         Pick("auto:discover", "Discover", { emptyList() }, listKey = "auto:discover"), Route.Releases, run = { a.discoverMix() }),
                 )
             }
-            val withExtra = tiles + extra
+            // While adding, only your own playlists (the automatic ones fill themselves).
+            val withExtra = if (pickTracks != null) tiles else tiles + extra
             // Pinned ones first, whatever the order.
             val ordered = withExtra.filter { it.key in pinned } + withExtra.filterNot { it.key in pinned }
             if (loaded != null) LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(ordered, key = { it.key }) { t -> PlaylistSquare(t, t.key in pinned, Modifier.width(112.dp)) }
+                items(ordered, key = { it.key }) { t ->
+                    if (pickTracks == null || pickKeys == null) PlaylistSquare(t, t.key in pinned, Modifier.width(112.dp))
+                    else {
+                        val id = t.pick?.playlistId ?: 0L
+                        val n = held[id] ?: 0
+                        val full = n >= pickKeys.size
+                        val allowed = !needsOnline || t.kind == "online"
+                        PlaylistSquare(t, t.key in pinned, Modifier.width(112.dp), picked = n to pickKeys.size, enabled = allowed) {
+                            if (!allowed) return@PlaylistSquare a.snack("Streams go only into online playlists")
+                            haptic.performHapticFeedback(if (full) androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff else androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOn)
+                            scope.launch {
+                                if (full) { a.dao.removeKeys(id, pickKeys); a.snack("Removed from ${t.name}") }
+                                else a.snack(addedMessage(pickTracks.size, a.dao.append(id, pickTracks), t.name))
+                            }
+                        }
+                    }
+                }
             }
+            if (pickTracks != null) PickingBar(pickTracks) { a.addToPlaylist = null }
         }
         if (sharedOpen) SharedRow()
-        if (bottom) header() else Rule()
+        if (!bottom) Rule()
     }
     if (importing) SharedImportPopup { importing = false }
     creating?.let { online ->
-        NamePopup(if (online) "NEW ONLINE PLAYLIST" else "NEW LIBRARY PLAYLIST", app.settings.playlistPrefix.value) { n -> creating = null; if (n != null) scope.launch { a.dao.createWith(app.settings.prefixed(n), emptyList(), online = online) } }
+        NamePopup(if (online) "NEW ONLINE PLAYLIST" else "NEW LIBRARY PLAYLIST", app.settings.playlistPrefix.value) { n -> creating = null
+            if (n != null) scope.launch {
+                val name = app.settings.prefixed(n)
+                a.dao.createWith(name, pickTracks ?: emptyList(), online = online)
+                if (pickTracks != null) a.snack("Added to $name")
+            }
+        }
+    }
+}
+
+/** Under the row while adding: what's being added, downloading streams, and Done. */
+@UnstableApi
+@Composable
+private fun PickingBar(tracks: List<Track>, done: () -> Unit) {
+    val a = LocalActions.current
+    val streams = tracks.filter { it.isOnline }
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(if (streams.size == tracks.size) "TO LIBRARY" else "ADDING", style = Type.kicker.copy(color = P.accent, fontSize = 11.sp), maxLines = 1)
+            Text(if (tracks.size == 1) tracks[0].title else "${tracks.size} tracks", style = Type.nameSmall.copy(color = P.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (streams.isNotEmpty()) {
+            LinkText("Playa") { done(); a.downloadInApp(streams) }
+            LinkText("Seeker") { done(); a.soulseek(streams) }
+        }
+        LinkText("Done", color = P.graphite) { done() }
+    }
+}
+
+/**
+ * Adding to playlists from anywhere but Home: the PLAYLISTS row opens docked above the player,
+ * the same row as on Home.
+ */
+@UnstableApi
+@Composable
+fun PickShelf() {
+    val a = LocalActions.current
+    val s = a.app.settings
+    val picking = a.addToPlaylist ?: return
+    Column(Modifier.fillMaxWidth().background(P.paper)) {
+        HomeShelf(s.playlistSort.collectAsState().value, s.homeSort.collectAsState().value, false, "Playlists", true,
+            syncShown = !s.offlineOnly.collectAsState().value, bottom = true, picking = picking) { }
     }
 }
 
 /** One of the home tabs: ink, underlined and ▾ while its row is open; grey when folded. */
 @Composable
-private fun HomeTab(label: String, open: Boolean, dot: Boolean = false, onClick: () -> Unit) {
+private fun HomeTab(label: String, open: Boolean, dot: Boolean = false, dim: Boolean = false, onClick: () -> Unit) {
     Column(Modifier.tap(onClick).padding(start = 4.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)) {
         Text(label + (if (open) " ▾" else "") + (if (dot) " ●" else ""),
-            style = Type.kicker.copy(color = if (open) P.ink else P.graphite))
+            style = Type.kicker.copy(color = when { dim -> P.hairline; open -> P.ink; else -> P.graphite }))
         Box(Modifier.padding(top = 4.dp).height(2.dp).width(if (open) 24.dp else 0.dp).background(P.accent))
     }
 }
@@ -601,23 +676,30 @@ val AUTO_LISTS = listOf("most" to "Most played", "starred" to "Starred tracks")
 
 @UnstableApi
 @Composable
-private fun PlaylistSquare(t: ListTile, pinned: Boolean, modifier: Modifier) {
+private fun PlaylistSquare(t: ListTile, pinned: Boolean, modifier: Modifier,
+                           /** While adding: (how many of what's being added it holds, of how many); tap runs [onPick]. */
+                           picked: Pair<Int, Int>? = null, enabled: Boolean = true, onPick: (() -> Unit)? = null) {
     val a = LocalActions.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val selected = t.pick != null && a.selection.has(t.pick.id)
-    Column(modifier.tapOrHold(
+    Column((if (onPick != null) modifier.graphicsLayer { alpha = if (enabled) 1f else 0.35f }.tap(onPick) else modifier.tapOrHold(
         onTap = { if (a.selection.active && t.pick != null) a.selection.toggle(t.pick) else t.run?.invoke() ?: a.nav.push(t.open) },
-        onHold = { if (t.pick != null) { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); a.selection.toggle(t.pick) } })) {
+        onHold = { if (t.pick != null) { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); a.selection.toggle(t.pick) } }))) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             PlaylistArt(t.key, t.name, t.kind, Modifier.fillMaxSize())
             val starred = t.pick?.starKey?.let { it in a.stars } == true
-            if (t.kind != "auto") Text(if (starred) "★" else if (t.local) "◆" else "◇", style = Type.body.copy(color = if (starred) P.accent else P.ink, fontSize = 13.sp),
+            if (t.kind != "auto") Text(if (starred) "★" else if (t.local) "◆" else "◇", style = Type.body.copy(color = if (starred) P.accent else androidx.compose.ui.graphics.Color(0xFFEDEBE6), fontSize = 13.sp),
                 modifier = Modifier.align(Alignment.TopEnd).background(androidx.compose.ui.graphics.Color(0xAA000000)).padding(horizontal = 5.dp))
             if (pinned) Text("▲", style = Type.body.copy(color = P.accent, fontSize = 11.sp),
                 modifier = Modifier.align(Alignment.TopStart).background(androidx.compose.ui.graphics.Color(0xAA000000)).padding(horizontal = 4.dp))
-            if (selected) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.headline) }
+            if (selected) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.headline.copy(color = androidx.compose.ui.graphics.Color.White)) }
+            picked?.takeIf { it.first > 0 }?.let { (n, of) ->
+                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)), contentAlignment = Alignment.Center) {
+                    Text(if (n >= of) "✓" else "$n/$of", style = Type.headline.copy(color = P.accent))
+                }
+            }
         }
-        Text(t.name, style = Type.nameSmall.copy(color = P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        Text(t.name, style = Type.nameSmall.copy(color = if ((picked?.first ?: 0) > 0) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
         Text(t.sub + if (t.dot) " ●" else "", style = Type.meta.copy(fontSize = 12.sp, color = if (t.dot) P.accent else P.graphite), maxLines = 1)
     }
 }

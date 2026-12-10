@@ -14,17 +14,17 @@ import androidx.media3.common.util.UnstableApi
 import app.playa.data.Track
 import kotlinx.coroutines.launch
 
-val MenuGrey = Color(0xFF2B2B2A)
+val MenuGrey get() = P.raised
 
 /** A grey, square drop-down. The [active] item is inverted: white on black. */
 @Composable
 fun GreyMenu(open: Boolean, onDismiss: () -> Unit, items: List<Pair<String, () -> Unit>>, active: String? = null, offset: DpOffset = DpOffset(0.dp, 0.dp)) {
     DropdownMenu(open, onDismiss, shape = RectangleShape, containerColor = MenuGrey, offset = offset,
-        shadowElevation = 0.dp, tonalElevation = 0.dp, modifier = Modifier.widthIn(min = 210.dp)) {
+        shadowElevation = 0.dp, tonalElevation = 0.dp, modifier = Modifier.widthIn(min = 210.dp).nightLight()) {
         items.forEach { (label, run) ->
             val on = label == active
-            Text(label, style = Type.body.copy(color = if (on) Color.White else P.ink),
-                modifier = Modifier.fillMaxWidth().background(if (on) Color.Black else Color.Transparent)
+            Text(label, style = Type.body.copy(color = if (on) P.paper else P.ink),
+                modifier = Modifier.fillMaxWidth().background(if (on) P.ink else Color.Transparent)
                     .tap { onDismiss(); run() }.padding(horizontal = 18.dp, vertical = 12.dp))
         }
     }

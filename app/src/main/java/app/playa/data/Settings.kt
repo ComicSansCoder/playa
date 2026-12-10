@@ -1,6 +1,7 @@
 package app.playa.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
@@ -229,6 +230,123 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     val releaseSeen = pref(kReleaseSeen, "")
     fun setReleaseSeen(v: String) = set(kReleaseSeen, v)
 
+    // ---- Light, dark and night ----
+    private val kTheme = stringPreferencesKey("theme")
+    private val kNight = stringPreferencesKey("night_light")
+    private val kNightFrom = intPreferencesKey("night_from")
+    private val kNightTo = intPreferencesKey("night_to")
+    private val kNightK = intPreferencesKey("night_kelvin")
+    private val kNightSnooze = longPreferencesKey("night_snooze")
+    /** "Dark", "Light" or "System" (follows the phone). */
+    val theme = pref(kTheme, "Dark")
+    fun setTheme(v: String) = set(kTheme, v)
+    /** Night light: "Off", "On" or "Routine" (between [nightFrom] and [nightTo], minutes after midnight). */
+    val nightLight = pref(kNight, "Off")
+    fun setNightLight(v: String) { set(kNight, v); set(kNightSnooze, 0L) }
+    val nightFrom = pref(kNightFrom, 22 * 60)
+    fun setNightFrom(v: Int) = set(kNightFrom, v.mod(24 * 60))
+    val nightTo = pref(kNightTo, 7 * 60)
+    fun setNightTo(v: Int) = set(kNightTo, v.mod(24 * 60))
+    /** The night light's colour temperature, 1,000–3,400 K. */
+    val nightKelvin = pref(kNightK, 1000)
+    fun setNightKelvin(v: Int) = set(kNightK, v.coerceIn(1000, 3400))
+    /** The routine turned off by hand until this time (epoch ms; 0 = not). */
+    val nightSnooze = pref(kNightSnooze, 0L)
+    fun setNightSnooze(v: Long) = set(kNightSnooze, v)
+
+    /** Whether the night light is on at [now]. */
+    fun nightOn(now: java.time.LocalDateTime = java.time.LocalDateTime.now()): Boolean = when (nightLight.value) {
+        "On" -> true
+        "Routine" -> {
+            val m = now.hour * 60 + now.minute
+            val from = nightFrom.value; val to = nightTo.value
+            val inside = if (from <= to) m in from until to else m >= from || m < to
+            inside && System.currentTimeMillis() >= nightSnooze.value
+        }
+        else -> false
+    }
+    /** When the routine's window now running ends (epoch ms), for snoozing it. */
+    fun nightEnds(): Long {
+        val now = java.time.LocalDateTime.now()
+        var end = now.toLocalDate().atStartOfDay().plusMinutes(nightTo.value.toLong())
+        if (!end.isAfter(now)) end = end.plusDays(1)
+        return end.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }
+
+    private val kAutoDl = stringSetPreferencesKey("auto_download_lists")
+    /** Playlists ("pl:12") and synced ones ("sh:3") whose streams are downloaded with Playa as they arrive. */
+    val autoDownload = pref(kAutoDl, emptySet())
+    fun setAutoDownload(key: String, on: Boolean) = update(kAutoDl) { old -> (old ?: emptySet()).let { if (on) it + key else it - key } }
+
+    // ---- Behaviour made adjustable ----
+    private val kSwipeShort = stringPreferencesKey("swipe_short")
+    private val kSwipeLong = stringPreferencesKey("swipe_long")
+    private val kSheenFade = intPreferencesKey("sheen_fade_s")
+    private val kEdgeSpeed = stringPreferencesKey("edge_speed")
+    private val kSearchSource = stringPreferencesKey("search_source")
+    /** A short swipe left to right: "Play next" or "Add to queue". */
+    val swipeShort = pref(kSwipeShort, "Play next")
+    fun setSwipeShort(v: String) = set(kSwipeShort, v)
+    /** A long swipe left to right: "Add to queue", "Play next" or "None". */
+    val swipeLong = pref(kSwipeLong, "Add to queue")
+    fun setSwipeLong(v: String) = set(kSwipeLong, v)
+    /** Seconds of stillness before sheens fade away. */
+    val sheenFade = pref(kSheenFade, 5)
+    fun setSheenFade(v: Int) = set(kSheenFade, v.coerceIn(2, 120))
+    /** How fast lists scroll when a finger is held at their edge: "Slow", "Normal" or "Fast". */
+    val edgeSpeed = pref(kEdgeSpeed, "Normal")
+    fun setEdgeSpeed(v: String) = set(kEdgeSpeed, v)
+    /** Where online search starts: a Source label ("YouTube Music", …). */
+    val searchSource = pref(kSearchSource, "YouTube Music")
+    fun setSearchSource(v: String) = set(kSearchSource, v)
+
+    // ---- All settings at once: backups and "Restore to defaults" ----
+    /** Not settings but the library itself, or places: never reset, never carried to another phone. */
+    private val local = setOf("library_tree", "music_trees", "search_history", "auto_tag_log", "release_seen", "night_snooze", "last_section")
+
+    /** Every setting as JSON (typed), for a backup. */
+    fun exportJson(): org.json.JSONObject {
+        val o = org.json.JSONObject()
+        prefs.value.asMap().forEach { (k, v) ->
+            if (k.name in local) return@forEach
+            val e = org.json.JSONObject()
+            when (v) {
+                is Boolean -> e.put("b", v)
+                is Int -> e.put("i", v)
+                is Long -> e.put("l", v)
+                is String -> e.put("s", v)
+                is Set<*> -> e.put("set", org.json.JSONArray(v.map { it.toString() }))
+                else -> return@forEach
+            }
+            o.put(k.name, e)
+        }
+        return o
+    }
+
+    /** Puts back settings from [exportJson]: only keys Playa knows the type of, the rest are skipped. Returns how many. */
+    fun importJson(o: org.json.JSONObject): Int {
+        var n = 0
+        val ops = mutableListOf<(MutablePreferences) -> Unit>()
+        o.keys().forEach { k ->
+            if (k in local || k.length > 60) return@forEach
+            val e = o.optJSONObject(k) ?: return@forEach
+            when {
+                e.has("b") -> { val v = e.getBoolean("b"); ops += { it[booleanPreferencesKey(k)] = v } }
+                e.has("i") -> { val v = e.getInt("i"); ops += { it[intPreferencesKey(k)] = v } }
+                e.has("l") -> { val v = e.getLong("l"); ops += { it[longPreferencesKey(k)] = v } }
+                e.has("s") -> { val v = e.getString("s").take(20_000); ops += { it[stringPreferencesKey(k)] = v } }
+                e.has("set") -> { val a = e.getJSONArray("set"); val v = (0 until a.length()).map { a.getString(it) }.toSet(); ops += { it[stringSetPreferencesKey(k)] = v } }
+                else -> return@forEach
+            }
+            n++
+        }
+        change { p -> ops.forEach { it(p) } }
+        return n
+    }
+
+    /** Every setting back to how Playa comes (the music folders, history and logs stay). */
+    fun resetToDefaults() = change { p -> p.asMap().keys.filter { it.name !in local }.forEach { p.remove(it) } }
+
     private val kRail = stringPreferencesKey("rail_side")
     /** Which edge the scroll rail (A–Z, years) sits on: "Right" or "Left". */
     val railSide = pref(kRail, "Right")
@@ -247,6 +365,14 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** Shows Sleep timer in Now Playing's + menu. */
     val sleepTimer = pref(kSleep, false)
     fun setSleepTimer(v: Boolean) = set(kSleep, v)
+    private val kResume = booleanPreferencesKey("resume_long")
+    private val kResumeMin = intPreferencesKey("resume_minutes")
+    /** Long tracks (mixes, shows) carry on where they were left. */
+    val resumeLong = pref(kResume, true)
+    fun setResumeLong(v: Boolean) = set(kResume, v)
+    /** How long a track must be to count as long, in minutes. */
+    val resumeMinutes = pref(kResumeMin, 20)
+    fun setResumeMinutes(v: Int) = set(kResumeMin, v.coerceIn(5, 120))
 
     fun setOffline(v: Boolean) = set(kOffline, v)
     fun setScript(v: String) = set(kScript, v.ifBlank { DEFAULT_SCRIPT })

@@ -92,10 +92,10 @@ fun SectionMenuPanel(menu: SectionMenu, active: String?, modifier: Modifier = Mo
             menu.items.forEach { item ->
                 val on = item == active
                 val hover = item == menu.hovered
-                Text(item, style = Type.body.copy(color = if (on) Color.White else P.ink),
+                Text(item, style = Type.body.copy(color = if (on) P.paper else P.ink),
                     modifier = Modifier.widthIn(min = 220.dp)
                         .onGloballyPositioned { menu.bounds[item] = it.boundsInRoot() }
-                        .background(when { hover -> P.accent.copy(alpha = 0.35f); on -> Color.Black; else -> Color.Transparent })
+                        .background(when { hover -> P.accent.copy(alpha = 0.35f); on -> P.ink; else -> Color.Transparent })
                         .tap { menu.pick(item) }.padding(horizontal = 18.dp, vertical = 13.dp))
             }
         }

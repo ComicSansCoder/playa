@@ -15,6 +15,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import java.time.Instant
+import kotlinx.coroutines.launch
 import app.playa.data.ArtistCount
 import app.playa.data.Owned
 import app.playa.data.PlayCount
@@ -111,13 +112,21 @@ fun StatsScreen(ui: PlayerUi) {
             val z = Instant.ofEpochMilli(h.at).atZone(ZoneId.systemDefault())
             val day = z.format(DAY)
             if (day != lastDay) { lastDay = day; stickyHeader(key = "d:$day:$i") { ListHeading(day) } }
-            item(key = "h:$i:${h.at}") {
+            item(key = "h:${h.playId}:${h.at}") {
+                // Right to left takes this one listen out of the history (and the stats); Undo puts it back.
+                SwipeRow(emptyList(), SwipeAction("Delete from history") {
+                    a.app.scope.launch {
+                        a.dao.deletePlay(h.playId)
+                        a.undoable("Deleted from history") { a.app.scope.launch { a.dao.insertPlay(app.playa.data.Play(h.playId, h.track.key, h.at, h.playMs)) } }
+                    }
+                }) {
                 Row(Modifier.fillMaxWidth().tap { a.play(history.map { it.track }, i) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(z.format(TIME), style = Type.meta, modifier = Modifier.width(52.dp))
                     Column(Modifier.weight(1f)) {
                         Text(h.track.title, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(h.track.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                }
                 }
             }
         }

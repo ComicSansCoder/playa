@@ -119,7 +119,7 @@ fun <T> IndexedList(
         run {
             Box(Modifier.align(if (left) Alignment.TopStart else Alignment.TopEnd)
                 .offset { IntOffset((if (left) 1 else -1) * with(d) { 40.dp.roundToPx() }, (fingerY - with(d) { 36.dp.toPx() }).roundToInt().coerceAtLeast(0)) }
-                .size(72.dp).background(Color.Black).border(1.dp, P.accent), contentAlignment = Alignment.Center) {
+                .size(72.dp).background(P.card).border(1.dp, P.accent), contentAlignment = Alignment.Center) {
                 val label = stops[active].first.let { if (it.startsWith("’")) groups[stops[active].second].first else it }
                 Text(label, style = Type.headline.copy(color = P.accent, fontSize = if (label.length > 2) 18.sp else 34.sp), textAlign = TextAlign.Center)
             }

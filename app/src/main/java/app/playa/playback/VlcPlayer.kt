@@ -156,7 +156,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     // ---------- Track <-> MediaItem ----------
 
-    private fun Track.toItem(): MediaItem = MediaItem.Builder()
+    fun Track.toItem(): MediaItem = MediaItem.Builder()
         .setMediaId(key)
         .setUri(uri)
         .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(Uri.parse(uri)).build())
@@ -473,13 +473,17 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     private var loadAt = 0L
 
-    private fun load(i: Int, startMs: Long) {
+    /** Where a long track was left, to start it there instead of from the top (set by the app). */
+    var resumeAt: ((Track) -> Long)? = null
+
+    private fun load(i: Int, startMs0: Long) {
         loadJob?.cancel(); skipJob?.cancel()
         loadAt = System.currentTimeMillis()
+        val entry = queue[i]
+        val startMs = if (startMs0 == 0L) resumeAt?.invoke(entry.track) ?: 0L else startMs0
         index = i; error = null; started = false; loadedUid = -1; lengthMs = 0
         pendingSeekMs = startMs; state = STATE_BUFFERING
         retire()
-        val entry = queue[i]
         loadJob = main.launch {
             try {
                 val early = takeReady(entry)

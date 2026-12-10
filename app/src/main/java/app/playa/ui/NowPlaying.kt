@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -32,6 +33,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
@@ -62,9 +72,10 @@ fun rememberWave(t: Track?): FloatArray? {
 fun Waveform(
     wave: FloatArray?, progress: Float, modifier: Modifier = Modifier, height: Dp = 64.dp,
     bar: Dp = 2.dp, gap: Dp = 1.dp, reflection: Boolean = true, onSeek: ((Float) -> Unit)? = null,
-    onScrub: ((Float?) -> Unit)? = null, played: Color = P.accent, unplayedColor: Color = Color(0xFF5A5A58),
+    onScrub: ((Float?) -> Unit)? = null, played: Color = P.accent, unplayedColor: Color = P.off,
 ) {
     val accent = played
+    val ink = P.ink
     val grow = remember { Animatable(0f) }
     LaunchedEffect(wave) { grow.snapTo(0f); if (wave != null) grow.animateTo(1f, Motion.enter(600)) }
     var scrub by remember { mutableStateOf<Float?>(null) }
@@ -92,7 +103,7 @@ fun Waveform(
             drawRect(c, Offset(x, top - h), Size(bar.toPx(), h))
             if (reflection) drawRect(c.copy(alpha = 0.28f), Offset(x, top + 1.dp.toPx()), Size(bar.toPx(), (h * 0.38f).coerceAtMost(size.height - top)))
         }
-        if (scrub != null) drawRect(Color.White, Offset(shown * size.width, 0f), Size(1.dp.toPx(), size.height))
+        if (scrub != null) drawRect(ink, Offset(shown * size.width, 0f), Size(1.dp.toPx(), size.height))
     }
 }
 
@@ -136,7 +147,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
     var seekPreview by remember { mutableStateOf<Long?>(null) }
     val haptic = LocalHapticFeedback.current
 
-    Column(Modifier.fillMaxWidth().background(Color.Black)) {
+    Column(Modifier.fillMaxWidth().background(P.card)) {
         Rule()
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 6.dp)
             .pointerInput(Unit) {
@@ -162,8 +173,41 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
             }
             .offset { IntOffset(shift.value.roundToInt(), 0) },
             verticalAlignment = Alignment.CenterVertically) {
-            // Tap the art to pause or play. Everything else is on the + at the right (a ★ when it's starred).
-            Box(Modifier.size(52.dp).tap { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.toggle() }, contentAlignment = Alignment.Center) {
+            // Tap the art to pause or play; hold it to peek at what's next. Everything else is on the
+            // + at the right (a ★ when it's starred).
+            // Holding the art opens the peek; sliding onto a track and letting go plays it (like a
+            // tab switcher), letting go anywhere else just closes it.
+            val peek = remember { PeekState() }
+            if (peek.open) QueuePeek(ui, peek)
+            var artAt by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+            Box(Modifier.size(52.dp).onGloballyPositioned { artAt = it }.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val held = awaitLongPressOrCancellation(down.id)
+                    if (held == null) {
+                        if (currentEvent.changes.all { it.changedToUp() } && currentEvent.changes.none { it.isConsumed }) {
+                            haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.toggle()
+                        }
+                        return@awaitEachGesture
+                    }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    peek.open = true; peek.hovered = -1
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        c.consume()
+                        val at = artAt?.takeIf { it.isAttached }?.let { it.positionOnScreen() + c.position }
+                        val over = at?.let { p -> peek.rows.entries.firstOrNull { it.value.contains(p) }?.key } ?: -1
+                        if (over != peek.hovered) { if (over >= 0) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); peek.hovered = over }
+                        if (!c.pressed) {
+                            val pick = peek.hovered
+                            peek.open = false; peek.hovered = -1
+                            if (pick >= 0 && pick < ui.p.mediaItemCount) { haptic.performHapticFeedback(HapticFeedbackType.Confirm); ui.p.seekTo(pick, 0); ui.p.play() }
+                            break
+                        }
+                    }
+                }
+            }, contentAlignment = Alignment.Center) {
                 Artwork(t.artUri, 52.dp)
                 if (ui.buffering && t.isOnline) Box(Modifier.size(52.dp).background(Color(0xAA000000)), contentAlignment = Alignment.Center) { PixelSpinner(Modifier.size(30.dp)) }
                 else if (!ui.playing) Box(Modifier.size(52.dp).background(Color(0x88000000)), contentAlignment = Alignment.Center) {
@@ -188,7 +232,44 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 if (ui.durationMs > 0) seekPreview = (startPos + (acc / size.width) * ui.durationMs).toLong().coerceIn(0, ui.durationMs) }
         }, contentAlignment = Alignment.BottomCenter) {
             val f = seekPreview?.let { if (ui.durationMs > 0) it.toFloat() / ui.durationMs else 0f } ?: ui.fraction
-            Waveform(wave, f, height = 22.dp, bar = 1.5.dp, gap = 1.dp, reflection = false, played = Color(0xFFB8B6B0), unplayedColor = Color(0xFF2E2E2D))
+            Waveform(wave, f, height = 22.dp, bar = 1.5.dp, gap = 1.dp, reflection = false, played = P.graphite, unplayedColor = P.hairline)
+        }
+    }
+}
+
+/** The queue peek: open while the art is held; which queue entry the finger is over; where each row is on screen. */
+class PeekState {
+    var open by mutableStateOf(false)
+    var hovered by mutableIntStateOf(-1)
+    val rows = HashMap<Int, androidx.compose.ui.geometry.Rect>()
+}
+
+/** While the playing bar's art is held: the next few tracks, over the screen just above the bar. */
+@UnstableApi
+@Composable
+private fun QueuePeek(ui: PlayerUi, peek: PeekState) {
+    val first = ui.index + 1
+    val next = ui.queue.drop(first).take(6)
+    val d = LocalDensity.current
+    androidx.compose.ui.window.Popup(alignment = Alignment.BottomStart, offset = IntOffset(0, -with(d) { 96.dp.roundToPx() })) {
+        Column(Modifier.nightLight().padding(horizontal = 10.dp).fillMaxWidth().background(P.card).border(0.5.dp, P.accent).padding(vertical = 10.dp)) {
+            Text(if (next.isEmpty()) "NOTHING NEXT" else "UP NEXT · SLIDE TO A TRACK TO PLAY IT", style = Type.kicker.copy(color = P.accent, fontSize = 11.sp), modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+            next.forEachIndexed { k, t ->
+                val q = first + k
+                val on = peek.hovered == q
+                DisposableEffect(q) { onDispose { peek.rows.remove(q) } }
+                Row(Modifier.fillMaxWidth().onGloballyPositioned { c -> val p = c.positionOnScreen(); peek.rows[q] = androidx.compose.ui.geometry.Rect(p.x, p.y, p.x + c.size.width, p.y + c.size.height) }
+                    .background(if (on) P.accent else Color.Transparent).padding(horizontal = 14.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Artwork(t.artUri, 36.dp)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(t.title, style = Type.name.copy(color = if (on) P.onAccent else P.accent), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(t.artist, style = Type.nameSmall.copy(color = if (on) P.onAccent else P.graphite), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(fmt(t.durationMs).takeIf { t.durationMs > 0 } ?: "", style = Type.nameSmall.copy(color = if (on) P.onAccent else P.graphite))
+                }
+            }
+            val more = ui.queue.size - ui.index - 1 - next.size
+            if (more > 0) Text("and $more more", style = Type.meta, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
         }
     }
 }
@@ -216,7 +297,7 @@ private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit
 /** Choices for the sleep timer, and turning it off. */
 @UnstableApi
 @Composable
-private fun SleepPopup(onClose: () -> Unit) {
+fun SleepPopup(onClose: () -> Unit) {
     val a = LocalActions.current
     val at by a.app.sleep.at.collectAsState()
     var pick by remember { mutableIntStateOf(a.app.sleep.lastMinutes) }
@@ -233,52 +314,9 @@ private fun SleepPopup(onClose: () -> Unit) {
 
 private val wheelMinutes = (1..10).toList() + (15..180 step 5)
 
-/**
- * A wheel of minutes: drag or fling it and it settles on the number in the middle, which is
- * large; the ones above and below shrink and fade as they turn away. A tick on each number.
- */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun MinuteWheel(value: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) {
-    val row = 46.dp
-    val start = wheelMinutes.indexOf(value).coerceAtLeast(0)
-    val state = rememberLazyListState(start)
-    val fling = androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(state)
-    val scope = rememberCoroutineScope()
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val rowPx = with(LocalDensity.current) { row.toPx() }
-    // The row at the centre: the first visible one, or the next once it's more than half gone.
-    val centre by remember { derivedStateOf { (state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset > rowPx / 2) 1 else 0).coerceIn(wheelMinutes.indices) } }
-    LaunchedEffect(centre) {
-        if (wheelMinutes[centre] != value) { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); onChange(wheelMinutes[centre]) }
-    }
-    Box(modifier.height(row * 5), contentAlignment = Alignment.Center) {
-        // The window the chosen number sits in.
-        Column(Modifier.fillMaxWidth().height(row)) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(P.accent))
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(P.accent))
-        }
-        LazyColumn(Modifier.fillMaxSize(), state = state, flingBehavior = fling, contentPadding = PaddingValues(vertical = row * 2),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            itemsIndexed(wheelMinutes) { i, m ->
-                val away = remember(i) { derivedStateOf {
-                    val info = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i } ?: return@derivedStateOf 2f
-                    val mid = (state.layoutInfo.viewportStartOffset + state.layoutInfo.viewportEndOffset) / 2f
-                    ((info.offset + info.size / 2f - mid) / rowPx).coerceIn(-2.5f, 2.5f)
-                } }
-                val d = kotlin.math.abs(away.value)
-                Box(Modifier.height(row).fillMaxWidth().tap { scope.launch { state.animateScrollToItem(i) } }.graphicsLayer {
-                    val sc = 1f - 0.22f * d
-                    scaleX = sc; scaleY = sc; alpha = (1f - 0.35f * d).coerceAtLeast(0.1f)
-                    rotationX = -away.value * 22f
-                }, contentAlignment = Alignment.Center) {
-                    Text(if (i == centre) "$m min" else "$m", style = Type.nameBig.copy(color = if (i == centre) P.accent else P.ink))
-                }
-            }
-        }
-    }
-}
+private fun MinuteWheel(value: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) =
+    NumberWheel(wheelMinutes, value, onChange, modifier, chosen = { "$it min" })
 
 /** Time left on the sleep timer ("23:10", or "end of track"); empty when it's off. */
 @UnstableApi
@@ -296,7 +334,7 @@ private fun sleepLeft(): String {
 }
 
 @Composable
-private fun CtlButton(icon: ImageVector, label: String, size: Dp = 56.dp, iconSize: Dp = 30.dp, tint: Color = Color.White, onClick: () -> Unit) {
+private fun CtlButton(icon: ImageVector, label: String, size: Dp = 56.dp, iconSize: Dp = 30.dp, tint: Color = P.ink, onClick: () -> Unit) {
     Box(Modifier.size(size).tap(onClick), contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(iconSize), tint = tint) }
 }
 
@@ -339,7 +377,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     if (sleepAsk) SleepPopup { sleepAsk = false }
     // Dragging is handled by the fixed screen behind the sheet (see the root), so the finger's
     // movement isn't measured against something that's moving with it.
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(P.paper)) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 CtlButton(Icons.Sharp.KeyboardArrowDown, "Close", 48.dp, 30.dp, P.ink) { onClose() }
@@ -389,15 +427,15 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                     Text(fmt(ui.durationMs), style = Type.nameSmall)
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    CtlButton(Icons.Sharp.Shuffle, "Shuffle", tint = if (ui.shuffle) Color.White else Color(0xFF6A6A68)) { ui.p.shuffleModeEnabled = !ui.shuffle }
+                    CtlButton(Icons.Sharp.Shuffle, "Shuffle", tint = if (ui.shuffle) P.ink else P.off) { ui.p.shuffleModeEnabled = !ui.shuffle }
                     CtlButton(Icons.Sharp.SkipPrevious, "Previous", 64.dp, 40.dp) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.p.seekToPrevious() }
                     Box(Modifier.size(80.dp).tap { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.toggle() }, contentAlignment = Alignment.Center) {
-                        if (ui.buffering && t?.isOnline == true) PixelSpinner(Modifier.size(46.dp), Color.White)
-                        else Icon(if (ui.playing) Icons.Sharp.Pause else Icons.Sharp.PlayArrow, "Play or pause", Modifier.size(56.dp), tint = Color.White)
+                        if (ui.buffering && t?.isOnline == true) PixelSpinner(Modifier.size(46.dp), P.ink)
+                        else Icon(if (ui.playing) Icons.Sharp.Pause else Icons.Sharp.PlayArrow, "Play or pause", Modifier.size(56.dp), tint = P.ink)
                     }
                     CtlButton(Icons.Sharp.SkipNext, "Next", 64.dp, 40.dp) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.p.seekToNext() }
                     CtlButton(if (ui.repeat == Player.REPEAT_MODE_ONE) Icons.Sharp.RepeatOne else Icons.Sharp.Repeat, "Repeat",
-                        tint = if (ui.repeat == Player.REPEAT_MODE_OFF) Color(0xFF6A6A68) else Color.White) { ui.cycleRepeat() }
+                        tint = if (ui.repeat == Player.REPEAT_MODE_OFF) P.off else P.ink) { ui.cycleRepeat() }
                 }
             }
         }
@@ -426,7 +464,41 @@ private fun QueueList(ui: PlayerUi) {
     // Keys that stay with a track as it moves, so the row being dragged keeps its gesture.
     val rows = remember(queue) { val seen = HashMap<String, Int>(); queue.map { t -> val n = seen.merge(t.key, 1, Int::plus)!!; "${t.key}#$n" to t } }
     val current = ui.index
-    LazyColumn(Modifier.fillMaxSize(), state = state) {
+    // Past half a row: the track moves one place and the drag carries on with it.
+    fun settle() {
+        while (offset > rowH / 2f && dragging in 0 until ui.p.mediaItemCount - 1) { ui.p.moveMediaItem(dragging, dragging + 1); dragging++; offset -= rowH; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) }
+        while (offset < -rowH / 2f && dragging > 0) { ui.p.moveMediaItem(dragging, dragging - 1); dragging--; offset += rowH; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) }
+    }
+    // Where the finger is, and the list's edges, for scrolling while a row is held near the top or bottom.
+    var fingerY by remember { mutableFloatStateOf(0f) }
+    var box by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val density = LocalDensity.current.density
+    val held = dragging >= 0
+    LaunchedEffect(held) {
+        if (!held) return@LaunchedEffect
+        var since = -1L; var last = 0L
+        while (dragging >= 0) {
+            val now = withFrameMillis { it }
+            val frame = if (last == 0L) 16f else (now - last).toFloat().coerceIn(1f, 50f); last = now
+            val b = box ?: continue
+            if (!EdgeScroll.inZone(fingerY, b.top, b.bottom, density)) { since = -1L; continue }
+            if (since < 0) since = now
+            val used = state.scrollBy(EdgeScroll.step(fingerY, b.top, b.bottom, now - since, frame, density))
+            // The list moved under the held row: it follows the finger, and moves place as it passes others.
+            offset += used
+            settle()
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize()
+        .onGloballyPositioned { box = it.boundsInWindow() }
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    ev.changes.firstOrNull()?.let { c -> box?.let { b -> fingerY = b.top + c.position.y } }
+                }
+            }
+        }, state = state) {
         item(key = "queue-head") {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Count and length on one line, even beside both buttons.
@@ -454,7 +526,7 @@ private fun QueueList(ui: PlayerUi) {
                 .zIndex(if (lifted) 1f else 0f)
                 .graphicsLayer { if (lifted) { translationY = offset; shadowElevation = 0f } }
                 .onSizeChanged { rowH = it.height.coerceAtLeast(1) }
-                .background(if (lifted) Color(0xFF1A1A1A) else Color.Transparent)) {
+                .background(if (lifted) P.lifted else Color.Transparent)) {
                 TrackRow(t, queue, i, playing = i == current,
                     place = RowPlace.InQueue(
                         remove = {
@@ -483,12 +555,10 @@ private fun QueueList(ui: PlayerUi) {
                             ) { c, d ->
                                 c.consume()
                                 offset += d.y
-                                // Past half a row: move the track one place and carry on dragging it.
-                                while (offset > rowH / 2f && dragging < ui.p.mediaItemCount - 1) { ui.p.moveMediaItem(dragging, dragging + 1); dragging++; offset -= rowH; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) }
-                                while (offset < -rowH / 2f && dragging > 0) { ui.p.moveMediaItem(dragging, dragging - 1); dragging--; offset += rowH; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick) }
+                                settle()
                             }
                         }, contentAlignment = Alignment.Center) {
-                            Text("≡", style = Type.nameBig.copy(color = if (lifted) P.accent else P.graphite))
+                            Text("≡", style = Type.nameBig.copy(color = when { lifted -> P.accent; i == current -> P.paper; else -> P.accent.copy(alpha = 0.6f) }))
                         }
                     })
             }

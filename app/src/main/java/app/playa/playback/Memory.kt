@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
  * A listen counts after 30 seconds, or half the track if it's shorter than a minute.
  */
 @UnstableApi
-class Memory(private val p: VlcPlayer, private val store: QueueStore, private val dao: MusicDao, private val scope: CoroutineScope) : Player.Listener {
+class Memory(private val p: VlcPlayer, private val store: QueueStore, private val dao: MusicDao, private val scope: CoroutineScope, private val resume: Resume? = null) : Player.Listener {
     private var current: Track? = null
     private var lastPos = 0L
     private var recorded = false
@@ -33,7 +33,7 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
         scope.launch {
             while (true) {
                 delay(4000)
-                if (p.playWhenReady) { lastPos = p.currentPosition; maybeRecord(); save() }
+                if (p.playWhenReady) { lastPos = p.currentPosition; maybeRecord(); save(); noteSpot() }
             }
         }
     }
@@ -42,11 +42,17 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
         val now = p.currentTrack
         if (now?.key != current?.key || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
             maybeRecord()
+            // Leaving a long track: where it was left (or, played to the end, that it starts over).
+            current?.let { t -> val len = lengthOf(t); if (lastPos >= len - 60_000 && len > 0) resume?.forget(t.key) else resume?.note(t.key, lastPos, len) }
             current = now; lastPos = 0; recorded = false
         } else lastPos = p.currentPosition
         if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAY_WHEN_READY_CHANGED,
                 Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) save()
     }
+
+    private fun lengthOf(t: Track) = if (p.currentTrack?.key == t.key && p.duration > 0) p.duration else t.durationMs
+
+    private fun noteSpot() { val t = current ?: return; scope.launch(Dispatchers.IO) { resume?.note(t.key, lastPos, lengthOf(t)) } }
 
     private fun maybeRecord() {
         val t = current ?: return

@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.sharp.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,99 +52,33 @@ private fun Section(title: String, summary: String, content: @Composable ColumnS
 fun SettingsScreen() {
     val a = LocalActions.current
     val s = a.app.settings
-    val offline by s.offlineOnly.collectAsState()
     val accent by s.accent.collectAsState()
     val script by s.namingScript.collectAsState()
     val folder by s.libraryFolder.collectAsState()
     val contact by s.mbContact.collectAsState()
-    val streamWaves by s.streamWaveforms.collectAsState()
     var scriptEdit by remember(script) { mutableStateOf(script) }
     var contactEdit by remember(contact) { mutableStateOf(contact) }
     val folders by s.musicFolders.collectAsState()
     val addFolder = rememberAddFolder()
+    var resetting by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-        Toggle("Offline only", offline) { s.setOffline(it) }
-        Toggle("Streams in library", s.libraryStreams.collectAsState().value) { s.setLibraryStreams(it) }
+        QuickRow()
         Rule()
 
-        Section("Look", "Accent, art, sheen, edge scroll") {
-            Text("Accent", style = Type.meta)
-            Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ACCENTS.forEach { (k, c) ->
-                    Box(Modifier.size(38.dp).border(2.dp, if (k == accent) P.ink else androidx.compose.ui.graphics.Color.Transparent).padding(4.dp)
-                        .background(c).tap { s.setAccent(k) })
-                }
-            }
-            Text("Playlist art", style = Type.meta, modifier = Modifier.padding(top = 6.dp))
-            listOf("library" to "Library", "online" to "Online", "auto" to "Automatic").forEach { (k, label) ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, style = Type.body, modifier = Modifier.weight(1f))
-                    ChoiceButton(s.artStyle(k), listOf("Dithered", "Gradient"), 118.dp) { s.setArtStyle(k, it) }
-                    ChoiceButton(s.artEffect(k), listOf("None", "Holographic"), 86.dp, shortLabel = { if (it == "Holographic") "Holo" else it }) { s.setArtEffect(k, it) }
-                }
-            }
-            Choice("Sheen colours", s.holoColours, listOf("Random", "Cover")) { s.setHoloColours(it) }
-            Choice("Sheen moves", s.holoMotion, listOf("Tilt", "Static", "Shimmer")) { s.setHoloMotion(it) }
-            Choice("Edge scroll", s.railSide, listOf("Right", "Left")) { s.setRailSide(it) }
-            Toggle("Waveforms for streams", streamWaves) { s.setStreamWaveforms(it) }
-        }
-
-        Section("Home", "Order, tabs, playlists row") {
-            Choice("Order", s.homeSort, listOf("A–Z", "Released")) { s.setHomeSort(it) }
-            Choice("Tabs", s.homeTabsAt, listOf("Top", "Bottom")) { s.setHomeTabsAt(it) }
-            Toggle("Playlists row", s.playlistsOpen.collectAsState().value) { s.setPlaylistsOpen(it) }
-        }
-
-        Section("Selecting", "Up to three buttons") {
-            val quick by s.quickActions.collectAsState()
-            androidx.compose.foundation.layout.FlowRow {
-                QUICK_CHOICES.forEach { c ->
-                    val on = c in quick
-                    Text((if (on) "✓ " else "") + c, style = Type.action.copy(color = if (on) androidx.compose.ui.graphics.Color.Black else if (quick.size >= 3) P.hairline else P.graphite),
-                        modifier = Modifier.padding(3.dp).border(1.dp, if (on) P.accent else P.hairline).background(if (on) P.accent else androidx.compose.ui.graphics.Color.Transparent)
-                            .tap { if (on) s.setQuickActions(quick - c) else if (quick.size < 3) s.setQuickActions(quick + c) else a.snack("Three at most") }
-                            .padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-            }
-        }
-
-        Section("Playlists", "Prefix, back up, restore, import") {
-            val prefix by s.playlistPrefix.collectAsState()
-            var prefixEdit by remember(prefix) { mutableStateOf(prefix) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Field(prefixEdit, { prefixEdit = it }, "Name prefix", Modifier.weight(1f), onSubmit = { s.setPlaylistPrefix(prefixEdit) })
-                LinkText("Save", enabled = prefixEdit != prefix) { s.setPlaylistPrefix(prefixEdit) }
-            }
-            // Backup and Import side by side; an import in progress shows on its own line below.
-            ImportLinks { BackupLinks() }
-        }
-
-        Section("Sync", "Spotify and Apple Music keys") {
-            SharedKeys()
-        }
-
-        Section("Search and downloads", "Results, download, Wi-Fi") {
-            Toggle("Play only the tapped result", s.searchPlaysSingle.collectAsState().value) { s.setSearchPlaysSingle(it) }
-            Choice("Download with", s.addVia, listOf("Ask", "Playa", "Seeker")) { s.setAddVia(it) }
-            Choice("Format", s.downloadFormat, listOf("M4A", "Best")) { s.setDownloadFormat(it) }
-            Toggle("Wi-Fi only", s.wifiOnly.collectAsState().value) { s.setWifiOnly(it) }
-        }
-
-        Section("Playback", "ReplayGain, equaliser, sleep timer") {
+        Section("Playback", "ReplayGain, equaliser, sleep timer, long tracks, swipes") {
             Choice("ReplayGain", s.replayGain, listOf("Off", "Track", "Album")) { s.setReplayGain(it) }
             Choice("Equaliser", s.equalizer, listOf("Off") + a.app.player.equalizerPresets) { s.setEqualizer(it) }
-            Toggle("Sleep timer", s.sleepTimer.collectAsState().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
+            Toggle("Sleep timer in Now Playing", s.sleepTimer.collectAsState().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
+            Toggle("Resume long tracks", s.resumeLong.collectAsState().value) { s.setResumeLong(it) }
+            if (s.resumeLong.collectAsState().value)
+                WheelSetting("Long means at least", s.resumeMinutes.collectAsState().value, (5..120 step 5).toList(), { "$it min" }) { s.setResumeMinutes(it) }
+            Choice("Short swipe right", s.swipeShort, listOf("Play next", "Add to queue")) { s.setSwipeShort(it) }
+            Choice("Long swipe right", s.swipeLong, listOf("Add to queue", "Play next", "None")) { s.setSwipeLong(it) }
+            Toggle("Search plays only the tapped result", s.searchPlaysSingle.collectAsState().value) { s.setSearchPlaysSingle(it) }
         }
 
-        Section("New releases", "From your artists") {
-            Choice("Show releases from the last", s.releaseWeeks.asLabel(), listOf("1 week", "2 weeks", "3 weeks", "4 weeks")) { s.setReleaseWeeks(it.take(1).toInt()) }
-            val notify by s.releaseNotify.collectAsState()
-            Toggle("Notifications", notify) { on -> s.setReleaseNotify(on) }
-            LinkText("Check now", color = P.graphite) { a.app.releases.check(force = true); a.snack("Checking…") }
-        }
-
-        Section("Library folders", folders.joinToString { a.app.tagWriter.rootName(it) }.ifBlank { "None chosen" }) {
+        Section("Library & Home", "Folders, streams, order, tabs, selecting, new releases") {
             folders.forEach { f ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -164,9 +99,76 @@ fun SettingsScreen() {
                 LinkText("Add folder") { addFolder() }
                 RescanLink()
             }
+            Toggle("Streams in library", s.libraryStreams.collectAsState().value) { s.setLibraryStreams(it) }
+            Choice("Order", s.homeSort, listOf("A–Z", "Released")) { s.setHomeSort(it) }
+            Choice("Tabs", s.homeTabsAt, listOf("Top", "Bottom")) { s.setHomeTabsAt(it) }
+            Toggle("Playlists row open", s.playlistsOpen.collectAsState().value) { s.setPlaylistsOpen(it) }
+            Choice("Edge scroll", s.railSide, listOf("Right", "Left")) { s.setRailSide(it) }
+            Choice("Hold-and-drag scrolling", s.edgeSpeed, listOf("Slow", "Normal", "Fast")) { s.setEdgeSpeed(it) }
+            val prefix by s.playlistPrefix.collectAsState()
+            var prefixEdit by remember(prefix) { mutableStateOf(prefix) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Field(prefixEdit, { prefixEdit = it }, "Playlist name prefix", Modifier.weight(1f), onSubmit = { s.setPlaylistPrefix(prefixEdit) })
+                LinkText("Save", enabled = prefixEdit != prefix) { s.setPlaylistPrefix(prefixEdit) }
+            }
+            Text("Selection buttons (up to three)", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
+            val quick by s.quickActions.collectAsState()
+            androidx.compose.foundation.layout.FlowRow {
+                QUICK_CHOICES.forEach { c ->
+                    val on = c in quick
+                    Text((if (on) "✓ " else "") + c, style = Type.action.copy(color = if (on) P.onAccent else if (quick.size >= 3) P.hairline else P.graphite),
+                        modifier = Modifier.padding(3.dp).border(1.dp, if (on) P.accent else P.hairline).background(if (on) P.accent else androidx.compose.ui.graphics.Color.Transparent)
+                            .tap { if (on) s.setQuickActions(quick - c) else if (quick.size < 3) s.setQuickActions(quick + c) else a.snack("Three at most") }
+                            .padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+            }
+            WheelSetting("New releases from the last", s.releaseWeeks.collectAsState().value, (1..4).toList(), { if (it == 1) "1 week" else "$it weeks" }) { s.setReleaseWeeks(it) }
+            Toggle("New release notifications", s.releaseNotify.collectAsState().value) { s.setReleaseNotify(it) }
+            LinkText("Check for new releases", color = P.graphite) { a.app.releases.check(force = true); a.snack("Checking…") }
         }
 
-        Section("Tagging", "MusicBrainz, naming") {
+        Section("Look", "Theme, night light, accent, art, sheen") {
+            Choice("Theme", s.theme, listOf("Dark", "Light", "System")) { s.setTheme(it) }
+            Choice("Night light", s.nightLight, listOf("Off", "On", "Routine")) { s.setNightLight(it) }
+            val night by s.nightLight.collectAsState()
+            if (night == "Routine") {
+                WheelSetting("From", s.nightFrom.collectAsState().value, (0 until 24 * 60 step 15).toList(), ::clock) { s.setNightFrom(it) }
+                WheelSetting("Until", s.nightTo.collectAsState().value, (0 until 24 * 60 step 15).toList(), ::clock) { s.setNightTo(it) }
+            }
+            if (night != "Off") WheelSetting("Warmth", s.nightKelvin.collectAsState().value, (1000..3400 step 100).toList(), { "%,d K".format(it) }) { s.setNightKelvin(it) }
+            Text("Accent", style = Type.meta, modifier = Modifier.padding(top = 6.dp))
+            Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                (if (P.light) ACCENTS_LIGHT else ACCENTS).forEach { (k, c) ->
+                    Box(Modifier.size(38.dp).border(2.dp, if (k == accent) P.ink else androidx.compose.ui.graphics.Color.Transparent).padding(4.dp)
+                        .background(c).tap { s.setAccent(k) })
+                }
+            }
+            Text("Playlist art", style = Type.meta, modifier = Modifier.padding(top = 6.dp))
+            listOf("library" to "Library", "online" to "Online", "auto" to "Automatic").forEach { (k, label) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, style = Type.body, modifier = Modifier.weight(1f))
+                    ChoiceButton(s.artStyle(k), listOf("Dithered", "Gradient"), 118.dp) { s.setArtStyle(k, it) }
+                    ChoiceButton(s.artEffect(k), listOf("None", "Holographic"), 86.dp, shortLabel = { if (it == "Holographic") "Holo" else it }) { s.setArtEffect(k, it) }
+                }
+            }
+            Choice("Sheen colours", s.holoColours, listOf("Random", "Cover")) { s.setHoloColours(it) }
+            Choice("Sheen moves", s.holoMotion, listOf("Tilt", "Static", "Shimmer")) { s.setHoloMotion(it) }
+            WheelSetting("Sheen fades after", s.sheenFade.collectAsState().value, listOf(2, 3, 5, 8, 10, 15, 20, 30, 45, 60, 90, 120), { "$it s" }) { s.setSheenFade(it) }
+            Toggle("Waveforms for streams", s.streamWaveforms.collectAsState().value) { s.setStreamWaveforms(it) }
+        }
+
+        Section("Online", "Offline, search, downloads, Sync keys, import") {
+            Toggle("Offline only", s.offlineOnly.collectAsState().value) { s.setOffline(it) }
+            Choice("Search starts on", s.searchSource, app.playa.online.Source.entries.map { it.label }) { s.setSearchSource(it) }
+            Choice("Download with", s.addVia, listOf("Ask", "Playa", "Seeker")) { s.setAddVia(it) }
+            Choice("Format", s.downloadFormat, listOf("M4A", "Best")) { s.setDownloadFormat(it) }
+            Toggle("Wi-Fi only", s.wifiOnly.collectAsState().value) { s.setWifiOnly(it) }
+            Text("Sync keys", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
+            SharedKeys()
+            ImportLinks()
+        }
+
+        Section("Tagging", "MusicBrainz") {
             val autoTag by s.autoTag.collectAsState()
             val log by s.autoTagLog.collectAsState()
             LinkText("Tag untagged files") { a.nav.push(Route.BulkTag) }
@@ -180,7 +182,16 @@ fun SettingsScreen() {
                     LinkText("Clear log", color = P.graphite) { s.logAutoTagClear() }
                 }
             }
-            Text("Naming script (Picard)", style = Type.meta, modifier = Modifier.padding(top = 10.dp))
+        }
+
+        Section("Backup", "Back up, restore, history") {
+            BackupLinks()
+            HistoryLinks()
+        }
+
+        val newer by a.app.extractor.newer.collectAsState()
+        Section("Advanced", if (newer != null) "Extractor $newer is out" else "Naming script, MusicBrainz, defaults") {
+            Text("Naming script (Picard)", style = Type.meta)
             Field(scriptEdit, { scriptEdit = it }, "Script", multiline = true, plain = true)
             val ex = remember(scriptEdit, folder) {
                 runCatching { TagWriter.plan(scriptEdit, TagSet(title = "So What", artist = "Miles Davis", albumArtist = "Miles Davis", album = "Kind of Blue",
@@ -192,21 +203,121 @@ fun SettingsScreen() {
                 if (scriptEdit != Settings.DEFAULT_SCRIPT) LinkText("Reset", color = P.graphite) { scriptEdit = Settings.DEFAULT_SCRIPT; s.setScript(Settings.DEFAULT_SCRIPT) }
             }
             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Field(contactEdit, { contactEdit = it }, "MusicBrainz contact (optional)", Modifier.weight(1f), plain = true)
+                Field(contactEdit, { contactEdit = it }, "MusicBrainz contact", Modifier.weight(1f), plain = true)
                 LinkText("Save", enabled = contactEdit != contact) { s.setMbContact(contactEdit) }
             }
-        }
-
-        Section("History", "Search, listening") { HistoryLinks() }
-
-        val newer by a.app.extractor.newer.collectAsState()
-        Section("About", if (newer != null) "Extractor $newer is out" else "Playa 0.8") {
-            Text("Extractor ${app.playa.online.Online.EXTRACTOR}" + (newer?.let { " · $it is out: rebuild Playa" } ?: ""),
-                style = Type.meta.copy(color = if (newer != null) P.accent else P.graphite))
+            LinkText("Restore to defaults", color = P.graphite, modifier = Modifier.padding(top = 10.dp)) { resetting = true }
+            Text("Playa ${app.playa.BuildConfig.VERSION_NAME} · extractor ${app.playa.online.Online.EXTRACTOR}" + (newer?.let { " · $it is out" } ?: ""),
+                style = Type.meta.copy(color = if (newer != null) P.accent else P.graphite), modifier = Modifier.padding(top = 10.dp))
             Text("libVLC (LGPL 2.1+) · NewPipeExtractor (GPL 3.0) · jaudiotagger (LGPL) · MusicBrainz, ListenBrainz, Cover Art Archive · " +
                 "Source Serif 4, Courier Prime, Noto Music (OFL)", style = Type.meta)
         }
         Spacer(Modifier.height(40.dp))
+    }
+    if (resetting) Popup({ resetting = false }) {
+        Text("RESTORE TO DEFAULTS?", style = Type.kicker)
+        Text("Every setting goes back to how Playa comes. Music folders, playlists and history stay.", style = Type.body)
+        Row {
+            LinkText("Restore") { resetting = false; s.resetToDefaults(); a.snack("Settings restored to defaults") }
+            LinkText("Cancel", color = P.graphite) { resetting = false }
+        }
+    }
+}
+
+/**
+ * Quick settings: toggles that change at a tap (offline, light / dark / night, streams in the
+ * library) and buttons that open their own pop-up (import, equaliser, sleep timer). At the top of
+ * Settings, and in the pop-up behind the title bar's settings button.
+ */
+@UnstableApi
+@Composable
+fun QuickRow() {
+    val a = LocalActions.current
+    val s = a.app.settings
+    val offline by s.offlineOnly.collectAsState()
+    val streams by s.libraryStreams.collectAsState()
+    val theme by s.theme.collectAsState()
+    val night by s.nightLight.collectAsState()
+    val snooze by s.nightSnooze.collectAsState()
+    val nightNow = Night.kelvin > 0
+    var eq by remember { mutableStateOf(false) }
+    var sleep by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    val mode = when { nightNow -> "Night"; P.light -> "Light"; else -> "Dark" }
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuickTile("Offline", if (offline) "On" else "Off", offline, Modifier.weight(1f)) { s.setOffline(!offline) }
+            QuickTile("Mode", mode, nightNow, Modifier.weight(1f)) {
+                // Light → Dark → Night → Light. A routine that's on now is snoozed until it ends.
+                when (mode) {
+                    "Light" -> { s.setTheme("Dark"); if (night == "On") s.setNightLight("Off") }
+                    // A routine that was snoozed comes back if it's its time; otherwise the light just goes on.
+                    "Dark" -> { if (night == "Routine") s.setNightSnooze(0L); if (!(night == "Routine" && s.nightOn())) s.setNightLight("On") }
+                    else -> { if (night == "Routine") s.setNightSnooze(s.nightEnds()) else s.setNightLight("Off"); s.setTheme("Light") }
+                }
+            }
+            QuickTile("Streams", if (streams) "In library" else "Hidden", streams, Modifier.weight(1f)) { s.setLibraryStreams(!streams) }
+        }
+        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuickTile("Import", "Links, files", false, Modifier.weight(1f)) { importing = true }
+            QuickTile("Equaliser", s.equalizer.collectAsState().value, s.equalizer.collectAsState().value != "Off", Modifier.weight(1f)) { eq = true }
+            val at by a.app.sleep.at.collectAsState()
+            QuickTile("Sleep", if (at != null) "On" else "Off", at != null, Modifier.weight(1f)) { sleep = true }
+        }
+    }
+    if (eq) Popup({ eq = false }) {
+        Text("EQUALISER", style = Type.kicker)
+        val cur by s.equalizer.collectAsState()
+        androidx.compose.foundation.layout.FlowRow {
+            (listOf("Off") + a.app.player.equalizerPresets).forEach { p ->
+                val on = p == cur
+                Text(p, style = Type.action.copy(color = if (on) P.onAccent else P.graphite),
+                    modifier = Modifier.padding(3.dp).border(1.dp, if (on) P.accent else P.hairline).background(if (on) P.accent else androidx.compose.ui.graphics.Color.Transparent)
+                        .tap { s.setEqualizer(p) }.padding(horizontal = 10.dp, vertical = 6.dp))
+            }
+        }
+        Text("ReplayGain", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
+        Switcher(listOf("Off", "Track", "Album"), s.replayGain.collectAsState().value) { s.setReplayGain(it) }
+        LinkText("Done", color = P.graphite) { eq = false }
+    }
+    if (sleep) SleepPopup { sleep = false }
+    if (importing) Popup({ importing = false }) {
+        Text("IMPORT", style = Type.kicker)
+        ImportLinks()
+        LinkText("Done", color = P.graphite) { importing = false }
+    }
+}
+
+/** A quick setting: its name, its state under it; filled with the accent while on. */
+@Composable
+private fun QuickTile(name: String, state: String, on: Boolean, modifier: Modifier, onTap: () -> Unit) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Column(modifier.border(1.dp, if (on) P.accent else P.hairline).background(if (on) P.accent else androidx.compose.ui.graphics.Color.Transparent)
+        .tap { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick); onTap() }.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Text(name, style = Type.action.copy(color = if (on) P.onAccent else P.ink), maxLines = 1)
+        Text(state, style = Type.meta.copy(color = if (on) P.onAccent else P.graphite), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * The panel behind the title bar's sliders button: it drops down over the top of the page, which
+ * stays where it is and can still be used; the button again (or ✕) folds it. The gear opens all
+ * of Settings.
+ */
+@UnstableApi
+@Composable
+fun QuickPanel(modifier: Modifier = Modifier, onClose: () -> Unit) {
+    val a = LocalActions.current
+    Column(modifier.fillMaxWidth().background(P.paper).padding(horizontal = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("QUICK SETTINGS", style = Type.kicker, modifier = Modifier.weight(1f))
+            Box(Modifier.size(44.dp).tap { onClose(); a.nav.stack.clear(); a.app.settings.setLastSection("Settings") }, contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Sharp.Settings, "All settings", tint = P.ink)
+            }
+            Box(Modifier.size(44.dp).tap(onClose), contentAlignment = Alignment.Center) { Text("✕", style = Type.body.copy(color = P.graphite)) }
+        }
+        QuickRow()
+        Rule(thick = true)
     }
 }
 
@@ -258,33 +369,76 @@ private fun BackupLinks() {
     val a = LocalActions.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val s = a.app.settings
+    // Backing up: a password (or none), then where to save.
+    var asking by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    // Restoring: the file's text, waiting for its password.
+    var locked by remember { mutableStateOf<String?>(null) }
+    var unlock by remember { mutableStateOf("") }
+    var withSettings by remember { mutableStateOf(true) }
+    val songs = a.app.library.library.value.songs
+    fun relink(t: app.playa.data.Track) =
+        // A file that moved since the backup is found again by title, artist and length.
+        if (t.isOnline || songs.any { it.key == t.key }) t
+        else songs.firstOrNull { it.title.equals(t.title, true) && it.artist.equals(t.artist, true) && (t.durationMs == 0L || kotlin.math.abs(it.durationMs - t.durationMs) < 2500) } ?: t
+
+    fun restore(text: String, pass: String?) = scope.launch {
+        runCatching { app.playa.data.Backup.importAll(a.dao, s, text, pass, withSettings, ::relink) }
+            .onSuccess { r -> locked = null; unlock = ""
+                a.snack("Restored ${r.playlists} ${if (r.playlists == 1) "playlist" else "playlists"}" + (if (r.skipped > 0) " (${r.skipped} already here)" else "") +
+                    (if (r.plays > 0) ", ${r.plays} listens" else "") + (if (r.settings > 0) ", settings" else "")) }
+            .onFailure { e -> when (e) {
+                is app.playa.data.Backup.NeedsPassword -> locked = text
+                is app.playa.data.Backup.WrongPassword -> a.snack("Wrong password")
+                else -> a.snack("Couldn't restore: ${e.message}")
+            } }
+    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val pass = password.takeIf { it.isNotEmpty() }; password = ""; again = ""
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                val json = app.playa.data.Backup.export(a.dao)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(json.toByteArray()) } }
-            }.onSuccess { a.snack("Playlists backed up") }.onFailure { a.snack("Couldn't save: ${it.message}") }
+                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { app.playa.data.Backup.exportAll(a.dao, s, pass) }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } }
+            }.onSuccess { a.snack(if (pass != null) "Backed up, locked with your password" else "Backed up") }.onFailure { a.snack("Couldn't save: ${it.message}") }
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            runCatching {
-                val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { app.playa.data.Limits.text(it, app.playa.data.Limits.TEXT_FILE, "That file") } }
-                val songs = a.app.library.library.value.songs
-                app.playa.data.Backup.import(a.dao, json) { t ->
-                    // A file that moved since the backup is found again by title, artist and length.
-                    if (t.isOnline || songs.any { it.key == t.key }) t
-                    else songs.firstOrNull { it.title.equals(t.title, true) && it.artist.equals(t.artist, true) && (t.durationMs == 0L || kotlin.math.abs(it.durationMs - t.durationMs) < 2500) } ?: t
-                }
-            }.onSuccess { (n, skip) -> a.snack("Added $n ${if (n == 1) "playlist" else "playlists"}" + if (skip > 0) ", $skip already here" else "") }
-                .onFailure { a.snack("Couldn't restore: ${it.message}") }
+            val text = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { app.playa.data.Limits.text(it, app.playa.data.Limits.TEXT_FILE, "That file") } } }
+                .getOrElse { a.snack("Couldn't read it: ${it.message}"); return@launch }
+            restore(text, null)
         }
     }
     Row {
-        LinkText("Back up") { save.launch("playa-playlists-${java.time.LocalDate.now()}.json") }
+        LinkText("Back up") { asking = true }
         LinkText("Restore") { open.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
+    }
+    Toggle("Restore settings too", withSettings) { withSettings = it }
+    if (asking) Popup({ asking = false; password = ""; again = "" }) {
+        Text("BACK UP", style = Type.kicker)
+        Text("Playlists, stars, Sync, history and settings.", style = Type.meta)
+        Field(password, { password = it }, "Password (optional)", secret = true)
+        if (password.isNotEmpty()) Field(again, { again = it }, "Password again", secret = true)
+        val ok = password.isEmpty() || password == again
+        if (password.isNotEmpty() && again.isNotEmpty() && !ok) Text("The passwords don't match.", style = Type.meta.copy(color = P.accent))
+        Row {
+            LinkText(if (password.isEmpty()) "Back up" else "Back up locked", enabled = ok) { asking = false; save.launch("playa-backup-${java.time.LocalDate.now()}.json") }
+            LinkText("Cancel", color = P.graphite) { asking = false; password = ""; again = "" }
+        }
+    }
+    locked?.let { text ->
+        Popup({ locked = null; unlock = "" }) {
+            Text("LOCKED BACKUP", style = Type.kicker)
+            Field(unlock, { unlock = it }, "Password", secret = true, onSubmit = { restore(text, unlock) })
+            Row {
+                LinkText("Restore", enabled = unlock.isNotEmpty()) { restore(text, unlock) }
+                LinkText("Cancel", color = P.graphite) { locked = null; unlock = "" }
+            }
+        }
     }
 }
 
@@ -297,8 +451,8 @@ private fun HistoryLinks() {
     var ask by remember { mutableStateOf<String?>(null) }
     val searches by a.app.settings.searchHistory.collectAsState()
     Row {
-        LinkText("Clear search history", enabled = searches.isNotEmpty()) { ask = "search" }
-        LinkText("Clear listening history") { ask = "plays" }
+        LinkText("Clear searches", enabled = searches.isNotEmpty()) { ask = "search" }
+        LinkText("Clear listens") { ask = "plays" }
     }
     ask?.let { what ->
         Popup({ ask = null }) {

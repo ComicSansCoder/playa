@@ -43,6 +43,8 @@ import kotlinx.coroutines.withContext
  */
 object SearchState {
     var source by mutableStateOf(Source.YT_MUSIC)
+    /** Set from Settings the first time Search opens. */
+    var sourceChosen = false
     var query by mutableStateOf("")
     /** The words last searched online; while the box still says this, online results show. */
     var submitted by mutableStateOf<String?>(null)
@@ -82,6 +84,7 @@ fun SearchScreen(ui: PlayerUi) {
     val box = remember { FocusRequester() }
     var busy by s::busy
     var err by s::err
+    if (!s.sourceChosen) { s.sourceChosen = true; s.source = Source.entries.firstOrNull { it.label == settings.searchSource.value } ?: Source.YT_MUSIC }
     // The keyboard comes up for a new search, not when coming back to results.
     LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { box.requestFocus() } }
 

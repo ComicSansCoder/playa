@@ -205,7 +205,7 @@ fun TaggerScreen(tracks: List<Track>) {
                 if (writeCover && !offline && first.tags.coverUrl != null) {
                     val urls = listOfNotNull(first.tags.coverUrl, first.tags.mbReleaseGroupId?.let { "https://coverartarchive.org/release-group/$it/front-500" })
                     var i by remember(urls) { mutableIntStateOf(0) }
-                    AsyncImage(urls[i.coerceAtMost(urls.size - 1)], null, Modifier.size(72.dp).background(Color(0xFF111111)),
+                    AsyncImage(urls[i.coerceAtMost(urls.size - 1)], null, Modifier.size(72.dp).background(P.lifted),
                         contentScale = ContentScale.Crop, onError = { if (i < urls.size - 1) i++ })
                 }
                 Column(Modifier.weight(1f)) {

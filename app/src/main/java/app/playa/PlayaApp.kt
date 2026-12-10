@@ -23,6 +23,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.flatMapLatest
 
 @UnstableApi
 class PlayaApp : Application(), SingletonImageLoader.Factory {
@@ -78,7 +81,9 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
 
     val player: VlcPlayer by lazy {
         VlcPlayer(this, settings.replayGain.value).also {
-            app.playa.playback.Memory(it, app.playa.playback.QueueStore(this), db.dao(), scope).start()
+            val resume = app.playa.playback.Resume(this, { settings.resumeLong.value }, { settings.resumeMinutes.value * 60_000L })
+            it.resumeAt = { t -> resume.at(t.key, t.durationMs) }
+            app.playa.playback.Memory(it, app.playa.playback.QueueStore(this), db.dao(), scope, resume).start()
             app.playa.widget.PlayaWidget.follow(this, it)
             // Streams you already own play from the file.
             it.localFor = { t -> library.owned(t) }
@@ -139,12 +144,77 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         extractor = app.playa.online.ExtractorCheck(this, scope)
         Online.newerExtractor = { extractor.newer.value }
         library.onScanned = { countUntagged(); releases.check(force = false); extractor.check() }
+        autoDownloads()
+        if (BuildConfig.DEBUG) debugAutoBrowse()
         // Every launch looks for new files (and tags them, if that's on).
         library.refresh()
         lyrics = app.playa.lyrics.LyricsFinder(this, tagWriter)
         // Stream waveforms cost a download each: with Wi-Fi only on, only on Wi-Fi.
         waveforms = app.playa.playback.Waveforms(this) { settings.streamWaveforms.value && (!settings.wifiOnly.value || network.unmetered.value) }
     }
+
+    /**
+     * Playlists set to "Download new tracks": every stream in them that isn't on the phone yet is
+     * downloaded with Playa (Wi-Fi only if that's set), once; a download that failed isn't retried
+     * by itself. Seeker can't be driven this way: it only takes one search at a time, by hand.
+     */
+    private fun autoDownloads() {
+        val dao = db.dao()
+        kotlinx.coroutines.flow.combine(settings.autoDownload, settings.offlineOnly, library.library) { keys, off, _ -> if (off) emptySet() else keys }
+            .flatMapLatestCompat { keys ->
+                val flows = keys.mapNotNull { k ->
+                    when {
+                        k.startsWith("pl:") -> k.removePrefix("pl:").toLongOrNull()?.let { dao.playlistTracks(it) }
+                        k.startsWith("sh:") -> k.removePrefix("sh:").toLongOrNull()?.let { dao.sharedTracks(it) }
+                        else -> null
+                    }
+                }
+                if (flows.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyList()) else kotlinx.coroutines.flow.combine(flows) { it.toList().flatten() }
+            }
+            .onEach { tracks ->
+                val tried = downloads.list.value.map { it.track.key }.toSet()
+                val want = tracks.filter { it.isOnline && library.owned(it) == null && it.key !in tried }.distinctBy { it.key }
+                if (want.isNotEmpty()) downloads.add(want)
+            }.launchIn(scope)
+    }
+
+    /**
+     * Debug builds only: `adb shell am broadcast -a app.playa.DEBUG_AUTO` walks the tree Android
+     * Auto sees (through the real session, as a browser) and logs it under the tag PlayaAuto.
+     */
+    private fun debugAutoBrowse() {
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                val token = androidx.media3.session.SessionToken(c, android.content.ComponentName(c, app.playa.playback.PlaybackService::class.java))
+                scope.launch {
+                    val b = androidx.media3.session.MediaBrowser.Builder(c, token).buildAsync().await()
+                    suspend fun kids(id: String) = b.getChildren(id, 0, 8, null).await().value.orEmpty()
+                    val rr = b.getLibraryRoot(null).await(); android.util.Log.i("PlayaAuto", "root result ${rr.resultCode}"); val root = rr.value
+                    android.util.Log.i("PlayaAuto", "root ${root?.mediaId} ${root?.mediaMetadata?.title}")
+                    kids(root?.mediaId ?: "root").forEach { top ->
+                        val under = kids(top.mediaId)
+                        android.util.Log.i("PlayaAuto", "${top.mediaMetadata.title} (${top.mediaId}): ${under.size}+ · " + under.take(3).joinToString(" | ") { it.mediaMetadata.title.toString() })
+                        under.firstOrNull { it.mediaMetadata.isBrowsable == true }?.let { l ->
+                            android.util.Log.i("PlayaAuto", "  ${l.mediaMetadata.title}: " + kids(l.mediaId).take(3).joinToString(" | ") { "${it.mediaMetadata.title} [${it.mediaId.take(40)}]" })
+                        }
+                    }
+                    // With --ez play true: plays the second track of the first album, as the car would.
+                    if (i.getBooleanExtra("play", false)) {
+                        val album = kids("albums").first()
+                        val track = kids(album.mediaId)[1]
+                        b.setMediaItem(track); b.prepare(); b.play()
+                        kotlinx.coroutines.delay(3000)
+                        android.util.Log.i("PlayaAuto", "playing ${b.currentMediaItem?.mediaMetadata?.title} (${b.currentMediaItemIndex + 1} of ${b.mediaItemCount}), state ${b.playbackState}, ${b.isPlaying}")
+                    }
+                    b.release()
+                }
+            }
+        }
+        registerReceiver(r, android.content.IntentFilter("app.playa.DEBUG_AUTO"), RECEIVER_EXPORTED)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun <T, R> kotlinx.coroutines.flow.Flow<T>.flatMapLatestCompat(f: (T) -> kotlinx.coroutines.flow.Flow<R>) = flatMapLatest(f)
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)

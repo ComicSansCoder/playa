@@ -7,8 +7,8 @@ import android.net.Uri
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import app.playa.MainActivity
 import app.playa.PlayaApp
 import app.playa.online.NetGate
@@ -17,22 +17,22 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 @UnstableApi
-class PlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
 
     override fun onCreate() {
         super.onCreate()
         setMediaNotificationProvider(androidx.media3.session.DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(app.playa.R.drawable.ic_clef) })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(this, PlayaApp.get(this).player)
+        val app = PlayaApp.get(this)
+        session = MediaLibrarySession.Builder(this, app.player, SessionGuard(AutoLibrary(app)))
             .setSessionActivity(open)
-            .setCallback(SessionGuard())
             .setBitmapLoader(GatedBitmapLoader(this, DataSourceBitmapLoader.Builder(this).build()))
             .build()
     }
 
-    override fun onGetSession(info: MediaSession.ControllerInfo) = session
+    override fun onGetSession(info: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = session?.player

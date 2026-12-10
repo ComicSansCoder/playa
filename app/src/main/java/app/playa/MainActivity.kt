@@ -113,6 +113,8 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     val actions = remember { Actions(app, nav, { message = it; undo = null }, { m, u -> message = m; undo = u }) }
     val stars by app.db.dao().starKeys().collectAsState(emptyList())
     LaunchedEffect(stars) { actions.stars = stars.toSet() }
+    LaunchedEffect(ui.queue) { actions.queueKeys = ui.queue.mapTo(HashSet()) { it.key } }
+    LaunchedEffect(ui.track?.key) { actions.playingKey = ui.track?.key }
     val libStreams by app.settings.libraryStreams.collectAsState()
     val offlineNow by app.settings.offlineOnly.collectAsState()
     LaunchedEffect(libStreams, offlineNow) { actions.streamsInLibrary = libStreams && !offlineNow }
@@ -129,7 +131,30 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     LaunchedEffect(Unit) { if (openNowPlaying) sheet.pos.snapTo(0f); if (openReleases) nav.push(Route.Releases) }
     val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); nav.stack.clear() } }
     var selMenu by remember { mutableStateOf(false) }
+    var quick by remember { mutableStateOf(false) }
+    // Moving to another page or section folds Quick settings away.
+    LaunchedEffect(section, nav.top) { quick = false }
     val accent by app.settings.accent.collectAsState()
+    val fadeS by app.settings.sheenFade.collectAsState()
+    val edgeSpeed by app.settings.edgeSpeed.collectAsState()
+    LaunchedEffect(fadeS, edgeSpeed) { Idle.QUIET_MS = fadeS * 1000L; EdgeScroll.SPEED_DP = when (edgeSpeed) { "Slow" -> 500f; "Fast" -> 1500f; else -> 900f } }
+    // Light, dark, and the night light (which is always dark), checked again every minute for the routine.
+    val themeSetting by app.settings.theme.collectAsState()
+    val nightMode by app.settings.nightLight.collectAsState()
+    val nightK by app.settings.nightKelvin.collectAsState()
+    val nightFrom by app.settings.nightFrom.collectAsState()
+    val nightTo by app.settings.nightTo.collectAsState()
+    val nightSnooze by app.settings.nightSnooze.collectAsState()
+    var nightNow by remember { mutableStateOf(app.settings.nightOn()) }
+    LaunchedEffect(nightMode, nightFrom, nightTo, nightSnooze) { while (true) { nightNow = app.settings.nightOn(); delay(30_000) } }
+    LaunchedEffect(nightNow, nightK) { Night.kelvin = if (nightNow) nightK else 0 }
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val light = !nightNow && (themeSetting == "Light" || (themeSetting == "System" && !systemDark))
+    val activity = ctx as? androidx.activity.ComponentActivity
+    LaunchedEffect(light) {
+        val style = if (light) SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) else SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
 
     val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { notif.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -140,9 +165,13 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     LaunchedEffect(actions.trashRequest) { actions.trashRequest?.let { deleting = it; actions.trashRequest = null } }
     val deleteScope = rememberCoroutineScope()
 
-    BackHandler(menu.open || sheet.isOpen || nav.stack.isNotEmpty() || actions.selection.active || section != "Library") {
+    // Adding to playlists opens the PLAYLISTS row: on Home it's the row itself, elsewhere it's docked above the player.
+    LaunchedEffect(actions.addToPlaylist) { if (actions.addToPlaylist != null) sheet.hide() }
+    BackHandler(quick || menu.open || sheet.isOpen || nav.stack.isNotEmpty() || actions.selection.active || section != "Library" || actions.addToPlaylist != null) {
         when {
+            quick -> quick = false
             menu.open -> menu.open = false
+            actions.addToPlaylist != null -> actions.addToPlaylist = null
             actions.selection.active -> actions.selection.clear()
             sheet.isOpen -> sheet.hide()
             nav.stack.isNotEmpty() -> nav.pop()
@@ -150,9 +179,9 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
         }
     }
 
-    PlayaTheme(accent, section == "Settings" && nav.stack.isEmpty() && !searching) {
+    PlayaTheme(accent, section == "Settings" && nav.stack.isEmpty() && !searching, light) {
         CompositionLocalProvider(LocalActions provides actions, LocalDither provides offline) {
-            Idle.Watch(Modifier.fillMaxSize()) {
+            Idle.Watch(Modifier.fillMaxSize().nightLight()) {
             Box(Modifier.fillMaxSize().background(P.paper)) {
                 Column(Modifier.fillMaxSize().systemBarsPadding()) {
                     Column(Modifier.padding(horizontal = 6.dp).padding(top = 2.dp)) {
@@ -178,6 +207,10 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                                             Text(" ▾", style = Type.body.copy(color = if (menu.open) P.accent else P.graphite))
                                         }
                                     }
+                                }
+                                // Quick settings, left of search.
+                                Box(Modifier.size(48.dp).tap { quick = !quick }, contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Sharp.Tune, "Quick settings", tint = if (quick) P.accent else P.ink)
                                 }
                                 Box(Modifier.size(48.dp).tap { nav.toggleSearch() }, contentAlignment = Alignment.Center) {
                                     Icon(if (searching) Icons.Sharp.Close else Icons.Sharp.Search, "Search", tint = if (searching) P.accent else P.ink)
@@ -215,9 +248,16 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                             }
                           }
                         }
-                        if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(Alignment.BottomCenter)) { message = null; undo = null }
+                        // While adding to playlists the row is at the bottom, so messages show at the top.
+                        // Quick settings: over the top of the page, not hiding it.
+                        androidx.compose.animation.AnimatedVisibility(quick, Modifier.align(Alignment.TopCenter),
+                            enter = androidx.compose.animation.expandVertically(Motion.enter(200)), exit = androidx.compose.animation.shrinkVertically(Motion.exit(150))) {
+                            QuickPanel { quick = false }
+                        }
+                        if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(if (actions.addToPlaylist != null) Alignment.TopCenter else Alignment.BottomCenter)) { message = null; undo = null }
                         SectionMenuPanel(menu, if (searching) null else section, Modifier.padding(start = 12.dp))
                     }
+                    if (nav.top != null || section != "Library" || searching) PickShelf()
                     PlayingBar(ui, sheet)
                 }
                 // Now Playing sits below the screen and slides up with the finger.
@@ -239,7 +279,6 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                     }
                 }
                 MainActivity.Shared.text?.let { t -> SharePopup(t) { MainActivity.Shared.text = null } }
-                AddToPlaylistPopup()
                 LibraryChoicePopup()
                 RenamePopup()
                 deleting?.let { list ->
@@ -287,7 +326,7 @@ private fun MessageBar(message: String?, undo: (() -> Unit)?, modifier: Modifier
     if (message != null) { last = message; lastUndo = undo }
     AnimatedVisibility(message != null, modifier,
         enter = EnterTransition.None, exit = ExitTransition.None) {
-        Row(Modifier.padding(14.dp).fillMaxWidth().background(Color(0xFF141414)).border(0.5.dp, P.accent).tap(dismiss).padding(start = 14.dp, end = 4.dp),
+        Row(Modifier.padding(14.dp).fillMaxWidth().background(P.lifted).border(0.5.dp, P.accent).tap(dismiss).padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(last, style = Type.body, modifier = Modifier.weight(1f).padding(vertical = 14.dp))
             lastUndo?.let { u -> LinkText("Undo", Modifier.padding(horizontal = 8.dp)) { u(); dismiss() } }

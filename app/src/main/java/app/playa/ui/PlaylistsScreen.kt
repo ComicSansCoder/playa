@@ -121,7 +121,12 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                 SortControls(sort, down, PLAYLIST_TRACK_SORTS, { sort = it; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }) { down = !down }
                 Spacer(Modifier.weight(1f))
                 if (canEdit) LinkText(if (editing) "Done" else "Edit", color = if (editing) P.accent else P.graphite) { editing = !editing }
-                MoreButton(listOf(
+                val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsState().value
+                MoreButton(listOfNotNull(
+                    (if (autoDl) "Stop downloading new tracks" else "Download new tracks") to {
+                        a.app.settings.setAutoDownload("pl:$id", !autoDl)
+                        a.snack(if (autoDl) "New tracks won't be downloaded" else "Downloading its streams with Playa")
+                    },
                     "Rename" to { renaming = true },
                     (if ("pl:$id" in pinned) "Unpin" else "Pin to the front") to { a.app.settings.setPinned("pl:$id", "pl:$id" !in pinned) },
                     "New art" to { a.app.settings.newArt("pl:$id") },
@@ -133,7 +138,7 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
             val index by rememberUpdatedState(i)
             val lifted = editing && i == dragging
             Box(Modifier.zIndex(if (lifted) 1f else 0f).graphicsLayer { if (lifted) translationY = offset }
-                .onSizeChanged { rowH = it.height.coerceAtLeast(1) }.background(if (lifted) Color(0xFF1A1A1A) else Color.Transparent)) {
+                .onSizeChanged { rowH = it.height.coerceAtLeast(1) }.background(if (lifted) P.lifted else Color.Transparent)) {
                 TrackRow(t, shown, i, ui.track?.key == t.key, RowPlace.InPlaylist(id, idx[i]), trailing = if (!editing) null else ({
                     Box(Modifier.size(width = 44.dp, height = 46.dp).pointerInput(Unit) {
                         detectDragGestures(

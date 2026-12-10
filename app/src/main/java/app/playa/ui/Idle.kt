@@ -13,7 +13,8 @@ import kotlinx.coroutines.delay
  * left still, they fade away and stop (no sensor, no redrawing), and come back at the next touch.
  */
 object Idle {
-    const val QUIET_MS = 5_000L
+    /** Stillness before sheens fade (Settings). */
+    var QUIET_MS = 5_000L
     /** Set by the activity: false while Playa isn't the app in front. */
     var resumed by mutableStateOf(true)
     /** False once the screen hasn't been touched for a while. */

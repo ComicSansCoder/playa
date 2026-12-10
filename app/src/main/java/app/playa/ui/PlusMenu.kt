@@ -108,13 +108,13 @@ fun HoldMenu(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifie
     }, contentAlignment = Alignment.Center) {
         content(open)
         if (open) Popup(popupPositionProvider = AboveOrBelow, onDismissRequest = { open = false; hovered = null }, properties = PopupProperties(focusable = true)) {
-            Column(Modifier.widthIn(min = 230.dp).background(MenuGrey)) {
+            Column(Modifier.widthIn(min = 230.dp).nightLight().background(MenuGrey)) {
                 items.forEach { (label, _) ->
                     val on = label == active
-                    Text(label, style = Type.body.copy(color = if (on) Color.White else P.ink),
+                    Text(label, style = Type.body.copy(color = if (on) P.paper else P.ink),
                         modifier = Modifier.widthIn(min = 230.dp)
                             .onGloballyPositioned { val p = it.positionOnScreen(); bounds[label] = Rect(p.x, p.y, p.x + it.size.width, p.y + it.size.height) }
-                            .background(when { label == hovered -> P.accent.copy(alpha = 0.35f); on -> Color.Black; else -> Color.Transparent })
+                            .background(when { label == hovered -> P.accent.copy(alpha = 0.35f); on -> P.ink; else -> Color.Transparent })
                             .tap { pick(label) }.padding(horizontal = 18.dp, vertical = 13.dp))
                 }
             }

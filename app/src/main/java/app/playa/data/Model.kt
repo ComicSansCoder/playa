@@ -127,7 +127,7 @@ data class ArtistCount(val artist: String, val plays: Int, val ms: Long)
 data class AlbumCount(val album: String, val artist: String, val artUri: String?, val albumId: Long, val plays: Int, val ms: Long)
 /** How many of some tracks a playlist holds. */
 data class ListCount(val playlistId: Long, val n: Int)
-data class HistoryRow(@Embedded val track: Track, val at: Long)
+data class HistoryRow(@Embedded val track: Track, val at: Long, val playId: Long = 0, val playMs: Long = 0)
 
 @Dao
 interface MusicDao {
@@ -195,8 +195,14 @@ interface MusicDao {
         upsertTracks(listOf(file)); rekeyEntries(old, file.key); rekeyPlays(old, file.key); rekeyStars(old, file.key)
         for (id in lists) { val keys = orderedKeys(id); val once = keys.distinct(); if (once.size != keys.size) replaceEntries(id, once) else touch(id) }
     }
-    @Query("SELECT t.*, p.at FROM plays p JOIN tracks t ON t.`key` = p.trackKey ORDER BY p.at DESC LIMIT :n")
+    @Query("SELECT t.*, p.at, p.id AS playId, p.ms AS playMs FROM plays p JOIN tracks t ON t.`key` = p.trackKey ORDER BY p.at DESC LIMIT :n")
     fun history(n: Int): Flow<List<HistoryRow>>
+    @Query("DELETE FROM plays WHERE id = :id") suspend fun deletePlay(id: Long)
+    // ---- For backups ----
+    @Query("SELECT * FROM plays ORDER BY at") suspend fun allPlays(): List<Play>
+    @Query("SELECT DISTINCT t.* FROM plays p JOIN tracks t ON t.`key` = p.trackKey") suspend fun playedTracks(): List<Track>
+    @Insert suspend fun insertPlays(p: List<Play>)
+    @Query("SELECT * FROM renames") suspend fun allRenames(): List<Rename>
     @Query("SELECT t.*, COUNT(*) AS plays, SUM(p.ms) AS ms FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE p.at >= :since GROUP BY p.trackKey ORDER BY plays DESC, ms DESC LIMIT :n")
     fun topTracks(since: Long, n: Int): Flow<List<PlayCount>>
     @Query("SELECT t.artist AS artist, COUNT(*) AS plays, SUM(p.ms) AS ms FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE p.at >= :since GROUP BY t.artist ORDER BY plays DESC LIMIT :n")

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -87,7 +88,7 @@ fun Artwork(data: Any?, size: Dp?, modifier: Modifier = Modifier) {
 fun rememberPlaylistArt(id: Long, name: String): ImageBitmap = remember(id, name) { Dither.generated(id * 31 + name.hashCode()).asImageBitmap() }
 
 @Composable
-private fun Blank() = Box(Modifier.fillMaxSize().background(Color(0xFF111111)).border(0.5.dp, P.hairline), contentAlignment = Alignment.Center) {
+private fun Blank() = Box(Modifier.fillMaxSize().background(P.lifted).border(0.5.dp, P.hairline), contentAlignment = Alignment.Center) {
     Icon(Icons.Sharp.MusicNote, null, tint = P.hairline)
 }
 
@@ -147,7 +148,8 @@ class Selection {
 
 /**
  * Tap runs [onTap]; hold selects [pick], and sliding up or down without lifting selects every row
- * passed over ([group] keeps the queue and the page beneath it apart).
+ * passed over ([group] keeps the queue and the page beneath it apart). Holding near the list's top
+ * or bottom edge scrolls it (see [EdgeScroll]) and keeps selecting.
  */
 @Composable
 fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier {
@@ -157,7 +159,13 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
     val p by rememberUpdatedState(pick)
     var at by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
     DisposableEffect(pick.id) { onDispose { sel.unregister(pick.id) } }
-    return this.onGloballyPositioned { at = it; sel.register(p, group, it) }.pointerInput(pick.id) {
+    val dispatcher = remember { androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher() }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current.density
+    // Kept alive while it's being dragged from, even once scrolled out of sight.
+    val pinnable = androidx.compose.ui.layout.LocalPinnableContainer.current
+    return this.nestedScroll(remember { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {} }, dispatcher)
+        .onGloballyPositioned { at = it; sel.register(p, group, it) }.pointerInput(pick.id) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val held = awaitLongPressOrCancellation(down.id)
@@ -167,14 +175,34 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
             }
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             sel.beginDrag(p)
-            while (true) {
-                val ev = awaitPointerEvent()
-                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
-                val lifted = !c.pressed
-                at?.takeIf { it.isAttached }?.let { if (sel.dragTo(it.localToWindow(c.position).y)) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
-                c.consume()
-                if (lifted) break
+            val pin = pinnable?.pin()
+            // Window height of the finger, and the list it's in, for scrolling at the edges.
+            var fingerY = at?.takeIf { it.isAttached }?.localToWindow(down.position)?.y ?: 0f
+            val view = at?.takeIf { it.isAttached }?.let(EdgeScroll::viewport)
+            val edge = if (view == null) null else scope.launch {
+                var since = -1L; var last = 0L
+                while (true) {
+                    val now = androidx.compose.runtime.withFrameMillis { it }
+                    val frame = if (last == 0L) 16f else (now - last).toFloat().coerceIn(1f, 50f); last = now
+                    if (!EdgeScroll.inZone(fingerY, view.top, view.bottom, density)) { since = -1L; continue }
+                    if (since < 0) since = now
+                    val d = EdgeScroll.step(fingerY, view.top, view.bottom, now - since, frame, density)
+                    // A drag of -d: the list moves the other way, showing what's past the edge.
+                    dispatcher.dispatchPostScroll(androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(0f, -d),
+                        androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput)
+                    if (sel.dragTo(fingerY)) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                }
             }
+            try {
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    val lifted = !c.pressed
+                    at?.takeIf { it.isAttached }?.let { fingerY = it.localToWindow(c.position).y; if (sel.dragTo(fingerY)) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
+                    c.consume()
+                    if (lifted) break
+                }
+            } finally { edge?.cancel(); pin?.release() }
         }
     }
 }
@@ -195,6 +223,10 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         cm.setPrimaryClip(android.content.ClipData.newPlainText(t.title, t.uri))
         snack("Link copied")
     }
+
+    /** Keys of the tracks in the queue, and of the one playing; kept current by the root, so rows anywhere can show it. */
+    var queueKeys by mutableStateOf<Set<String>>(emptySet())
+    var playingKey by mutableStateOf<String?>(null)
 
     /** Keys of everything starred; kept current by the root. */
     var stars by mutableStateOf<Set<String>>(emptySet())
@@ -368,9 +400,9 @@ fun SwipeRow(lead: List<SwipeAction>, trail: SwipeAction?, content: @Composable 
             val st = stage(dx)
             val action = if (dx > 0) lead.getOrNull(st.coerceAtLeast(0)) else trail
             val live = st >= 0
-            Row(Modifier.matchParentSize().background(if (live) (if (dx > 0) P.ink else P.accent) else Color.Black).padding(horizontal = 18.dp),
+            Row(Modifier.matchParentSize().background(if (live) (if (dx > 0) P.ink else P.accent) else P.card).padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                val c = if (live) Color.Black else P.graphite
+                val c = if (live) (if (dx > 0) P.paper else P.onAccent) else P.graphite
                 if (dx > 0) Text(action?.label?.uppercase() ?: "", style = Type.kicker.copy(color = c))
                 Spacer(Modifier.weight(1f))
                 if (dx < 0) Text(action?.label?.uppercase() ?: "", style = Type.kicker.copy(color = c))
@@ -418,7 +450,7 @@ fun mark(local: Boolean, starred: Boolean) = when { starred -> "★"; local -> "
  * The ◇ / ◆ / ★ beside a row. On things that are on the phone it's a button: tap to star or unstar.
  */
 @Composable
-fun Mark(local: Boolean, starKey: String?, modifier: Modifier = Modifier, canStar: Boolean = local) {
+fun Mark(local: Boolean, starKey: String?, modifier: Modifier = Modifier, canStar: Boolean = local, tint: Color? = null) {
     val a = LocalActions.current
     val haptic = LocalHapticFeedback.current
     val on = starKey != null && starKey in a.stars
@@ -426,7 +458,7 @@ fun Mark(local: Boolean, starKey: String?, modifier: Modifier = Modifier, canSta
     Box(modifier.size(width = 34.dp, height = 40.dp)
         .then(if (canStar) Modifier.tap { haptic.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn); a.toggleStar(starKey!!) } else Modifier),
         contentAlignment = Alignment.Center) {
-        Text(mark(local, on), style = Type.name.copy(color = if (on) P.accent else P.graphite, fontSize = 15.sp))
+        Text(mark(local, on), style = Type.name.copy(color = tint ?: if (on) P.accent else P.graphite, fontSize = 15.sp))
     }
 }
 
@@ -478,20 +510,28 @@ fun TrackRow(
     val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
+    val short by a.app.settings.swipeShort.collectAsState()
+    val long by a.app.settings.swipeLong.collectAsState()
+    fun act(name: String) = if (name == "Add to queue") SwipeAction("Add to queue") { a.enqueue(listOf(t)) } else SwipeAction("Play next") { a.playNext(listOf(t)) }
     val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next))
-    else listOf(
-        SwipeAction("Play next") { a.playNext(listOf(t)) },
-        SwipeAction("Add to queue") { a.enqueue(listOf(t)) },
-    )
+    else listOfNotNull(act(short), long.takeIf { it != "None" && it != short }?.let(::act))
     // Right to left: in the queue it comes out; anywhere else the playlists open, to add it (or,
     // where it's already in one, take it out), and a stream not on the phone can be downloaded.
     // Files on the phone are never deleted by a swipe; that's in the long-press menu only.
     val trail = if (place is RowPlace.InQueue) SwipeAction("Remove from queue", place.remove)
         else SwipeAction(if (local) "Add to playlist" else "Add to library") { a.addToPlaylist = listOf(t) }
+    // Anywhere a track is listed: in the accent while it's in the queue; inverted (ink ground,
+    // paper words) while it's the one playing.
+    val own = a.localOf(t).key
+    val isPlaying = playing || (a.playingKey != null && (a.playingKey == t.key || a.playingKey == own))
+    val queued = place is RowPlace.InQueue || t.key in a.queueKeys || own in a.queueKeys
+    val inverted = isPlaying && !selected
+    val titleColor = when { inverted -> P.paper; queued -> P.accent; else -> P.ink }
+    val subColor = when { inverted -> P.paper.copy(alpha = 0.8f); queued -> P.accent.copy(alpha = 0.75f); else -> P.graphite }
     SwipeRow(lead, trail) {
         Row(
             Modifier.fillMaxWidth()
-                .background(if (selected) P.ink.copy(alpha = 0.12f) else Color.Transparent)
+                .background(when { selected -> P.ink.copy(alpha = 0.12f); inverted -> P.ink; else -> Color.Transparent })
                 .dragSelect(pick, if (place is RowPlace.InQueue) "queue" else "page") {
                     if (a.selection.active) a.selection.toggle(pick)
                     else { onTap?.invoke() ?: if (single) a.play(listOf(t), 0) else a.play(list, index); inPlaylist?.let { id -> a.app.scope.launch { a.dao.played(id) } } }
@@ -500,14 +540,14 @@ fun TrackRow(
         ) {
             if (number != null) Box(Modifier.size(width = 46.dp, height = 40.dp), contentAlignment = Alignment.CenterStart) {
                 // A track number is part of the interface, so it's in the interface face.
-                Text(if (selected) "✓" else number, style = Type.body.copy(color = if (playing || selected) P.accent else P.graphite), textAlign = TextAlign.Center, modifier = Modifier.width(46.dp))
+                Text(if (selected) "✓" else number, style = Type.body.copy(color = when { selected -> P.accent; inverted -> P.paper; queued -> P.accent; else -> P.graphite }), textAlign = TextAlign.Center, modifier = Modifier.width(46.dp))
             } else Box { Artwork(t.artUri, 46.dp); if (selected) Box(Modifier.size(46.dp).background(Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.action.copy(color = P.ink)) } }
             Column(Modifier.weight(1f).padding(start = 14.dp, end = 4.dp)) {
-                Text(t.title, style = Type.name.copy(color = if (playing) P.accent else P.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (sub != null) Text(sub, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(t.title, style = Type.name.copy(color = titleColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (sub != null) Text(sub, style = Type.nameSmall.copy(color = subColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Mark(local, starKey, canStar = starKey != null)
-            Text(if (t.durationMs > 0) fmt(t.durationMs) else "", style = Type.nameSmall, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 44.dp))
+            Mark(local, starKey, canStar = starKey != null, tint = if (inverted) P.paper else if (queued && starKey?.let { it in a.stars } != true) subColor else null)
+            Text(if (t.durationMs > 0) fmt(t.durationMs) else "", style = Type.nameSmall.copy(color = subColor), textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 44.dp))
             trailing?.invoke()
         }
     }
@@ -564,97 +604,6 @@ fun ListHeading(text: String, trailing: (@Composable () -> Unit)? = null) {
             trailing?.invoke()
         }
         Rule(modifier = Modifier.padding(top = 4.dp))
-    }
-}
-
-/**
- * Adding to playlists, opened by a swipe from right to left or by "Add to playlist": the
- * playlists as a row of squares, each marked ✓ when it already holds what's being added. Tap a
- * square to add to it, tap a ✓ one to take it out again. Library playlists hold only songs on the
- * phone, so streams you don't own can go only into online playlists; streams you do own are
- * added as the file. Streams not on the phone also get Playa and Seeker, to download them.
- */
-@UnstableApi
-@Composable
-fun AddToPlaylistPopup() {
-    val a = LocalActions.current
-    val raw = a.addToPlaylist ?: return
-    val tracks = remember(raw) { raw.map(a::localOf).distinctBy { it.key } }
-    val keys = remember(tracks) { tracks.map { it.key } }
-    val streams = remember(tracks) { tracks.filter { it.isOnline } }
-    val needsOnline = streams.isNotEmpty()
-    val scope = rememberCoroutineScope()
-    val all by a.dao.playlists().collectAsState(null)
-    val holding by a.dao.holding(keys).collectAsState(emptyList())
-    val held = remember(holding) { holding.associate { it.playlistId to it.n } }
-    val sort by a.app.settings.playlistSort.collectAsState()
-    val pinned by a.app.settings.pinned.collectAsState()
-    val lists = remember(all, sort, pinned, needsOnline) {
-        val l = (all ?: emptyList()).filter { !needsOnline || it.online }
-        val sorted = when (sort) {
-            "Modified" -> l.sortedByDescending { maxOf(it.modifiedAt, it.createdAt) }
-            "A–Z" -> l.sortedBy { it.name.lowercase() }
-            else -> l.sortedWith(compareByDescending<app.playa.data.PlaylistSummary> { it.playedAt }.thenByDescending { it.modifiedAt })
-        }
-        sorted.filter { "pl:${it.id}" in pinned } + sorted.filterNot { "pl:${it.id}" in pinned }
-    }
-    var creating by remember { mutableStateOf(false) }
-    val haptic = LocalHapticFeedback.current
-    val dismiss = { a.addToPlaylist = null }
-    Popup(dismiss) {
-        Text(when {
-            streams.isNotEmpty() && streams.size == tracks.size -> "ADD TO LIBRARY"
-            tracks.size == 1 -> "ADD TO PLAYLIST"
-            else -> "ADD ${tracks.size} TRACKS"
-        }, style = Type.kicker)
-        if (tracks.size == 1) {
-            Text(tracks[0].title, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(tracks[0].artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (needsOnline) Text(if (streams.size == tracks.size) "Into an online playlist, or download it." else "Streams can go only into online playlists.",
-            style = Type.meta, modifier = Modifier.padding(top = 4.dp))
-        LazyRow(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            item(key = "new") {
-                Column(Modifier.width(96.dp).tap { creating = true }) {
-                    Box(Modifier.size(96.dp).border(1.dp, P.graphite), contentAlignment = Alignment.Center) { Text("+", style = Type.headline.copy(color = P.accent)) }
-                    Text(if (needsOnline) "New online" else "New", style = Type.nameSmall.copy(color = P.ink), maxLines = 2, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
-            items(lists, key = { it.id }) { p ->
-                val n = held[p.id] ?: 0
-                val full = n >= keys.size
-                Column(Modifier.width(96.dp).tap {
-                    haptic.performHapticFeedback(if (full) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
-                    scope.launch {
-                        if (full) { a.dao.removeKeys(p.id, keys); a.snack("Removed from ${p.name}") }
-                        else a.snack(addedMessage(tracks.size, a.dao.append(p.id, tracks), p.name))
-                    }
-                }) {
-                    Box(Modifier.size(96.dp)) {
-                        PlaylistArt("pl:${p.id}", p.name, if (p.online) "online" else "library", Modifier.fillMaxSize())
-                        if (n > 0) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
-                            Text(if (full) "✓" else "$n/${keys.size}", style = Type.headline.copy(color = P.accent))
-                        }
-                        Text(if (p.online) "◇" else "◆", style = Type.body.copy(color = P.ink, fontSize = 12.sp),
-                            modifier = Modifier.align(Alignment.TopEnd).background(Color(0xAA000000)).padding(horizontal = 4.dp))
-                    }
-                    Text(p.name, style = Type.nameSmall.copy(color = if (n > 0) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (needsOnline) {
-                Text("DOWNLOAD", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(end = 6.dp))
-                LinkText("Playa") { dismiss(); a.downloadInApp(streams) }
-                LinkText("Seeker") { dismiss(); a.soulseek(streams) }
-            }
-            Spacer(Modifier.weight(1f))
-            LinkText("Done", color = P.graphite) { dismiss() }
-        }
-    }
-    if (creating) NamePopup(if (needsOnline) "NEW ONLINE PLAYLIST" else "NEW PLAYLIST", a.app.settings.playlistPrefix.value) { n ->
-        creating = false
-        if (n != null) scope.launch { val name = a.app.settings.prefixed(n); a.dao.createWith(name, tracks, online = needsOnline); a.snack("Added to $name") }
     }
 }
 

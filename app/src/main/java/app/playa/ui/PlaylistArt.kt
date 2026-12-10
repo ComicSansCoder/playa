@@ -53,7 +53,11 @@ fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Mo
     val holo = effect == "Holographic" && !(offline && kind == "online")
     val grad = style == "Gradient"
     val foil = remember(seed, grad, colours) { ArtCache.foil(seed, grad, colours == "Cover") }
-    Box(modifier.then(if (holo) Modifier.holographic(foil, motion) else Modifier)) {
+    // Left alone (or with Playa in the background) the sheen fades away and stops: no sensor, no redrawing.
+    val lively = Idle.lively
+    val strength = androidx.compose.animation.core.animateFloatAsState(if (lively) 1f else 0f, tween(if (lively) 350 else 1600), label = "sheen")
+    val sheen = holo && strength.value > 0f
+    Box(modifier.then(if (sheen) Modifier.holographic(foil, motion, lively) { strength.value } else Modifier)) {
         if (grad) Box(Modifier.fillMaxSize().background(gradient(seed)))
         else {
             val bmp = remember(seed) { ArtCache.dither(seed) }
@@ -149,12 +153,14 @@ private fun band(colours: List<Color>, angle: Float, bands: Float, shift: Float,
 
 /** The sheen. Tilt moves each layer with the phone (side to side and forward and back), Shimmer by itself, Static not at all. */
 @Composable
-private fun Modifier.holographic(foil: Foil, motion: String): Modifier {
+private fun Modifier.holographic(foil: Foil, motion: String, moving: Boolean, strength: () -> Float): Modifier {
     // The motion is read while drawing, not while composing: a turn of the phone redraws the
-    // sheens and nothing else.
-    val pos: () -> Pair<Float, Float> = when (motion) {
-        "Tilt" -> { rememberTilt(); { Tilt.x to Tilt.y } }
-        "Shimmer" -> {
+    // sheens and nothing else. Not [moving], it holds where it was while it fades.
+    val last = remember { floatArrayOf(foil.still, -foil.still) }
+    val pos: () -> Pair<Float, Float> = when {
+        !moving -> { { last[0] to last[1] } }
+        motion == "Tilt" -> { rememberTilt(); { Tilt.x to Tilt.y } }
+        motion == "Shimmer" -> {
             val t = rememberInfiniteTransition(label = "holo").animateFloat(-1f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Reverse), label = "holo")
             val shimmer: () -> Pair<Float, Float> = { t.value.let { it to it * 0.6f } }
             shimmer
@@ -163,18 +169,21 @@ private fun Modifier.holographic(foil: Foil, motion: String): Modifier {
     }
     return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
+        val k0 = strength()
+        if (k0 <= 0f) return@drawWithContent
         val (px, py) = pos()
+        last[0] = px; last[1] = py
         val w = size.width; val h = size.height
         val rect = androidx.compose.ui.geometry.Rect(0f, 0f, w, h)
         // The foil: band A, with band B mixed into it, applied onto the picture as one layer.
         drawIntoCanvas { c ->
-            c.saveLayer(rect, Paint().apply { blendMode = foil.apply })
+            c.saveLayer(rect, Paint().apply { blendMode = foil.apply; alpha = k0 })
             drawRect(band(foil.a, foil.angleA, foil.bandsA, px * foil.speedA, w, h))
             drawRect(band(foil.b, foil.angleB, foil.bandsB, (py + px * 0.3f) * foil.speedB, w, h), blendMode = foil.mixB)
             c.restore()
         }
         // The streak: white light that brightens what's lit and leaves black black.
-        val streak = listOf(Color.Transparent, Color.White.copy(alpha = foil.streakAlpha), Color.Transparent)
+        val streak = listOf(Color.Transparent, Color.White.copy(alpha = foil.streakAlpha * k0), Color.Transparent)
         val dx = kotlin.math.cos(foil.streakAngle); val dy = kotlin.math.sin(foil.streakAngle)
         val span = (w + h) * foil.streakWidth
         val pos = ((px + py * 0.5f) * foil.streakSpeed) * (w + h) / 2
@@ -183,7 +192,7 @@ private fun Modifier.holographic(foil: Foil, motion: String): Modifier {
         // Glints: single pixels' worth of light that flare as the phone turns.
         foil.glints.forEach { g ->
             val k = kotlin.math.cos(px * g[2] * 3.14f + g[3]).coerceAtLeast(0f).let { it * it * it * it }
-            if (k > 0.05f) drawRect(Color.White.copy(alpha = k), Offset(g[0] * w, g[1] * h), androidx.compose.ui.geometry.Size(w * g[4], w * g[4]), blendMode = BlendMode.Overlay)
+            if (k > 0.05f) drawRect(Color.White.copy(alpha = k * k0), Offset(g[0] * w, g[1] * h), androidx.compose.ui.geometry.Size(w * g[4], w * g[4]), blendMode = BlendMode.Overlay)
         }
     }
 }

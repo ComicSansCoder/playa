@@ -375,6 +375,14 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         if (queue.isEmpty()) return done()
+        // Media3 asks to seek "nowhere" when there's nothing to go to, e.g. Next on the last track
+        // without repeat. That ends the queue; it must not wrap round to the first track.
+        if (mediaItemIndex == C.INDEX_UNSET) {
+            if (seekCommand == COMMAND_SEEK_TO_NEXT || seekCommand == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) {
+                handleStop(); playWhenReady = false; pendingSeekMs = 0; state = STATE_ENDED
+            }
+            return done()
+        }
         val pos = if (positionMs == C.TIME_UNSET) 0 else positionMs
         val target = mediaItemIndex.coerceIn(queue.indices)
         if (target == index && loadedUid == queue[index].uid && state != STATE_ENDED) {

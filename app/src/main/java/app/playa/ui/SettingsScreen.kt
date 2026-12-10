@@ -118,7 +118,7 @@ fun SettingsScreen() {
             ImportLinks { BackupLinks() }
         }
 
-        Section("Shared playlists", "Spotify and Apple Music keys") {
+        Section("Sync", "Spotify and Apple Music keys") {
             SharedKeys()
         }
 
@@ -210,7 +210,7 @@ fun SettingsScreen() {
 }
 
 /** What can go on the selection bar as buttons. */
-val QUICK_CHOICES = listOf("Play", "Shuffle", "Play next", "Add to queue", "Add to playlist", "Star", "Add to library", "Start mix", "Tag with MusicBrainz", "Remove from playlist", "Delete files")
+val QUICK_CHOICES = listOf("Play", "Shuffle", "Play next", "Add to queue", "Add to playlist", "Star", "Add to library", "Tag with MusicBrainz", "Remove from playlist", "Delete files")
 
 /** An Int setting shown as "2 weeks". */
 @Composable

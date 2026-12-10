@@ -81,7 +81,7 @@ class SharedSites(private val key: (String) -> String?) {
             val req = Request.Builder().url("https://accounts.spotify.com/api/token").header("Authorization", "Basic $basic")
                 .post(FormBody.Builder().add("grant_type", "client_credentials").build()).build()
             val o = NetGate.client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) throw java.io.IOException(if (r.code == 400 || r.code == 401) "Spotify didn't accept your key (Settings → Shared playlists)" else "Spotify answered ${r.code}")
+                if (!r.isSuccessful) throw java.io.IOException(if (r.code == 400 || r.code == 401) "Spotify didn't accept your key (Settings → Sync)" else "Spotify answered ${r.code}")
                 JSONObject(Limits.text(r.body.byteStream(), Limits.WEB_PAGE, "Spotify"))
             }
             val t = o.getString("access_token")
@@ -116,7 +116,7 @@ class SharedSites(private val key: (String) -> String?) {
             val m = APPLE_ID.find(url)
             if (m != null) try { return appleApi(m.groupValues[1], m.groupValues[2], token) }
             catch (e: HttpError) {
-                if (e.code == 401 || e.code == 403) throw java.io.IOException("Apple Music didn't accept your token (Settings → Shared playlists)")
+                if (e.code == 401 || e.code == 403) throw java.io.IOException("Apple Music didn't accept your token (Settings → Sync)")
                 if (e.code != 404) throw e
             }
         }

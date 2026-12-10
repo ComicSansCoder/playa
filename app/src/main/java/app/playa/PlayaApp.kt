@@ -1,6 +1,7 @@
 package app.playa
 
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.first
 import android.app.Application
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
@@ -61,6 +62,17 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         untaggedCount.value = songs.count { tagged["${it.uri}@${it.addedAt}"] == false }
     }
 
+    /** A message for the screen, from work done in the background (shown once). */
+    val notice = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** Streams in playlists that are now on the phone as files are replaced by the files. Returns how many. */
+    private suspend fun replaceOwnedStreams(): Int {
+        val dao = db.dao()
+        val pairs = dao.playlistStreams().first().mapNotNull { s -> library.owned(s)?.let { s to it } }
+        pairs.forEach { (s, f) -> dao.replaceStream(s.key, f) }
+        return pairs.size
+    }
+
     /** How many files the last automatic tagging wrote (shown once as a message). */
     val autoTagged = kotlinx.coroutines.flow.MutableStateFlow(0)
 
@@ -110,6 +122,9 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         downloads = app.playa.download.Downloads(this, scope, settings, tagWriter, network) { library.refresh() }
         autoTagger = app.playa.tagger.AutoTagger(musicBrainz, tagWriter, db.dao(), { settings.namingScript.value }, { settings.libraryFolder.value })
         library.onFresh = { fresh ->
+            // New files that are songs saved as streams take the streams' place in playlists.
+            val n = replaceOwnedStreams()
+            if (n > 0) notice.value = if (n == 1) "1 stream in your playlists is now the file" else "$n streams in your playlists are now the files"
             if (settings.autoTag.value && !settings.offlineOnly.value) {
                 val log = autoTagger.run(fresh)
                 settings.logAutoTag(log)
@@ -119,6 +134,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         }
         artists = app.playa.discover.Artists(this, musicBrainz, tagWriter, library)
         releases = app.playa.discover.Releases(this, scope, musicBrainz, artists, library, settings)
+        releases.daily()
         // After the scan: count untagged files, and (once a day) look for new releases.
         extractor = app.playa.online.ExtractorCheck(this, scope)
         Online.newerExtractor = { extractor.newer.value }

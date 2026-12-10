@@ -85,17 +85,15 @@ private fun sweep(): Modifier {
     }
 }
 
-/** The Shared tab's row: one square per shared playlist. Opening the tab checks lists not checked lately. */
+/** The Sync tab's row: one square per synced playlist. Nothing is checked until a playlist is opened. */
 @UnstableApi
 @Composable
 fun SharedRow() {
     val a = LocalActions.current
     val lists by a.dao.sharedLists().collectAsState(null)
-    val offline by a.app.settings.offlineOnly.collectAsState()
-    LaunchedEffect(Unit) { if (!offline) a.app.shared.refreshStale(15 * 60_000L) }
     val all = lists ?: return
     if (all.isEmpty()) {
-        Text("Import a playlist from Spotify, Apple Music or YouTube Music. It stays as it is there: songs added or removed on the site follow here. Shared playlists aren't part of your library.",
+        Text("Import a playlist from Spotify, Apple Music or YouTube Music. It stays as it is there: songs added or removed on the site follow here when you open it. Playlists in Sync aren't part of your library.",
             style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
         return
     }
@@ -158,7 +156,7 @@ fun SharedImportPopup(done: () -> Unit) {
         }
     }
     Popup(done) {
-        Text("SHARED PLAYLIST", style = Type.kicker)
+        Text("SYNC A PLAYLIST", style = Type.kicker)
         Text("A link to a public playlist on Spotify, Apple Music or YouTube Music. Playa keeps it as it is there and checks it each time you open it.", style = Type.meta)
         Field(link, { link = it }, "Playlist link", plain = true, onSubmit = { go() })
         if (link.isNotBlank() && !ok) Text("That isn't a playlist link from those sites.", style = Type.meta.copy(color = P.accent))
@@ -224,7 +222,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
     LazyColumn(Modifier.fillMaxSize()) {
         item(key = "header") {
             val checking = id in busy
-            PageHeader(l.name, "shared · " + l.line(tracks.size), shown, onPlay = { a.app.scope.launch { a.dao.playedShared(id) } },
+            PageHeader(l.name, "sync · " + l.line(tracks.size), shown, onPlay = { a.app.scope.launch { a.dao.playedShared(id) } },
                 artContent = { SharedArt(l, Modifier.fillMaxSize()) }) {
                 Text(if (checking) (if (l.checkedAt == 0L) "Reading the playlist…" else "Checking for changes…") else run { now; ago(l.checkedAt) },
                     style = Type.meta.copy(color = if (checking) P.accent else P.graphite), modifier = Modifier.weight(1f).padding(vertical = 10.dp))
@@ -249,7 +247,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                 l.error?.takeIf { !checking },
                 if (partial) "${SharedSync.serviceName(l.service)}'s public page shows the first ${l.listed}" +
                     (if (l.total > l.listed) " of ${l.total} songs" else " songs") +
-                    ". Add your own key in Settings → Shared playlists to get all of them." else null,
+                    ". Add your own key in Settings → Sync to get all of them." else null,
             )
             notes.forEach { Text(it, style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) }
         }
@@ -271,7 +269,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
         item { Spacer(Modifier.height(24.dp)) }
     }
     if (removing) Popup({ removing = false }) {
-        Text("REMOVE SHARED PLAYLIST?", style = Type.kicker)
+        Text("REMOVE FROM SYNC?", style = Type.kicker)
         Text("Playa forgets \"${l.name}\". The playlist on ${SharedSync.serviceName(l.service)} isn't touched, and you can add it again from its link.", style = Type.meta)
         Row {
             LinkText("Remove") { removing = false; a.nav.pop(); a.app.scope.launch { a.app.shared.remove(id) } }

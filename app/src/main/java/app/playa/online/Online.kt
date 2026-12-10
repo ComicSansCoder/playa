@@ -73,9 +73,22 @@ object Online {
     fun toTrack(i: StreamInfoItem, album: String? = null) =
         Track.web(i.url, i.name, i.uploaderName ?: "", i.duration.coerceAtLeast(0) * 1000, bestImage(i.thumbnails), album)
 
+    /**
+     * Bandcamp has one search for everything (tracks, albums, artists, slow to answer): its last
+     * answer is kept for a minute, so the album search that follows a track search costs nothing.
+     */
+    private class Kept(val query: String, val info: SearchInfo, val at: Long)
+    @Volatile private var bandcamp: Kept? = null
+    private fun bandcampSearch(query: String): SearchInfo {
+        bandcamp?.takeIf { it.query == query && System.currentTimeMillis() - it.at < 60_000 }?.let { return it.info }
+        val svc = ServiceList.Bandcamp
+        return SearchInfo.getInfo(svc, svc.searchQHFactory.fromQuery(query, emptyList(), "")).also { bandcamp = Kept(query, it, System.currentTimeMillis()) }
+    }
+
     /** Blocking; call off the main thread. */
     fun search(query: String, source: Source): kotlin.collections.List<Track> {
         init()
+        if (source == Source.BANDCAMP) return bandcampSearch(query).relatedItems.filterIsInstance<StreamInfoItem>().map { toTrack(it) }
         val svc = service(source)
         val handler = svc.searchQHFactory.fromQuery(query, filters(source), "")
         return SearchInfo.getInfo(svc, handler).relatedItems.filterIsInstance<StreamInfoItem>().map { toTrack(it) }
@@ -91,8 +104,7 @@ object Online {
             Source.SOUNDCLOUD -> listOf(SoundcloudSearchQueryHandlerFactory.PLAYLISTS)
             Source.BANDCAMP -> emptyList()
         }
-        val handler = svc.searchQHFactory.fromQuery(query, f, "")
-        val info = SearchInfo.getInfo(svc, handler)
+        val info = if (source == Source.BANDCAMP) bandcampSearch(query) else SearchInfo.getInfo(svc, svc.searchQHFactory.fromQuery(query, f, ""))
         val found = info.relatedItems.filterIsInstance<org.schabi.newpipe.extractor.playlist.PlaylistInfoItem>()
             .map { OnlineAlbum(it.name, it.uploaderName ?: "", it.url, it.streamCount.toInt(), bestImage(it.thumbnails)) }
         if (found.isEmpty()) android.util.Log.w("Playa", "album search for $source: ${info.relatedItems.size} items (${info.relatedItems.map { it.javaClass.simpleName }.distinct()}), errors ${info.errors.map { it.toString().take(200) }}")
@@ -207,8 +219,13 @@ object Online {
      */
     fun resolveAudio(pageUrl: String, preferTaggable: Boolean = false): AudioPick {
         init()
-        val info = StreamInfo.getInfo(NewPipe.getServiceByUrl(pageUrl), pageUrl)
-        val usable = info.audioStreams.filter { it.isUrl }
+        val svc = NewPipe.getServiceByUrl(pageUrl)
+        // Bandcamp: only the track's page is needed. The full info also reads the album and
+        // related pages, about twice as long before the music starts.
+        val (audio, hls) = if (svc.serviceId == ServiceList.Bandcamp.serviceId)
+            svc.getStreamExtractor(pageUrl).apply { fetchPage() }.let { it.audioStreams to runCatching { it.hlsUrl }.getOrNull() }
+            else StreamInfo.getInfo(svc, pageUrl).let { it.audioStreams to it.hlsUrl }
+        val usable = audio.filter { it.isUrl }
         val prog = usable.filter { it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
         fun score(a: AudioStream): Int {
             val taggable = a.format?.suffix in setOf("m4a", "mp3", "ogg", "flac")
@@ -219,7 +236,7 @@ object Online {
             return AudioPick(pick.content, pick.format?.suffix ?: "m4a", pick.format?.mimeType ?: "audio/mp4",
                 pick.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP)
         }
-        info.hlsUrl?.takeIf { it.isNotBlank() }?.let { return AudioPick(it, "m3u8", "application/x-mpegURL", false) }
+        hls?.takeIf { it.isNotBlank() }?.let { return AudioPick(it, "m3u8", "application/x-mpegURL", false) }
         throw IllegalStateException("No playable audio found for this track")
     }
 }

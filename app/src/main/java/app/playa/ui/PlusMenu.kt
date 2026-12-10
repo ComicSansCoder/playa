@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -32,10 +33,14 @@ import androidx.compose.ui.window.PopupProperties
 /**
  * The + button. Tap: the menu opens and stays until an option is tapped (or you tap outside).
  * Hold: the menu opens; slide to an option and let go to choose it, without lifting in between.
+ * [starred]: the track is starred, so the button is a ★ (same menu).
  */
 @Composable
-fun PlusButton(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier, size: Dp = 48.dp, iconSize: Dp = 28.dp, tint: Color = P.ink) {
-    HoldMenu(items, modifier.size(size)) { open -> Icon(Icons.Sharp.Add, "Add and more", Modifier.size(iconSize), tint = if (open) P.accent else tint) }
+fun PlusButton(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier, size: Dp = 48.dp, iconSize: Dp = 28.dp, tint: Color = P.ink, starred: Boolean = false) {
+    HoldMenu(items, modifier.size(size)) { open ->
+        if (starred) Text("★", style = Type.body.copy(color = P.accent, fontSize = (iconSize.value * 0.85f).sp), modifier = Modifier.alpha(if (open) 0.6f else 1f))
+        else Icon(Icons.Sharp.Add, "Add and more", Modifier.size(iconSize), tint = if (open) P.accent else tint)
+    }
 }
 
 /** The ⋮ button with [items] behind it, tap or hold-and-slide. */

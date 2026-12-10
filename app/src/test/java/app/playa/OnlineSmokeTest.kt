@@ -53,3 +53,24 @@ class SharedSitesSmokeTest {
         }
     }
 }
+
+/** How long each step takes per site: search, finding the stream, its first bytes. */
+class TimingSmokeTest {
+    @Test fun timings() {
+        assumeTrue(System.getProperty("playa.online") == "true")
+        Online.search("warm up", Source.YT_MUSIC)
+        for (src in listOf(Source.YT_MUSIC, Source.BANDCAMP)) repeat(2) {
+            val t0 = System.currentTimeMillis()
+            val first = Online.search("burial archangel", src).first()
+            val t1 = System.currentTimeMillis()
+            val albums = runCatching { Online.searchAlbums("burial archangel", src).size }.getOrDefault(-1)
+            val t2 = System.currentTimeMillis()
+            val pick = Online.resolveAudio(first.uri)
+            val t3 = System.currentTimeMillis()
+            NetGate.client.newCall(Request.Builder().url(pick.url).header("User-Agent", NetGate.USER_AGENT).header("Range", "bytes=0-65535").build()).execute().use { it.body.bytes() }
+            val t4 = System.currentTimeMillis()
+            println("[$src] search ${t1 - t0} ms, albums($albums) ${t2 - t1} ms, resolve ${t3 - t2} ms, first bytes ${t4 - t3} ms  ${first.uri}")
+        }
+    }
+}
+

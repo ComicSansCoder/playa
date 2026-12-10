@@ -15,7 +15,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import java.time.Instant
-import java.time.LocalDate
+import app.playa.data.ArtistCount
+import app.playa.data.Owned
+import app.playa.data.PlayCount
+import app.playa.data.Track
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -41,27 +44,21 @@ fun StatsScreen(ui: PlayerUi) {
     val week by dao.listenedMs(now - 7 * 86_400_000L).collectAsState(0L)
     val all by dao.listenedMs(0).collectAsState(0L)
     val plays by dao.playCount(since).collectAsState(0)
-    val days by dao.playDays().collectAsState(emptyList())
-    val topTracks by dao.topTracks(since, 10).collectAsState(emptyList())
-    val topArtists by dao.topArtists(since, 8).collectAsState(emptyList())
+    // More rows than are shown: the same song as a file and as a stream (or an artist spelled two
+    // ways, or as their "- Topic" channel) are counted together, then the top ones kept.
+    val rawTracks by dao.topTracks(since, 200).collectAsState(emptyList())
+    val rawArtists by dao.topArtists(since, 200).collectAsState(emptyList())
+    val topTracks = remember(rawTracks) { mergeTracks(rawTracks, a::localOf).take(10) }
+    val topArtists = remember(rawArtists) { mergeArtists(rawArtists).take(8) }
     val topAlbums by dao.topAlbums(since, 8).collectAsState(emptyList())
     val lib by a.app.library.library.collectAsState()
     val history by dao.history(100).collectAsState(emptyList())
-    val streak = remember(days) {
-        val today = LocalDate.now().toEpochDay()
-        var n = 0
-        // Days in a row with at least one listen, ending today or yesterday.
-        var expect = if (days.firstOrNull() == today) today else today - 1
-        for (d in days) { if (d == expect) { n++; expect-- } else if (d < expect) break }
-        n
-    }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Stat("This week", hours(week), Modifier.weight(1f))
                 Stat("All time", hours(all), Modifier.weight(1f))
-                Stat("Days in a row", streak.toString(), Modifier.weight(1f))
             }
             Switcher(listOf("Week", "Month", "All time"), span) { span = it }
             Text("$plays plays", style = Type.meta)
@@ -135,3 +132,23 @@ private fun Stat(label: String, value: String, modifier: Modifier) {
         Text(label.uppercase(), style = Type.kicker.copy(color = P.graphite, fontSize = Type.kicker.fontSize * 0.85f))
     }
 }
+
+/** An artist as one name: no "- Topic" or "VEVO", case and punctuation ignored. */
+private fun artistKey(s: String) = Owned.norm(s.replace(Regex("(?i)\\s*-\\s*topic$"), "").replace(Regex("(?i)vevo$"), ""))
+
+/**
+ * The same song counted once: a stream and the file it was downloaded as, or two copies of a file.
+ * Shown as the file where there is one, else the most played copy.
+ */
+internal fun mergeTracks(rows: List<PlayCount>, localOf: (Track) -> Track): List<PlayCount> =
+    rows.groupBy { r -> val t = localOf(r.track); artistKey(t.artist) + "|" + Owned.norm(t.title).ifEmpty { t.title.lowercase() } }.values.map { g ->
+        val shown = g.map { localOf(it.track) }.firstOrNull { !it.isOnline } ?: g.maxBy { it.plays }.track
+        PlayCount(shown, g.sumOf { it.plays }, g.sumOf { it.ms })
+    }.sortedWith(compareByDescending<PlayCount> { it.plays }.thenByDescending { it.ms })
+
+/** An artist counted once however they're written; shown as the spelling played most (not a Topic channel). */
+internal fun mergeArtists(rows: List<ArtistCount>): List<ArtistCount> =
+    rows.groupBy { artistKey(it.artist).ifEmpty { it.artist.lowercase() } }.values.map { g ->
+        val name = g.sortedWith(compareBy<ArtistCount> { Regex("(?i)-\\s*topic$").containsMatchIn(it.artist) }.thenByDescending { it.plays }).first().artist
+        ArtistCount(name.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim(), g.sumOf { it.plays }, g.sumOf { it.ms })
+    }.sortedWith(compareByDescending<ArtistCount> { it.plays }.thenByDescending { it.ms })

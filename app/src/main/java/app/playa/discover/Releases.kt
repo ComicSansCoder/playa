@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,10 +26,10 @@ import java.net.URLEncoder
 import java.time.LocalDate
 
 /**
- * "New from your artists": at most once a day, asks MusicBrainz which artists in the library put
- * out an album, EP or single in the last four weeks (Settings narrows what's shown to 1–4 weeks).
- * Many artists go in one question, so a library of a hundred artists costs about seven requests.
- * Releases you already have are left out.
+ * "New from your artists": once a day, asks MusicBrainz which artists in the library (every
+ * artist of a file, and of the streams saved in playlists) put out an album, EP or single in the
+ * last four weeks (Settings narrows what's shown to 1–4 weeks). Many artists go in one question,
+ * so a library of a hundred artists costs about five requests. Releases you already have are left out.
  */
 class Releases(
     private val ctx: Context, private val scope: CoroutineScope, private val mb: MusicBrainz,
@@ -40,6 +41,13 @@ class Releases(
     val list: StateFlow<List<Release>> = _list
     val checking = MutableStateFlow(false)
     private var job: Job? = null
+
+    /** Looks again once a day for as long as Playa runs (a player can run for days without a new scan). */
+    fun daily() = scope.launch {
+        // Not before the library is read: a half-read library would leave artists out for a day.
+        library.library.first { it.loaded && it.scanning == null && !it.noFolders }
+        while (true) { check(force = false); kotlinx.coroutines.delay(3600_000L) }
+    }
 
     /** The releases inside the window chosen in Settings. */
     fun recent(weeks: Int = settings.releaseWeeks.value): List<Release> {
@@ -67,37 +75,66 @@ class Releases(
 
     private suspend fun run() {
         val lib = library.library.value
-        // Artists you have albums by, or at least three tracks by.
-        val names = (lib.albums.map { it.artist } + lib.songs.groupingBy { it.artist }.eachCount().filter { it.value >= 3 }.keys)
-            .filterNot { it.isBlank() || it.equals("Unknown artist", true) || it.equals("Various Artists", true) }
+        val streams = runCatching { app.playa.PlayaApp.get(ctx).db.dao().playlistStreams().first() }.getOrDefault(emptyList())
+        val topic = Regex("(?i)\\s*-\\s*topic$")
+        val albumArtists = lib.albums.map { it.artist }.toSet()
+        // Every artist with a file on the phone or a stream in a playlist, album artists first.
+        val names = (albumArtists + lib.songs.map { it.artist } + streams.map { it.artist.replace(topic, "").trim() })
+            .map { it.trim() }
+            .filterNot { it.length < 2 || it.equals("Unknown artist", true) || it.equals("Various Artists", true) }
             .distinctBy { it.lowercase() }
         if (names.isEmpty()) return
-        // Ids come from the files' own tags; artists without one are asked about by name.
-        val ids = names.associateWith { artists.mbidFor(it, search = false) }
+        // Ids come from the files' own tags (album artists: reading tags costs time); the rest are asked about by name.
+        val ids = names.associateWith { if (it in albumArtists) artists.mbidFor(it, search = false) else null }
         val from = LocalDate.now().minusWeeks(4).toString()
         val found = mutableListOf<Release>()
+        val missed = mutableSetOf<String>()
         val q = { s: String -> "\"" + s.replace("\\", "").replace("\"", "") + "\"" }
-        for (batch in names.chunked(15)) {
+
+        /** Release groups for [batch] in the window; null if MusicBrainz couldn't be asked. */
+        suspend fun ask(batch: List<String>, offset: Int = 0): JSONObject? {
             val terms = batch.joinToString(" OR ") { n -> ids[n]?.let { "arid:$it" } ?: "artist:${q(n)}" }
             val query = "($terms) AND firstreleasedate:[$from TO *]"
-            val json = runCatching { mb.json("release-group?query=${URLEncoder.encode(query, "UTF-8")}&limit=100&fmt=json") }.getOrNull() ?: continue
-            val rgs = json.optJSONArray("release-groups") ?: continue
+            val path = "release-group?query=${URLEncoder.encode(query, "UTF-8")}&limit=100&offset=$offset&fmt=json"
+            return runCatching { mb.json(path) }.recoverCatching { kotlinx.coroutines.delay(3000); mb.json(path) }.getOrNull()
+        }
+
+        fun take(batch: List<String>, json: JSONObject) {
+            val rgs = json.optJSONArray("release-groups") ?: return
             for (i in 0 until rgs.length()) {
                 val rg = rgs.getJSONObject(i)
                 if (rg.optString("primary-type") !in Artists.KEPT || (rg.optJSONArray("secondary-types")?.length() ?: 0) > 0) continue
                 val date = rg.optString("first-release-date"); if (date.length < 7 || date < from) continue
                 val credits = rg.optJSONArray("artist-credit") ?: JSONArray()
                 val creditIds = (0 until credits.length()).mapNotNull { credits.optJSONObject(it)?.optJSONObject("artist")?.optString("id") }
+                val creditNames = (0 until credits.length()).mapNotNull { credits.optJSONObject(it)?.let { c -> c.optJSONObject("artist")?.optString("name") ?: c.optString("name") } }
                 val creditName = (0 until credits.length()).joinToString("") { credits.optJSONObject(it)?.let { c -> c.optString("name") + c.optString("joinphrase") } ?: "" }
-                // Searching by name also finds other artists with similar names: keep exact ones only.
-                val who = batch.firstOrNull { n -> ids[n]?.let { it in creditIds } ?: (MusicBrainz.similarity(creditName, n) >= 0.95) } ?: continue
+                // Searching by name also finds other artists with similar names: keep exact ones only
+                // (the whole credit, or one of the artists in it: "Burial & Four Tet" is Burial's too).
+                val who = batch.firstOrNull { n -> ids[n]?.let { it in creditIds }
+                    ?: (MusicBrainz.similarity(creditName, n) >= 0.95 || creditNames.any { MusicBrainz.similarity(it, n) >= 0.95 }) } ?: continue
                 val title = rg.optString("title")
                 if (lib.albums.any { it.artist.equals(who, true) && MusicBrainz.similarity(it.name, title) >= 0.85 }) continue
                 found += Release(rg.getString("id"), title, who, rg.optString("primary-type"), date)
             }
         }
+
+        /** Asks about [batch]; if the answer is cut off (a common name brings in many others), asks about each half. */
+        suspend fun look(batch: List<String>) {
+            val json = ask(batch) ?: return run { missed += batch }
+            val count = json.optInt("count")
+            if (count > 100 && batch.size > 1) { batch.chunked((batch.size + 1) / 2).forEach { look(it) }; return }
+            take(batch, json)
+            var offset = 100
+            while (count > offset && offset < 400) { ask(batch, offset)?.let { take(batch, it) } ?: break; offset += 100 }
+        }
+        for (batch in names.chunked(20)) look(batch)
+
         val before = _list.value.map { it.id }.toSet()
-        val list = found.distinctBy { it.id }.sortedByDescending { it.date }
+        // Artists MusicBrainz didn't answer for this time keep what was found for them last time.
+        val kept = _list.value.filter { r -> missed.any { it.equals(r.artist, true) } && r.date >= from }
+        if (missed.isNotEmpty()) android.util.Log.w("Playa", "release check: no answer for ${missed.size} of ${names.size} artists")
+        val list = (found + kept).distinctBy { it.id }.sortedByDescending { it.date }
         _list.value = list
         save(list)
         val fresh = list.filter { it.id !in before && it.date >= LocalDate.now().minusWeeks(settings.releaseWeeks.value.toLong()).toString() }

@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
         val black = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = black, navigationBarStyle = black)
         val app = PlayaApp.get(this)
+        takeShare(intent)
         setContent { Root(app, openNowPlaying = intent?.getBooleanExtra(EXTRA_NOW_PLAYING, false) == true,
             openReleases = intent?.getBooleanExtra(Releases.EXTRA_RELEASES, false) == true) }
     }
@@ -68,6 +69,23 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
     }
+
+    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); takeShare(intent) }
+
+    /** A link shared to Playa from another app; the root asks what to do with it. */
+    private fun takeShare(i: android.content.Intent?) {
+        if (i?.action != android.content.Intent.ACTION_SEND) return
+        val text = i.getStringExtra(android.content.Intent.EXTRA_TEXT)?.take(100_000) ?: return
+        if (text.isNotBlank()) Shared.text = text
+        i.action = null   // not again when the activity is recreated
+    }
+
+    /** What was shared, waiting for an answer. */
+    object Shared { var text by mutableStateOf<String?>(null) }
+
+    // Sheens and other endless animations stop while Playa isn't in front (see Idle).
+    override fun onResume() { super.onResume(); Idle.resumed = true }
+    override fun onPause() { Idle.resumed = false; super.onPause() }
 
     override fun onStop() {
         controller?.let(MediaController::releaseFuture); controller = null
@@ -79,7 +97,7 @@ class MainActivity : ComponentActivity() {
 
 /** Short names for the selection bar's buttons. */
 private val QUICK_LABELS = mapOf("Add to playlist" to "+ Playlist", "Play next" to "Next", "Add to queue" to "Queue", "Add to library" to "Get",
-    "Tag with MusicBrainz" to "Tag", "Remove from playlist" to "Remove", "Delete files" to "Delete", "Star" to "★", "Unstar" to "☆", "Start mix" to "Mix")
+    "Tag with MusicBrainz" to "Tag", "Remove from playlist" to "Remove", "Delete files" to "Delete", "Star" to "★", "Unstar" to "☆")
 
 private val SECTIONS = listOf("Library", "Downloads", "Files", "History & Stats", "Settings")
 
@@ -100,6 +118,8 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     LaunchedEffect(libStreams, offlineNow) { actions.streamsInLibrary = libStreams && !offlineNow }
     val offline by app.settings.offlineOnly.collectAsState()
     val tagged by app.autoTagged.collectAsState()
+    val notice by app.notice.collectAsState()
+    LaunchedEffect(notice) { notice?.let { message = it; app.notice.value = null } }
     LaunchedEffect(tagged) { if (tagged > 0) { message = "Tagged $tagged new ${if (tagged == 1) "file" else "files"} with MusicBrainz (see Settings)"; app.autoTagged.value = 0 } }
     // Opens where it was left.
     val section by app.settings.lastSection.collectAsState()
@@ -132,6 +152,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
 
     PlayaTheme(accent, section == "Settings" && nav.stack.isEmpty() && !searching) {
         CompositionLocalProvider(LocalActions provides actions, LocalDither provides offline) {
+            Idle.Watch(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().background(P.paper)) {
                 Column(Modifier.fillMaxSize().systemBarsPadding()) {
                     Column(Modifier.padding(horizontal = 6.dp).padding(top = 2.dp)) {
@@ -217,6 +238,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                         MessageBar(message, undo, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 48.dp)) { message = null; undo = null }
                     }
                 }
+                MainActivity.Shared.text?.let { t -> SharePopup(t) { MainActivity.Shared.text = null } }
                 AddToPlaylistPopup()
                 LibraryChoicePopup()
                 StreamChoicePopup()
@@ -241,6 +263,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                         }
                     }
                 }
+            }
             }
         }
     }

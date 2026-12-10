@@ -4,6 +4,14 @@ A personal, non-commercial music player for Android: libVLC playback, YouTube / 
 SoundCloud / Bandcamp via NewPipeExtractor, NewPipe playlist import, and a MusicBrainz tagger in the
 spirit of Picard. Colours follow the playing track's cover art.
 
+## Install on your phone
+1. On the phone, open the latest release under **Releases** on this page and download `playa-<version>.apk`.
+2. Open it. Android asks to allow installs from your browser or file app the first time: allow it, then **Install**.
+3. Open Playa, choose your music folder, and that's it. Updates install over the old version the same way.
+
+Needs Android 14 or newer. Playa isn't on the Play Store, so Android Auto may only list it after
+you turn on *Unknown sources* in Android Auto's developer settings.
+
 ## Build and install (from this folder)
 Uses the SDK and JDK in `~/android-dev` (see `local.properties` and `gradle.properties`).
 
@@ -54,6 +62,7 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   Android asks once per batch before files are changed. Naming pattern is in Settings.
   Tags: MP3, M4A, FLAC, OGG/Opus, WAV, AIFF, WMA. WebM can only be renamed.
 
-## Licences
-libVLC (LGPL 2.1+), NewPipeExtractor (GPL 3.0), jaudiotagger (LGPL). Because of the GPL part, if you
-ever give the APK to someone, they're entitled to this source. Fine for personal use as-is.
+## Licence
+Playa is free software under the GNU General Public License v3.0 (see `LICENSE`), because it
+includes NewPipeExtractor (GPL 3.0). It also uses libVLC (LGPL 2.1+) and jaudiotagger (LGPL); the
+fonts are under the SIL Open Font License (`third_party/fonts`).

@@ -48,3 +48,15 @@ class AutoplayNamesTest {
     @Test fun plainTitleKeepsChannel() =
         assertEquals("Burial" to "Archangel", app.playa.discover.Autoplay.named(web("Archangel", "Burial")))
 }
+
+class EqualiserTextTest {
+    @Test fun bandsRoundTrip() {
+        val b = app.playa.data.Settings.EqText.bands("3.0,-2.5,0,1", 10)
+        assertEquals(10, b.size); assertEquals(3f, b[0], 0f); assertEquals(-2.5f, b[1], 0f); assertEquals(0f, b[9], 0f)
+        assertEquals(10, app.playa.data.Settings.EqText.bands("", 10).size)
+    }
+    @Test fun presetsKeepTheirOrderAndNames() {
+        val p = app.playa.data.Settings.EqText.presets("Night drive=1,2,3\nBass=6,4", 10)
+        assertEquals(listOf("Night drive", "Bass"), p.keys.toList()); assertEquals(4f, p.getValue("Bass")[1], 0f)
+    }
+}

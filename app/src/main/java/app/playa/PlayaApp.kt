@@ -88,9 +88,16 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
             // Streams you already own play from the file.
             it.localFor = { t -> library.owned(t) }
             it.allowLocal = { u -> library.allowed(u) }
-            app.playa.playback.Interruptions(this, it).start()
+            val interruptions = app.playa.playback.Interruptions(this, it).also { i -> i.start() }
+            settings.pauseForOthers.onEach { on -> interruptions.setFocus(on) }.launchIn(scope)
             settings.replayGain.onEach { m -> it.setReplayGain(m) }.launchIn(scope)
-            settings.equalizer.onEach { e -> it.setEqualizer(e) }.launchIn(scope)
+            // The old preset choice becomes slider values, once.
+            settings.equalizer.value.takeIf { e -> e != "Off" }?.let { name ->
+                it.presetBands(name)?.let { b -> settings.setEqBands(b); settings.setEqOn(true) }
+                settings.setEqualizer("Off")
+            }
+            kotlinx.coroutines.flow.combine(settings.eqOn, settings.eqBands) { on, b -> if (on) app.playa.data.Settings.EqText.bands(b, it.equalizerBands.size) else null }
+                .onEach { b -> it.setEqualizer(b) }.launchIn(scope)
         }
     }
     val sleep by lazy { app.playa.playback.SleepTimer(player, scope) }
@@ -214,6 +221,24 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
             }
         }
         registerReceiver(r, android.content.IntentFilter("app.playa.DEBUG_AUTO"), RECEIVER_EXPORTED)
+        // `am broadcast -a app.playa.DEBUG_FOCUS --es as gain|transient|duck|release`: asks for audio
+        // focus as a separate requester, the way another app would, to test pausing for other media.
+        var other: android.media.AudioFocusRequest? = null
+        registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                val am = getSystemService(android.media.AudioManager::class.java)
+                other?.let { am.abandonAudioFocusRequest(it) }; other = null
+                val kind = when (i.getStringExtra("as")) {
+                    "gain" -> android.media.AudioManager.AUDIOFOCUS_GAIN
+                    "transient" -> android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                    "duck" -> android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    else -> { android.util.Log.i("PlayaFocus", "released"); return }
+                }
+                val req = android.media.AudioFocusRequest.Builder(kind).setOnAudioFocusChangeListener { }.build()
+                android.util.Log.i("PlayaFocus", "${i.getStringExtra("as")}: ${am.requestAudioFocus(req)}")
+                other = req
+            }
+        }, android.content.IntentFilter("app.playa.DEBUG_FOCUS"), RECEIVER_EXPORTED)
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

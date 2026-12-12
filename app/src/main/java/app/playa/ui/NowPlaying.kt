@@ -377,7 +377,9 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     if (sleepAsk) SleepPopup { sleepAsk = false }
     // Dragging is handled by the fixed screen behind the sheet (see the root), so the finger's
     // movement isn't measured against something that's moving with it.
-    Box(Modifier.fillMaxSize().background(P.paper)) {
+    // Its own ground (black, or paper in light mode), not the page's: Settings is a shade lighter.
+    Box(Modifier.fillMaxSize().background(P.ground)) {
+      CompositionLocalProvider(LocalGround provides P.ground) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 CtlButton(Icons.Sharp.KeyboardArrowDown, "Close", 48.dp, 30.dp, P.ink) { onClose() }
@@ -422,7 +424,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                 Spacer(Modifier.height(10.dp))
                 Waveform(wave, ui.fraction, height = 64.dp, onSeek = { f -> if (ui.durationMs > 0) ui.p.seekTo((f * ui.durationMs).toLong()) }, onScrub = { scrub = it })
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmt(scrub?.let { (it * ui.durationMs).toLong() } ?: ui.positionMs), style = Type.nameSmall)
+                    Text(fmtPos(scrub?.let { (it * ui.durationMs).toLong() } ?: ui.positionMs), style = Type.nameSmall)
                     Text(sleepLeft(), style = Type.nameSmall.copy(color = P.graphite), modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     Text(fmt(ui.durationMs), style = Type.nameSmall)
                 }
@@ -439,6 +441,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                 }
             }
         }
+      }
     }
 }
 

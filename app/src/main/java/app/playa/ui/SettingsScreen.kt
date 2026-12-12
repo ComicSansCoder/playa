@@ -71,7 +71,13 @@ fun SettingsScreen() {
             Choice("Autoplay leans", s.autoplayLean, listOf("Familiar", "Balanced", "Discover")) { s.setAutoplayLean(it) }
             Choice("Autoplay order", s.autoplayOrder, listOf("Playa", "YouTube Music")) { s.setAutoplayOrder(it) }
             Choice("ReplayGain", s.replayGain, listOf("Off", "Track", "Album")) { s.setReplayGain(it) }
-            Choice("Equaliser", s.equalizer, listOf("Off") + a.app.player.equalizerPresets) { s.setEqualizer(it) }
+            var eqOpen by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Equaliser", style = Type.body, modifier = Modifier.weight(1f))
+                MenuLikeButton(eqState()) { eqOpen = true }
+            }
+            if (eqOpen) EqualizerPopup { eqOpen = false }
+            Toggle("Pause when other apps play", s.pauseForOthers.collectAsState().value) { s.setPauseForOthers(it) }
             Toggle("Sleep timer in Now Playing", s.sleepTimer.collectAsState().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
             Toggle("Resume long tracks", s.resumeLong.collectAsState().value) { s.setResumeLong(it) }
             if (s.resumeLong.collectAsState().value)
@@ -266,32 +272,31 @@ fun QuickRow() {
         }
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuickTile("Import", "Links, files", false, Modifier.weight(1f)) { importing = true }
-            QuickTile("Equaliser", s.equalizer.collectAsState().value, s.equalizer.collectAsState().value != "Off", Modifier.weight(1f)) { eq = true }
+            QuickTile("Equaliser", eqState(), s.eqOn.collectAsState().value, Modifier.weight(1f)) { eq = true }
             val at by a.app.sleep.at.collectAsState()
             QuickTile("Sleep", if (at != null) "On" else "Off", at != null, Modifier.weight(1f)) { sleep = true }
         }
     }
-    if (eq) Popup({ eq = false }) {
-        Text("EQUALISER", style = Type.kicker)
-        val cur by s.equalizer.collectAsState()
-        androidx.compose.foundation.layout.FlowRow {
-            (listOf("Off") + a.app.player.equalizerPresets).forEach { p ->
-                val on = p == cur
-                Text(p, style = Type.action.copy(color = if (on) P.onAccent else P.graphite),
-                    modifier = Modifier.padding(3.dp).border(1.dp, if (on) P.accent else P.hairline).background(if (on) P.accent else androidx.compose.ui.graphics.Color.Transparent)
-                        .tap { s.setEqualizer(p) }.padding(horizontal = 10.dp, vertical = 6.dp))
-            }
-        }
-        Text("ReplayGain", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
-        Switcher(listOf("Off", "Track", "Album"), s.replayGain.collectAsState().value) { s.setReplayGain(it) }
-        LinkText("Done", color = P.graphite) { eq = false }
-    }
+    if (eq) EqualizerPopup { eq = false }
     if (sleep) SleepPopup { sleep = false }
     if (importing) Popup({ importing = false }) {
         Text("IMPORT", style = Type.kicker)
         ImportLinks()
         LinkText("Done", color = P.graphite) { importing = false }
     }
+}
+
+/** The equaliser in a word: Off, Flat, a preset's name, or Custom. */
+@UnstableApi
+@Composable
+fun eqState(): String {
+    val s = LocalActions.current.app.settings
+    val on by s.eqOn.collectAsState(); val b by s.eqBands.collectAsState(); val pr by s.eqPresets.collectAsState()
+    if (!on) return "Off"
+    val n = LocalActions.current.app.player.equalizerBands.size
+    val bands = Settings.EqText.bands(b, n)
+    return Settings.EqText.presets(pr, n).entries.firstOrNull { e -> e.value.indices.all { kotlin.math.abs(e.value[it] - bands[it]) < 0.05f } }?.key
+        ?: if (bands.all { kotlin.math.abs(it) < 0.05f }) "Flat" else "Custom"
 }
 
 /** A quick setting: its name, its state under it; filled with the accent while on. */

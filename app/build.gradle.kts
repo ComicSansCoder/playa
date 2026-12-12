@@ -13,8 +13,8 @@ android {
         applicationId = "app.playa"
         minSdk = 34
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.2"
+        versionCode = 9
+        versionName = "1.3"
         // Today's phones are arm64. One ABI keeps the libVLC native libraries (and the APK) small.
         ndk { abiFilters += "arm64-v8a" }
     }

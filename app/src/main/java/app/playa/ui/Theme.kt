@@ -54,6 +54,8 @@ import app.playa.R
 object P {
     var light by mutableStateOf(false); private set
     var paper by mutableStateOf(Color(0xFF000000))
+    /** The ground without Settings' own shade: Now Playing sits on it, whatever page it opens over. */
+    var ground by mutableStateOf(Color(0xFF000000))
     var ink by mutableStateOf(Color(0xFFEDEBE6)); private set
     var graphite by mutableStateOf(Color(0xFFA8A6A0)); private set
     var hairline by mutableStateOf(Color(0xFF3A3A38)); private set
@@ -80,6 +82,9 @@ object P {
         }
     }
 }
+
+/** The ground rows are drawn on, where it isn't [P.paper] (Now Playing over Settings). */
+val LocalGround = staticCompositionLocalOf<Color?> { null }
 
 /** Accent colours offered in Settings (Snoopy's dark-theme set). */
 val ACCENTS: Map<String, Color> = linkedMapOf(
@@ -166,7 +171,7 @@ fun PlayaTheme(accent: String, settings: Boolean, light: Boolean = false, conten
     val a = (if (light) ACCENTS_LIGHT[accent] ?: ACCENTS_LIGHT.getValue("red") else ACCENTS[accent] ?: ACCENTS.getValue("red"))
     val ground = if (light) Color(0xFFF7F5F0) else Color.Black
     val paper = if (settings) (if (light) Color(0xFFEDEAE3) else Color(0xFF141414)) else ground
-    P.accent = a; P.paper = paper
+    P.accent = a; P.paper = paper; P.ground = ground
     MaterialTheme(
         colorScheme = (if (light) lightColorScheme(
             primary = a, onPrimary = P.onAccent, secondary = a, background = ground, surface = ground,

@@ -61,6 +61,9 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** A place in a track: 0:00 at its start (where [fmt] would show it as unknown). */
+fun fmtPos(ms: Long): String = if (ms <= 0) "0:00" else fmt(ms)
+
 fun fmt(ms: Long): String {
     if (ms <= 0) return "–:––"
     val s = ms / 1000
@@ -412,7 +415,7 @@ fun SwipeRow(lead: List<SwipeAction>, trail: SwipeAction?, content: @Composable 
                 if (dx < 0) Text(action?.label?.uppercase() ?: "", style = Type.kicker.copy(color = c))
             }
         }
-        Box(Modifier.offset { IntOffset(x.value.roundToInt(), 0) }.background(P.paper)
+        Box(Modifier.offset { IntOffset(x.value.roundToInt(), 0) }.background(LocalGround.current ?: P.paper)
             .pointerInput(lead.size, trail != null) {
                 detectHorizontalDragGestures(
                     onDragEnd = {

@@ -17,7 +17,12 @@ import androidx.media3.common.util.UnstableApi
 /**
  * When Playa steps aside. Music pauses for phone calls (ringing or talking) and alarms, and starts
  * again when they're over. It also pauses, and stays paused, when headphones are unplugged or a
- * Bluetooth or USB audio device disconnects. Other apps playing sound don't pause it.
+ * Bluetooth or USB audio device disconnects. These happen whatever the settings say.
+ *
+ * With "Pause when other apps play" on, Playa also holds Android's audio focus while it plays:
+ * another app starting music or a video pauses it (and it stays paused), something brief that asks
+ * for the speaker pauses it until it's done, a navigation prompt only lowers it for a moment, and
+ * other players pause when Playa starts. With it off, Playa plays alongside other apps.
  *
  * No permissions are needed: the call state comes from the audio mode, alarms from the list of
  * sounds playing on the phone, and disconnections from the audio devices list.
@@ -31,7 +36,47 @@ class Interruptions(private val ctx: Context, private val p: VlcPlayer) {
     /** Playa paused itself for a call or alarm, so it resumes when that's over. */
     private var pausedByUs = false
 
+    // ---- Audio focus (only with "Pause when other apps play") ----
+    private var focusOn = false
+    private var focus: android.media.AudioFocusRequest? = null
+    /** Paused for something brief that wanted the speaker, so it starts again after. */
+    private var pausedForFocus = false
+
+    /** Turns audio focus on or off (the setting). */
+    fun setFocus(on: Boolean) = main.post {
+        focusOn = on
+        if (!on) { release(); p.duck(false) } else if (p.playWhenReady) gain()
+    }
+
+    private fun gain() {
+        if (!focusOn || focus != null) return
+        val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener({ changed(it) }, main)
+            .build()
+        if (audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+    }
+
+    private fun release() { focus?.let { audio.abandonAudioFocusRequest(it) }; focus = null; pausedForFocus = false }
+
+    private fun changed(change: Int) {
+        when (change) {
+            // Another app is playing now: pause, and stay paused.
+            AudioManager.AUDIOFOCUS_LOSS -> { release(); p.duck(false); if (p.playWhenReady) p.pause() }
+            // Something brief (an assistant, a voice message): pause until it's done.
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (p.playWhenReady) { pausedForFocus = true; p.pause() }
+            // A navigation prompt or a notification: just quieter for a moment.
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> p.duck(true)
+            AudioManager.AUDIOFOCUS_GAIN -> { p.duck(false); if (pausedForFocus) { pausedForFocus = false; p.play() } }
+        }
+    }
+
     fun start() {
+        // Starting to play (by hand, or from the notification or headphones) takes the audio focus.
+        p.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { if (playWhenReady) gain() }
+        })
         // Calls: the audio mode changes to ringtone, in-call or in-communication (VoIP).
         audio.addOnModeChangedListener(ContextCompat.getMainExecutor(ctx)) { mode ->
             inCall = mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL ||

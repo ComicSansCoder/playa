@@ -359,9 +359,32 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** "Off", "Track" or "Album": evens out loudness using the files' ReplayGain tags. */
     val replayGain = pref(kReplayGain, "Off")
     fun setReplayGain(v: String) = set(kReplayGain, v)
-    /** "Off" or one of libVLC's equaliser presets. */
+    /** Old: "Off" or one of libVLC's presets (carried over into the bands below once, then "Off"). */
     val equalizer = pref(kEq, "Off")
     fun setEqualizer(v: String) = set(kEq, v)
+    private val kEqOn = booleanPreferencesKey("eq_on")
+    private val kEqBands = stringPreferencesKey("eq_bands")
+    private val kEqPresets = stringPreferencesKey("eq_presets")
+    /** The equaliser is on. */
+    val eqOn = pref(kEqOn, false)
+    fun setEqOn(v: Boolean) = set(kEqOn, v)
+    /** dB per band, comma-separated ("" = all flat). */
+    val eqBands = pref(kEqBands, "")
+    fun setEqBands(v: FloatArray) = set(kEqBands, v.joinToString(",") { "%.1f".format(java.util.Locale.ROOT, it) })
+    /** Your presets: "name=dB,dB,…" one per line. */
+    val eqPresets = pref(kEqPresets, "")
+    fun setEqPresets(v: Map<String, FloatArray>) = set(kEqPresets, v.entries.joinToString("\n") { (n, b) -> n.replace("\n", " ").replace("=", "-") + "=" + b.joinToString(",") { "%.1f".format(java.util.Locale.ROOT, it) } })
+    /** Reading the equaliser text back. */
+    object EqText {
+        fun bands(s: String, n: Int): FloatArray = s.split(',').mapNotNull { it.trim().toFloatOrNull() }.let { l -> FloatArray(n) { l.getOrElse(it) { 0f } } }
+        fun presets(s: String, n: Int): LinkedHashMap<String, FloatArray> = LinkedHashMap<String, FloatArray>().apply {
+            s.lines().forEach { l -> val i = l.indexOf('='); if (i > 0) put(l.substring(0, i), bands(l.substring(i + 1), n)) }
+        }
+    }
+    private val kPauseOthers = booleanPreferencesKey("pause_for_others")
+    /** Pause (and stay paused) when another app starts playing; other players pause when Playa starts. */
+    val pauseForOthers = pref(kPauseOthers, true)
+    fun setPauseForOthers(v: Boolean) = set(kPauseOthers, v)
     /** Shows Sleep timer in Now Playing's + menu. */
     val sleepTimer = pref(kSleep, false)
     fun setSleepTimer(v: Boolean) = set(kSleep, v)

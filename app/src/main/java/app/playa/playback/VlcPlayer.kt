@@ -104,7 +104,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         old.setEventListener(null)
         pfd = null
         if (alsoVlc == null) {
-            mp = VlcMediaPlayer(vlc); listen(mp); applyEqualizer(); mp.volume = vol
+            mp = VlcMediaPlayer(vlc); listen(mp); applyEqualizer(); mp.volume = heard()
         }
         reaper.execute {
             runCatching { old.stop() }; runCatching { old.release() }
@@ -128,27 +128,45 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         loadJob?.cancel()
         retire(alsoVlc = vlc)
         vlc = LibVLC(ctx, options()); mp = VlcMediaPlayer(vlc)
-        listen(mp); applyEqualizer(); mp.volume = vol; started = false; loadedUid = -1
+        listen(mp); applyEqualizer(); mp.volume = heard(); started = false; loadedUid = -1
         if (wasLoaded) load(index, pos) else invalidateState()
     }
 
-    private var eqPreset: String = "Off"
+    /** dB for each of libVLC's bands, or null with the equaliser off. */
+    private var eqBands: FloatArray? = null
 
-    /** The equaliser's presets, by name, as libVLC has them. */
-    val equalizerPresets: List<String> by lazy { (0 until VlcMediaPlayer.Equalizer.getPresetCount()).map { VlcMediaPlayer.Equalizer.getPresetName(it) } }
+    /** The equaliser's bands (Hz), as libVLC has them (ten). */
+    val equalizerBands: List<Float> by lazy { (0 until VlcMediaPlayer.Equalizer.getBandCount()).map { VlcMediaPlayer.Equalizer.getBandFrequency(it) } }
 
-    /** "Off", or the name of one of [equalizerPresets]. */
-    fun setEqualizer(preset: String) { eqPreset = preset; applyEqualizer() }
+    /** Sets each band (dB, −12 to +12), or turns the equaliser off with null. */
+    fun setEqualizer(bands: FloatArray?) { eqBands = bands; applyEqualizer() }
+
+    /** One of libVLC's old presets as band values (to carry over the old preset choice), or null. */
+    fun presetBands(name: String): FloatArray? {
+        val i = (0 until VlcMediaPlayer.Equalizer.getPresetCount()).firstOrNull { VlcMediaPlayer.Equalizer.getPresetName(it) == name } ?: return null
+        val eq = VlcMediaPlayer.Equalizer.createFromPreset(i)
+        return FloatArray(VlcMediaPlayer.Equalizer.getBandCount()) { eq.getAmp(it) }
+    }
 
     private fun applyEqualizer() {
-        val i = equalizerPresets.indexOf(eqPreset)
-        mp.setEqualizer(if (i < 0) null else VlcMediaPlayer.Equalizer.createFromPreset(i))
+        val b = eqBands
+        if (b == null) { mp.setEqualizer(null); return }
+        val eq = VlcMediaPlayer.Equalizer.create()
+        // Boosting would clip: the whole is lowered by the biggest boost.
+        eq.setPreAmp(-(b.maxOrNull() ?: 0f).coerceAtLeast(0f))
+        b.forEachIndexed { i, dB -> if (i < VlcMediaPlayer.Equalizer.getBandCount()) eq.setAmp(i, dB.coerceIn(-20f, 20f)) }
+        mp.setEqualizer(eq)
     }
 
     /** libVLC's volume, 0–100 (used by the sleep timer to fade out). */
     var volume: Int
         get() = vol
-        set(v) { vol = v.coerceIn(0, 100); mp.volume = vol }
+        set(v) { vol = v.coerceIn(0, 100); mp.volume = heard() }
+
+    /** Quieter for a moment while another app speaks (a navigation prompt). */
+    private var ducked = false
+    fun duck(on: Boolean) { ducked = on; mp.volume = heard() }
+    private fun heard() = if (ducked) vol * 3 / 10 else vol
 
     /** Pause when the playing track ends (the sleep timer's "end of track"); [onPausedAtEnd] is told. */
     var pauseAtEnd = false

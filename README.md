@@ -54,6 +54,11 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   Music's radio and ListenBrainz's similar artists (and, with your keys in Settings → Online, your
   ListenBrainz token and a Last.fm API key). One song per artist per batch; Settings → Playback sets
   how much leans to artists new to you (Discover by default) and the order.
+- **Equaliser** (Quick settings, or Settings → Playback): libVLC's ten bands as sliders
+  (±12 dB, double-tap one for 0), Flat and your own saved presets.
+- **Other apps playing**: with Settings → Playback → *Pause when other apps play* on (default),
+  Playa pauses when another app starts music or video, and other players pause when Playa starts.
+  Calls, alarms and unplugging always pause it.
 - **Adding to playlists** (swipe a row right to left, or "Add to playlist") opens the PLAYLISTS
   row: ✓ marks playlists that already hold it; tap to add, tap a ✓ to take it out.
 - **Android Auto**: Playlists, Starred, Most played, Albums and Sync can be browsed in the car.

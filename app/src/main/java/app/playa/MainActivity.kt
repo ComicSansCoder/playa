@@ -113,7 +113,9 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     val actions = remember { Actions(app, nav, { message = it; undo = null }, { m, u -> message = m; undo = u }) }
     val stars by app.db.dao().starKeys().collectAsState(emptyList())
     LaunchedEffect(stars) { actions.stars = stars.toSet() }
-    LaunchedEffect(ui.queue) { actions.queueKeys = ui.queue.mapTo(HashSet()) { it.key } }
+    // Autoplay's suggestions aren't "in the queue" for the accent elsewhere until they play.
+    val suggested by app.autoplay.added.collectAsState()
+    LaunchedEffect(ui.queue, suggested) { actions.queueKeys = ui.queue.mapTo(HashSet()) { it.key } - suggested }
     LaunchedEffect(ui.track?.key) { actions.playingKey = ui.track?.key }
     val libStreams by app.settings.libraryStreams.collectAsState()
     val offlineNow by app.settings.offlineOnly.collectAsState()

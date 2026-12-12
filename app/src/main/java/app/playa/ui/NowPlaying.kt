@@ -442,6 +442,35 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     }
 }
 
+/**
+ * The end of the queue: a line with ∞ while autoplay is on, ○ while it's off. Tap it to switch.
+ * While autoplay is choosing, it says so under the line.
+ */
+@UnstableApi
+@Composable
+private fun AutoplayLine() {
+    val a = LocalActions.current
+    val on by a.app.settings.autoplay.collectAsState()
+    val busy by a.app.autoplay.busy.collectAsState()
+    val note by a.app.autoplay.note.collectAsState()
+    val haptic = LocalHapticFeedback.current
+    val c = if (on) P.accent else P.hairline
+    Column(Modifier.fillMaxWidth().tap {
+        haptic.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+        a.app.settings.setAutoplay(!on); a.snack(if (on) "Autoplay off" else "Autoplay on")
+    }.padding(horizontal = 18.dp, vertical = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(1.dp).background(c))
+            Text(if (on) "∞" else "○", style = Type.headline.copy(color = if (on) P.accent else P.graphite), modifier = Modifier.padding(horizontal = 14.dp))
+            Box(Modifier.weight(1f).height(1.dp).background(c))
+        }
+        if (on && busy) Row(Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            PixelSpinner(Modifier.size(16.dp), P.accent)
+            Text("Finding more…", style = Type.meta, modifier = Modifier.padding(start = 8.dp))
+        } else if (on && note != null) Text(note!!, style = Type.meta, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
+    }
+}
+
 /** Where a queue entry at [at] goes to play right after the entry at [cur] (its index once moved). */
 fun nextSlot(at: Int, cur: Int) = if (at > cur) cur + 1 else cur
 
@@ -489,6 +518,53 @@ private fun QueueList(ui: PlayerUi) {
             settle()
         }
     }
+    val suggested by a.app.autoplay.added.collectAsState()
+    // Where the suggestions start: the run of autoplay's tracks at the end, after the one playing.
+    val split = run { var s = rows.size; while (s - 1 > current && rows[s - 1].second.key in suggested) s--; s }
+    val queueRow: @Composable (Int, Track, Boolean) -> Unit = { i, t, auto ->
+            val index by rememberUpdatedState(i)
+            val lifted = i == dragging
+            Box(Modifier
+                .zIndex(if (lifted) 1f else 0f)
+                .graphicsLayer { if (lifted) { translationY = offset; shadowElevation = 0f } }
+                .onSizeChanged { rowH = it.height.coerceAtLeast(1) }
+                .background(if (lifted) P.lifted else Color.Transparent)) {
+                TrackRow(t, queue, i, playing = i == current,
+                    place = RowPlace.InQueue(suggested = auto,
+                        remove = {
+                            val at = index
+                            if (at < ui.p.mediaItemCount) {
+                                ui.p.removeMediaItem(at)
+                                a.undoable("Removed from queue") { ui.p.insert(at, listOf(t)) }
+                            }
+                        },
+                        // Already in the queue: a swipe moves it rather than adding it again.
+                        next = {
+                            val at = index; val cur = ui.p.currentMediaItemIndex
+                            if (at < ui.p.mediaItemCount && at != cur) {
+                                ui.p.moveMediaItem(at, nextSlot(at, cur))
+                                a.snack("Playing next")
+                            }
+                        },
+                    ),
+                    onTap = { if (index < ui.p.mediaItemCount) { ui.p.seekTo(index, 0); ui.p.play() } },
+                    trailing = {
+                        Box(Modifier.size(width = 44.dp, height = 46.dp).pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { dragging = index; offset = 0f; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
+                                onDragEnd = { dragging = -1; offset = 0f },
+                                onDragCancel = { dragging = -1; offset = 0f },
+                            ) { c, d ->
+                                c.consume()
+                                offset += d.y
+                                settle()
+                            }
+                        }, contentAlignment = Alignment.Center) {
+                            Text("≡", style = Type.nameBig.copy(color = when { lifted -> P.accent; i == current -> P.paper; auto -> P.graphite.copy(alpha = 0.6f); else -> P.accent.copy(alpha = 0.6f) }))
+                        }
+                    })
+            }
+    }
     LazyColumn(Modifier.fillMaxSize()
         .onGloballyPositioned { box = it.boundsInWindow() }
         .pointerInput(Unit) {
@@ -519,49 +595,10 @@ private fun QueueList(ui: PlayerUi) {
                 LinkText("Save") { a.addToPlaylist = ui.p.queueTracks.distinctBy { it.key } }
             }
         }
-        itemsIndexed(rows, key = { _, r -> r.first }) { i, (_, t) ->
-            val index by rememberUpdatedState(i)
-            val lifted = i == dragging
-            Box(Modifier
-                .zIndex(if (lifted) 1f else 0f)
-                .graphicsLayer { if (lifted) { translationY = offset; shadowElevation = 0f } }
-                .onSizeChanged { rowH = it.height.coerceAtLeast(1) }
-                .background(if (lifted) P.lifted else Color.Transparent)) {
-                TrackRow(t, queue, i, playing = i == current,
-                    place = RowPlace.InQueue(
-                        remove = {
-                            val at = index
-                            if (at < ui.p.mediaItemCount) {
-                                ui.p.removeMediaItem(at)
-                                a.undoable("Removed from queue") { ui.p.insert(at, listOf(t)) }
-                            }
-                        },
-                        // Already in the queue: a swipe moves it rather than adding it again.
-                        next = {
-                            val at = index; val cur = ui.p.currentMediaItemIndex
-                            if (at < ui.p.mediaItemCount && at != cur) {
-                                ui.p.moveMediaItem(at, nextSlot(at, cur))
-                                a.snack("Playing next")
-                            }
-                        },
-                    ),
-                    onTap = { if (index < ui.p.mediaItemCount) { ui.p.seekTo(index, 0); ui.p.play() } },
-                    trailing = {
-                        Box(Modifier.size(width = 44.dp, height = 46.dp).pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragStart = { dragging = index; offset = 0f; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
-                                onDragEnd = { dragging = -1; offset = 0f },
-                                onDragCancel = { dragging = -1; offset = 0f },
-                            ) { c, d ->
-                                c.consume()
-                                offset += d.y
-                                settle()
-                            }
-                        }, contentAlignment = Alignment.Center) {
-                            Text("≡", style = Type.nameBig.copy(color = when { lifted -> P.accent; i == current -> P.paper; else -> P.accent.copy(alpha = 0.6f) }))
-                        }
-                    })
-            }
-        }
+        // Autoplay's suggestions wait at the end, grey, under the ∞ line (which turns autoplay on and off).
+        itemsIndexed(rows.subList(0, split), key = { _, r -> r.first }) { i, (_, t) -> queueRow(i, t, false) }
+        item(key = "autoplay-line") { AutoplayLine() }
+        itemsIndexed(rows.subList(split, rows.size), key = { _, r -> r.first }) { j, (_, t) -> queueRow(split + j, t, true) }
     }
 }
+

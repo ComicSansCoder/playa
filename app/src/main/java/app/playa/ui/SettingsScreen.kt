@@ -66,7 +66,10 @@ fun SettingsScreen() {
         QuickRow()
         Rule()
 
-        Section("Playback", "ReplayGain, equaliser, sleep timer, long tracks, swipes") {
+        Section("Playback", "Autoplay, ReplayGain, equaliser, sleep timer, long tracks, swipes") {
+            Toggle("Autoplay", s.autoplay.collectAsState().value) { s.setAutoplay(it) }
+            Choice("Autoplay leans", s.autoplayLean, listOf("Familiar", "Balanced", "Discover")) { s.setAutoplayLean(it) }
+            Choice("Autoplay order", s.autoplayOrder, listOf("Playa", "YouTube Music")) { s.setAutoplayOrder(it) }
             Choice("ReplayGain", s.replayGain, listOf("Off", "Track", "Album")) { s.setReplayGain(it) }
             Choice("Equaliser", s.equalizer, listOf("Off") + a.app.player.equalizerPresets) { s.setEqualizer(it) }
             Toggle("Sleep timer in Now Playing", s.sleepTimer.collectAsState().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
@@ -165,6 +168,9 @@ fun SettingsScreen() {
             Toggle("Wi-Fi only", s.wifiOnly.collectAsState().value) { s.setWifiOnly(it) }
             Text("Sync keys", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
             SharedKeys()
+            Text("Autoplay keys", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
+            KeyField("LISTENBRAINZ", app.playa.data.Secrets.LISTENBRAINZ, "User token", app.playa.discover.Autoplay::listenBrainzTokenWorks)
+            KeyField("LAST.FM", app.playa.data.Secrets.LASTFM, "API key", app.playa.discover.Autoplay::lastfmKeyWorks)
             ImportLinks()
         }
 
@@ -318,6 +324,33 @@ fun QuickPanel(modifier: Modifier = Modifier, onClose: () -> Unit) {
         }
         QuickRow()
         Rule(thick = true)
+    }
+}
+
+/** A key for a service: checked with it before it's kept; once saved, never shown again, only removed. */
+@UnstableApi
+@Composable
+private fun KeyField(service: String, name: String, hint: String, works: (String) -> Boolean) {
+    val a = LocalActions.current
+    val names by a.app.secrets.names.collectAsState()
+    var value by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+    Text(service, style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 6.dp))
+    if (name in names) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Saved", style = Type.body, modifier = Modifier.weight(1f))
+        LinkText("Remove", color = P.graphite) { a.app.secrets.put(name, null); a.snack("Removed") }
+    } else Row(verticalAlignment = Alignment.CenterVertically) {
+        Field(value, { value = it }, hint, Modifier.weight(1f), secret = true)
+        LinkText(if (testing) "Checking…" else "Save", enabled = value.isNotBlank() && !testing) {
+            testing = true
+            val v = value.trim()
+            a.app.scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { works(v) } }
+                testing = false
+                ok.onSuccess { good -> if (good) { a.app.secrets.put(name, v); value = ""; a.snack("Saved") } else a.snack("That wasn't accepted") }
+                    .onFailure { a.snack(app.playa.online.Online.explain(it)) }
+            }
+        }
     }
 }
 

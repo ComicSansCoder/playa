@@ -94,6 +94,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         }
     }
     val sleep by lazy { app.playa.playback.SleepTimer(player, scope) }
+    /** Adds more when the queue runs out (see the ∞ line under the queue). */
+    val autoplay by lazy { app.playa.discover.Autoplay(this).also { it.start() } }
 
     /**
      * The library's songs: the files, and (if Settings say so, and not offline only) the streams
@@ -145,6 +147,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         Online.newerExtractor = { extractor.newer.value }
         library.onScanned = { countUntagged(); releases.check(force = false); extractor.check() }
         autoDownloads()
+        scope.launch { autoplay }
         if (BuildConfig.DEBUG) debugAutoBrowse()
         // Every launch looks for new files (and tags them, if that's on).
         library.refresh()

@@ -365,6 +365,18 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** Shows Sleep timer in Now Playing's + menu. */
     val sleepTimer = pref(kSleep, false)
     fun setSleepTimer(v: Boolean) = set(kSleep, v)
+    private val kAutoplay = booleanPreferencesKey("autoplay")
+    private val kAutoLean = stringPreferencesKey("autoplay_lean")
+    private val kAutoOrder = stringPreferencesKey("autoplay_order")
+    /** When the queue runs out, more is added (the ∞ line under the queue turns it on and off). */
+    val autoplay = pref(kAutoplay, false)
+    fun setAutoplay(v: Boolean) = set(kAutoplay, v)
+    /** "Familiar", "Balanced" or "Discover": the share of artists new to you. */
+    val autoplayLean = pref(kAutoLean, "Discover")
+    fun setAutoplayLean(v: String) = set(kAutoLean, v)
+    /** "Playa" (chosen and sequenced) or "YouTube Music" (the radio's own order). */
+    val autoplayOrder = pref(kAutoOrder, "Playa")
+    fun setAutoplayOrder(v: String) = set(kAutoOrder, v)
     private val kResume = booleanPreferencesKey("resume_long")
     private val kResumeMin = intPreferencesKey("resume_minutes")
     /** Long tracks (mixes, shows) carry on where they were left. */

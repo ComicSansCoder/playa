@@ -242,7 +242,11 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
 
     fun play(list: List<Track>, i: Int) = player.playTracks(list, i)
     fun playNext(t: List<Track>) { player.playNext(t); snack(if (t.size == 1) "Playing next" else "${t.size} tracks playing next") }
-    fun enqueue(t: List<Track>) { player.enqueue(t); snack(if (t.size == 1) "Added to queue" else "${t.size} tracks added to queue") }
+    /** Added by hand: before autoplay's suggestions waiting at the end, not after them. */
+    fun enqueue(t: List<Track>) {
+        if (player.mediaItemCount == 0) player.enqueue(t) else player.insert(app.autoplay.userInsertIndex(), t.map(::localOf))
+        snack(if (t.size == 1) "Added to queue" else "${t.size} tracks added to queue")
+    }
 
     /** Stars or unstars [keys]; only things on the phone can be starred. */
     fun setStar(keys: List<String>, on: Boolean) {
@@ -440,7 +444,7 @@ sealed interface RowPlace {
     /** [pos] is the row's place in the stored playlist when the page is sorted differently. */
     data class InPlaylist(val id: Long, val pos: Int = -1) : RowPlace
     /** A row of the queue: left to right plays it next ([next]), right to left takes it out ([remove]). */
-    class InQueue(val remove: () -> Unit, val next: () -> Unit) : RowPlace
+    class InQueue(val remove: () -> Unit, val next: () -> Unit, val suggested: Boolean = false) : RowPlace
 }
 
 /** ◇ online only, ◆ on the phone (downloaded), ★ starred. */
@@ -526,8 +530,10 @@ fun TrackRow(
     val isPlaying = playing || (a.playingKey != null && (a.playingKey == t.key || a.playingKey == own))
     val queued = place is RowPlace.InQueue || t.key in a.queueKeys || own in a.queueKeys
     val inverted = isPlaying && !selected
-    val titleColor = when { inverted -> P.paper; queued -> P.accent; else -> P.ink }
-    val subColor = when { inverted -> P.paper.copy(alpha = 0.8f); queued -> P.accent.copy(alpha = 0.75f); else -> P.graphite }
+    // Autoplay's suggestions, still waiting: grey.
+    val suggestion = (place as? RowPlace.InQueue)?.suggested == true
+    val titleColor = when { inverted -> P.paper; suggestion -> P.graphite; queued -> P.accent; else -> P.ink }
+    val subColor = when { inverted -> P.paper.copy(alpha = 0.8f); suggestion -> P.graphite.copy(alpha = 0.7f); queued -> P.accent.copy(alpha = 0.75f); else -> P.graphite }
     SwipeRow(lead, trail) {
         Row(
             Modifier.fillMaxWidth()

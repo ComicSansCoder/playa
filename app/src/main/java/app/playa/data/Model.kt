@@ -198,6 +198,10 @@ interface MusicDao {
     @Query("SELECT t.*, p.at, p.id AS playId, p.ms AS playMs FROM plays p JOIN tracks t ON t.`key` = p.trackKey ORDER BY p.at DESC LIMIT :n")
     fun history(n: Int): Flow<List<HistoryRow>>
     @Query("DELETE FROM plays WHERE id = :id") suspend fun deletePlay(id: Long)
+    /** Tracks heard since [since] (for autoplay, which doesn't bring them back soon). */
+    @Query("SELECT DISTINCT t.* FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE p.at >= :since") suspend fun recentTracks(since: Long): List<Track>
+    /** Every artist ever heard. */
+    @Query("SELECT DISTINCT t.artist FROM plays p JOIN tracks t ON t.`key` = p.trackKey") suspend fun playedArtists(): List<String>
     // ---- For backups ----
     @Query("SELECT * FROM plays ORDER BY at") suspend fun allPlays(): List<Play>
     @Query("SELECT DISTINCT t.* FROM plays p JOIN tracks t ON t.`key` = p.trackKey") suspend fun playedTracks(): List<Track>

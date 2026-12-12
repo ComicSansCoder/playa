@@ -49,6 +49,11 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
 - **Quick settings** (the sliders button left of search): offline, Light / Dark / Night, streams in
   the library, and Import, Equaliser and Sleep timer. Night light draws everything in the warm
   light of a 1,000 K lamp (adjustable), always on, or on a routine (Settings → Look).
+- **Autoplay**: tap the line at the end of the queue (○ off, ∞ on). Near the end of the queue
+  Playa adds about eight more, grey until they play, chosen from the last few tracks with YouTube
+  Music's radio and ListenBrainz's similar artists (and, with your keys in Settings → Online, your
+  ListenBrainz token and a Last.fm API key). One song per artist per batch; Settings → Playback sets
+  how much leans to artists new to you (Discover by default) and the order.
 - **Adding to playlists** (swipe a row right to left, or "Add to playlist") opens the PLAYLISTS
   row: ✓ marks playlists that already hold it; tap to add, tap a ✓ to take it out.
 - **Android Auto**: Playlists, Starred, Most played, Albums and Sync can be browsed in the car.

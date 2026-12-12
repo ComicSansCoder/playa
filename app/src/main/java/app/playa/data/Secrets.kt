@@ -70,5 +70,7 @@ class Secrets(ctx: Context) {
         const val SPOTIFY_ID = "spotify_client_id"
         const val SPOTIFY_SECRET = "spotify_client_secret"
         const val APPLE_TOKEN = "apple_music_token"
+        const val LISTENBRAINZ = "listenbrainz_token"
+        const val LASTFM = "lastfm_api_key"
     }
 }

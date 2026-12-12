@@ -36,3 +36,15 @@ class V11Test {
         assertTrue(EdgeScroll.step(10f, 0f, 1000f, 2000, 16f, d) < 0)
     }
 }
+
+class AutoplayNamesTest {
+    private fun web(title: String, artist: String) = app.playa.data.Track.web("https://www.youtube.com/watch?v=x", title, artist, 0, null)
+    @Test fun uploaderChannelIsNotTheArtist() =
+        assertEquals("Chet Baker" to "Almost blue", app.playa.discover.Autoplay.named(web("Chet Baker - Almost blue", "SomeChannel")))
+    @Test fun artistChannelRepeatsItself() =
+        assertEquals("Miles Davis" to "Blue In Green", app.playa.discover.Autoplay.named(web("Miles Davis - Blue In Green (Official Audio)", "Miles Davis")))
+    @Test fun topicChannelKeepsItsTitle() =
+        assertEquals("Daphni" to "Ye Ye - Edit", app.playa.discover.Autoplay.named(web("Ye Ye - Edit", "Daphni - Topic")))
+    @Test fun plainTitleKeepsChannel() =
+        assertEquals("Burial" to "Archangel", app.playa.discover.Autoplay.named(web("Archangel", "Burial")))
+}

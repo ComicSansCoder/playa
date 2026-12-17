@@ -81,8 +81,9 @@ class MusicBrainz(private val dir: File? = null, private val contact: () -> Stri
         } finally { if (!background) urgent.decrementAndGet() }
     }
 
-    private val memory = object : LinkedHashMap<String, JSONObject>(32, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, JSONObject>) = size > 60
+    // The last few only: a release with many tracks takes megabytes once read. The rest are on disk.
+    private val memory = object : LinkedHashMap<String, JSONObject>(8, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, JSONObject>) = size > 5
     }
     private fun file(path: String) = dir?.let { File(it, path.hashCode().toUInt().toString(16) + "-" + path.length + ".json") }
 
@@ -272,7 +273,7 @@ class MusicBrainz(private val dir: File? = null, private val contact: () -> Stri
 
     private suspend fun fetchCover(tags: TagSet): ByteArray? {
         // Only a few are held: they're half a megabyte at most, and used within minutes.
-        if (covers.size > 24) covers.keys.take(12).forEach { k -> if (covers[k]?.isCompleted == true) covers.remove(k) }
+        if (covers.size > 12) covers.keys.take(8).forEach { k -> if (covers[k]?.isCompleted == true) covers.remove(k) }
         val urls = listOfNotNull(tags.coverUrl, tags.mbReleaseGroupId?.let { "https://coverartarchive.org/release-group/$it/front-500" })
         var failed: Exception? = null
         for (u in urls) {

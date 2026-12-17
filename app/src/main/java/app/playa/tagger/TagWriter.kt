@@ -230,6 +230,10 @@ class TagWriter(private val ctx: Context) {
                 current = DocumentsContract.moveDocument(cr, doc, srcParent, parent) ?: doc
         }
         val name = nameAndPath(current).first
+        // Only the capitals differ: the phone's storage takes that for the same name, already in use,
+        // and would add " (1)". So it goes by way of another name.
+        if (name != newName && name.equals(newName, ignoreCase = true))
+            current = DocumentsContract.renameDocument(cr, current, "playa-$newName") ?: current
         if (name != newName) current = DocumentsContract.renameDocument(cr, current, newName) ?: current
         return current.takeIf { it != doc }
     }

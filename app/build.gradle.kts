@@ -26,6 +26,8 @@ android {
         release {
             // R8 shrinks the code; proguard-rules.pro keeps what is reached by reflection or JNI.
             // Left unsigned here: signRelease (below) signs it with the release key.
+            // No pointer to a commit inside the APK.
+            vcsInfo.include = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

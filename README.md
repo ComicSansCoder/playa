@@ -13,7 +13,8 @@ Needs Android 14 or newer. Playa isn't on the Play Store, so Android Auto may on
 you turn on *Unknown sources* in Android Auto's developer settings.
 
 ## Build and install (from this folder)
-Uses the SDK and JDK in `~/android-dev` (see `local.properties` and `gradle.properties`).
+Uses the Android SDK named in `local.properties` and the JDK in `JAVA_HOME` (here both are in `~/android-dev`:
+`export JAVA_HOME=~/android-dev/jdk`).
 
     ./gradlew :app:assembleDebug
     ~/android-dev/sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk

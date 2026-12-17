@@ -85,6 +85,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     fun fileChanged(old: String, new: String) {
         synchronized(changes) { changes += old to new }
         scope.launch {
+            if (old != new) player.readdress(old, new)
             changeJob?.cancel()
             changeJob = launch {
                 kotlinx.coroutines.delay(150)

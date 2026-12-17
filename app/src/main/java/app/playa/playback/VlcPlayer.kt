@@ -228,6 +228,14 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         fix(queue); unshuffled?.let(::fix)
         invalidateState()
     }
+    /** A file was renamed or moved: its places in the queue take the new address (main thread). What's playing carries on. */
+    fun readdress(old: String, new: String) {
+        fun at(e: Entry) = e.track.uri == old
+        if (queue.none(::at)) return
+        fun fix(l: MutableList<Entry>) = l.replaceAll { e -> if (at(e)) Entry(e.uid, e.track.copy(key = "local:$new", uri = new, artUri = new)) else e }
+        fix(queue); unshuffled?.let(::fix)
+        invalidateState()
+    }
     /** True while an online track is being resolved or is buffering. */
     val isBuffering: Boolean get() = state == STATE_BUFFERING
 

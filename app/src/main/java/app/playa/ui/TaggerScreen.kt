@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +25,14 @@ import app.playa.data.Track
 import app.playa.tagger.*
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -63,10 +69,12 @@ fun TaggerScreen(tracks: List<Track>) {
     var qArtist by remember { mutableStateOf("") }
     var qAlbum by remember { mutableStateOf("") }
 
+    var looking by remember { mutableStateOf<Job?>(null) }
     fun search() {
         val r = rows ?: return
+        looking?.cancel()
         err = null; busy = "Searching MusicBrainz"; chosen = null
-        scope.launch {
+        looking = scope.launch {
             try {
                 if (albumMode) relMatches = app.musicBrainz.searchReleases(qAlbum, qArtist, r.size)
                 else recMatches = app.musicBrainz.searchRecordings(qTitle, qArtist, qAlbum).sortedWith(
@@ -74,13 +82,21 @@ fun TaggerScreen(tracks: List<Track>) {
                     compareByDescending<RecordingMatch> { if (qAlbum.isBlank()) 0.0 else Math.round(MusicBrainz.similarity(qAlbum, it.tags.album) * 5) / 5.0 }
                         .thenByDescending { it.score }.thenBy { it.tags.date.ifBlank { "9999" } })
                 if (relMatches.isEmpty() && recMatches.isEmpty()) err = "No matches. Try fewer or different words."
+                // The likeliest match is got ready while the list is read: its tracks and its cover
+                // are then there when it's tapped, and when it's saved.
+                if (writeCover) (recMatches.firstOrNull()?.tags ?: relMatches.firstOrNull()?.let(::coverOf))?.let(app.musicBrainz::prepareCover)
+                relMatches.firstOrNull()?.let { m -> scope.launch { runCatching { app.musicBrainz.releaseTracks(m.id) } } }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { err = e.message ?: e.toString() }
             busy = null
         }
     }
 
     LaunchedEffect(Unit) {
-        val loaded = withContext(Dispatchers.IO) { tracks.map { t -> FileRow(t, app.tagWriter.read(Uri.parse(t.uri))) } }
+        val loaded = withContext(Dispatchers.IO) { 
+            val gate = Semaphore(4)
+            tracks.map { t -> async { gate.withPermit { FileRow(t, app.tagWriter.read(Uri.parse(t.uri))) } } }.awaitAll()
+        }
         rows = loaded
         val first = loaded.first().info.tags
         qTitle = first.title
@@ -93,8 +109,10 @@ fun TaggerScreen(tracks: List<Track>) {
 
     fun pickRelease(m: ReleaseMatch) {
         val r = rows ?: return
+        looking?.cancel()
         chosen = m.id; busy = "Loading tracklist"; err = null
-        scope.launch {
+        if (writeCover) app.musicBrainz.prepareCover(coverOf(m))
+        looking = scope.launch {
             try {
                 val rel = app.musicBrainz.releaseTracks(m.id)
                 val pairs = r.indices.flatMap { f -> rel.indices.map { t -> Triple(f, t, score(r[f], rel[t])) } }.sortedByDescending { it.third }
@@ -105,6 +123,7 @@ fun TaggerScreen(tracks: List<Track>) {
                     usedF += f; usedT += t
                     r[f].tags = rel[t].tags; r[f].confidence = s; r[f].include = s >= 0.5f
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { err = e.message ?: e.toString() }
             busy = null
         }
@@ -112,25 +131,30 @@ fun TaggerScreen(tracks: List<Track>) {
 
     fun write() {
         val todo = rows.orEmpty().filter { it.include }
-        busy = "Writing tags"
-        scope.launch {
-            val covers = mutableMapOf<String?, ByteArray?>()
-            for (row in todo) {
-                try {
-                    val cover = if (writeCover && !offline && row.tags.mbReleaseId != null)
-                        covers.getOrPut(row.tags.mbReleaseId) { withContext(Dispatchers.IO) { runCatching { app.musicBrainz.cover(row.tags) }.getOrNull() } }
-                    else null
-                    row.result = withContext(Dispatchers.IO) {
-                        val out = app.tagWriter.write(Uri.parse(row.track.uri), row.tags, cover, if (rename) script else null, folder)
-                        // A renamed or moved file has a new address: playlists and history follow it.
-                        app.tagWriter.moved?.let { n -> app.db.dao().rekey(row.track.key, row.track.copy(key = "local:$n", uri = n.toString(), artUri = n.toString())) }
-                        out
-                    }
-                    row.failed = false
-                } catch (e: Exception) { row.result = e.message ?: e.toString(); row.failed = true }
-            }
-            busy = null; finished = true
-            app.library.rescan()
+        val covers = writeCover && !offline; val by = if (rename) script else null
+        looking?.cancel(); busy = null
+        // The list of files shows at once, each ticked as it's done; leaving the page doesn't stop it.
+        finished = true
+        app.scope.launch {
+            val gate = Semaphore(4)
+            todo.map { row -> launch {
+                gate.withPermit {
+                    try {
+                        // Nearly always here already; a slow archive doesn't hold the tags up for long.
+                        val cover = if (covers && row.tags.mbReleaseId != null) withTimeoutOrNull(15_000) { app.musicBrainz.cover(row.tags) } else null
+                        val out = withContext(Dispatchers.IO) {
+                            app.tagWriter.write(Uri.parse(row.track.uri), row.tags, cover, by, folder).also { w ->
+                                // A renamed or moved file has a new address: playlists and history follow it.
+                                w.moved?.let { n -> app.db.dao().rekey(row.track.key, row.track.copy(key = "local:$n", uri = n.toString(), artUri = n.toString())) }
+                            }
+                        }
+                        app.fileChanged(row.track.uri, (out.moved ?: row.track.uri).toString())
+                        row.failed = false
+                        row.result = out.path + if (covers && row.tags.mbReleaseId != null && cover == null) " · no cover found" else ""
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e
+                    } catch (e: Exception) { row.failed = true; row.result = e.message ?: e.toString() }
+                }
+            } }
         }
     }
     // Folder access already lets Playa change these files; saving is still only on this button.
@@ -142,14 +166,16 @@ fun TaggerScreen(tracks: List<Track>) {
             Text(if (albumMode) "Tag ${tracks.size} files as one album" else tracks.first().title, style = if (albumMode) Type.headline else Type.nameBig)
             if (offline) Text("Offline: editing only.", style = Type.deck)
         }
-        busy?.let { item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp), color = P.accent, trackColor = P.hairline); Text(it, style = Type.meta) } }
+        busy?.let { item { Loading(it) } }
         err?.let { item { Text(it, style = Type.deck.copy(color = P.accent)) } }
         if (r == null) return@LazyColumn
 
         if (finished) {
-            item { Kicker("Done") }
-            items(r.filter { it.include }) { row ->
-                Column(Modifier.padding(vertical = 6.dp)) {
+            val mine = r.filter { it.include }
+            item { Kicker(if (mine.any { it.result == null }) "Saving" else "Done") }
+            items(mine) { row ->
+                if (row.result == null) Loading(row.tags.title)
+                else Column(Modifier.padding(vertical = 6.dp)) {
                     Text((if (row.failed) "✗ " else "✓ ") + row.tags.title, style = Type.name.copy(color = if (row.failed) P.accent else P.ink))
                     Text(row.result ?: "", style = Type.nameSmall)
                 }
@@ -163,7 +189,7 @@ fun TaggerScreen(tracks: List<Track>) {
             if (!albumMode) Field(qTitle, { qTitle = it }, "Title")
             Field(qArtist, { qArtist = it }, "Artist")
             Field(qAlbum, { qAlbum = it }, "Album", onSubmit = ::search)
-            LinkText("Search", enabled = busy == null) { search() }
+            LinkText("Search") { search() }
         }
         if (albumMode && relMatches.isNotEmpty()) {
             item { Kicker("Releases") }
@@ -179,6 +205,7 @@ fun TaggerScreen(tracks: List<Track>) {
                     listOfNotNull(m.releaseInfo, fmt(m.lengthMs).takeIf { m.lengthMs > 0 }).joinToString("  ")) {
                     val row = r.first(); chosen = m.tags.mbRecordingId + m.tags.mbReleaseId
                     row.tags = m.tags.copy(genre = row.tags.genre); row.include = true
+                    if (writeCover) app.musicBrainz.prepareCover(m.tags)
                 }
             }
         }
@@ -203,10 +230,9 @@ fun TaggerScreen(tracks: List<Track>) {
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (writeCover && !offline && first.tags.coverUrl != null) {
-                    val urls = listOfNotNull(first.tags.coverUrl, first.tags.mbReleaseGroupId?.let { "https://coverartarchive.org/release-group/$it/front-500" })
-                    var i by remember(urls) { mutableIntStateOf(0) }
-                    AsyncImage(urls[i.coerceAtMost(urls.size - 1)], null, Modifier.size(72.dp).background(P.lifted),
-                        contentScale = ContentScale.Crop, onError = { if (i < urls.size - 1) i++ })
+                    // The same download the save uses, so what's shown here is ready to be written.
+                    val pic by produceState<ByteArray?>(null, first.tags.mbReleaseId) { value = null; value = app.musicBrainz.cover(first.tags) }
+                    AsyncImage(pic, null, Modifier.size(72.dp).background(P.lifted), contentScale = ContentScale.Crop)
                 }
                 Column(Modifier.weight(1f)) {
                     Toggle("Embed front cover", writeCover && !offline) { if (!offline) writeCover = it }
@@ -224,6 +250,9 @@ fun TaggerScreen(tracks: List<Track>) {
         }
     }
 }
+
+/** Enough of a release's tags to find its cover. */
+private fun coverOf(m: ReleaseMatch) = TagSet(mbReleaseId = m.id, mbReleaseGroupId = m.releaseGroupId, coverUrl = "https://coverartarchive.org/release/${m.id}/front-500")
 
 private fun score(f: FileRow, t: ReleaseTrack): Float {
     val title = MusicBrainz.similarity(f.info.tags.title.ifBlank { f.track.title }, t.tags.title)

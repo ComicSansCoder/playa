@@ -47,15 +47,15 @@ fun selectionItems(): List<Pair<String, () -> Unit>> {
         add("Shuffle" to run { if (it.isNotEmpty()) a.player.playTracks(it, it.indices.random(), shuffled = true) })
         add("Play next" to run { a.playNext(it) })
         add("Add to queue" to run { a.enqueue(it) })
-        add("Add to playlist" to run { a.addToPlaylist = it })
+        // One way in for both: the playlists open, where a stream can also be downloaded.
+        val outside = picks.any { it.starKey == null && it.playlistId == null }
+        add((if (outside) "Add to library" else "Add to playlist") to run { a.addToPlaylist = it })
         val stars = picks.mapNotNull { it.starKey }
         if (stars.isNotEmpty()) {
             if (stars.all { it in a.stars }) add("Unstar" to { a.selection.clear(); a.setStar(stars, false) })
             else add("Star" to { a.selection.clear(); a.setStar(stars, true) })
         }
-        // Streams you don't own yet: adding them to the library means downloading with Seeker.
-        if (picks.any { it.stream || (it.starKey == null && it.playlistId == null) }) add("Add to library" to run { a.addToLibrary(it) })
-        if (picks.size == 1 && picks[0].stream && a.streamsInLibrary) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
+        if (picks.size == 1 && picks[0].stream && picks[0].starKey != null) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
         add("Tag with MusicBrainz" to run { a.tag(it) })
         if (rows.isNotEmpty() && rows.size == picks.size) add("Remove from playlist" to {
             val byList = rows.groupBy { it.inPlaylist!! }; a.selection.clear()

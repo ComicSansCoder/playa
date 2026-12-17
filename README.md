@@ -68,6 +68,12 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
 - **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then Playlists →
   Import from NewPipe and pick the zip. Bookmarked remote playlists are fetched too (when online).
 - **Downloads** go to `Music/Playa`, M4A where available so they can be tagged.
+- **Artist pages**: tap an artist's name, or an artist in search. What you have by them, then the
+  rest of their releases with covers, to stream or download, then similar artists. Releases come
+  from ListenBrainz and MusicBrainz, covers from the Cover Art Archive. On Wi-Fi the artists in
+  your library are looked up ahead of time, once a week, by name or MusicBrainz id.
+- **Adding streams**: + → Add to library opens your playlists; put it in an online one, or download
+  it with Playa or Seeker from there. A stream that's already in the library shows ◇ instead of +.
 - **Tagger**: ⋮ on a song → Tag with MusicBrainz, or ⋮ on an album/folder/artist header for album mode.
   Android asks once per batch before files are changed. Naming pattern is in Settings.
   Tags: MP3, M4A, FLAC, OGG/Opus, WAV, AIFF, WMA. WebM can only be renamed.

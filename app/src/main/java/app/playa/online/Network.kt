@@ -17,6 +17,7 @@ class NetworkWatch(ctx: Context) {
 
     init {
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(n: Network) = QuickDns.forget()
             override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
                 _unmetered.value = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             }

@@ -46,7 +46,8 @@ import app.playa.data.Owned
 import app.playa.discover.Release
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import app.playa.data.Star
-import coil3.compose.SubcomposeAsyncImage
+import androidx.compose.ui.draw.drawBehind
+import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.transformations
@@ -81,9 +82,15 @@ fun Artwork(data: Any?, size: Dp?, modifier: Modifier = Modifier) {
     val dither = LocalDither.current
     val ctx = LocalPlatformContext.current
     val model = if (dither && data != null) remember(data) { ImageRequest.Builder(ctx).data(data).transformations(DitherTransformation()).build() } else data
-    SubcomposeAsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Crop, modifier = m,
-        filterQuality = if (dither) FilterQuality.None else FilterQuality.Low,
-        loading = { Blank() }, error = { Blank() })
+    if (data == null) { Box(m) { Blank() }; return }
+    // The empty square is behind the picture rather than swapped for it: one layout pass, not two.
+    var failed by remember(data) { mutableStateOf(false) }
+    val back = P.lifted
+    Box(m.drawBehind { drawRect(back) }) {
+        if (failed) Blank()
+        else AsyncImage(model = model, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+            filterQuality = if (dither) FilterQuality.None else FilterQuality.Low, onError = { failed = true })
+    }
 }
 
 /** The made-up one-bit picture for a playlist. */
@@ -233,6 +240,10 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
 
     /** Keys of everything starred; kept current by the root. */
     var stars by mutableStateOf<Set<String>>(emptySet())
+    /** Keys of the streams that are in the library (in a playlist, with streams listed in Settings); kept current by the root. */
+    var savedStreams by mutableStateOf<Set<String>>(emptySet())
+    /** In the library: a file on the phone, or a saved stream. */
+    fun inLibrary(t: Track) = t.key in savedStreams || isLocal(t)
     val player get() = app.player
     val dao get() = app.db.dao()
 
@@ -257,22 +268,6 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         app.scope.launch { if (on) dao.star(keys.map { Star(it) }) else dao.unstar(keys) }
     }
     fun toggleStar(key: String) = setStar(listOf(key), key !in stars)
-
-    /**
-     * The library is the files on the phone, so adding a stream to it means downloading it:
-     * Seeker gets the search. Songs already on the phone say so.
-     */
-    fun addToLibrary(t: List<Track>) {
-        val missing = t.filterNot { isLocal(it) }
-        if (missing.isEmpty()) return snack("Already in your library")
-        when (app.settings.addVia.value) {
-            "Playa", "In-app" -> downloadInApp(missing)
-            "Seeker" -> soulseek(missing)
-            else -> libraryChoice = missing
-        }
-    }
-    /** Streams waiting for "Playa or Seeker?" (see the root). */
-    var libraryChoice by mutableStateOf<List<Track>?>(null)
 
     /** Takes a stream out of every playlist it's in, which takes it out of the library. Undoable. */
     suspend fun removeStream(t: Track) {
@@ -302,9 +297,6 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
     /** Deleting asks first (see the root): files in chosen folders have no trash. */
     var trashRequest by mutableStateOf<List<Track>?>(null)
     fun trash(t: List<Track>) { val local = t.map(::localOf).filterNot { it.isOnline }.distinctBy { it.key }; if (local.isNotEmpty()) trashRequest = local }
-
-    /** Downloading means asking Soulseek: hands the search to Seeker. */
-    fun download(t: List<Track>) = addToLibrary(t)
 
     fun tag(t: List<Track>) {
         val local = t.map(::localOf).filterNot { it.isOnline }
@@ -475,9 +467,11 @@ fun Mark(local: Boolean, starKey: String?, modifier: Modifier = Modifier, canSta
  */
 @Composable
 fun PixelSpinner(modifier: Modifier = Modifier, color: Color = P.ink) {
-    val tick by produceState(0) { while (true) { kotlinx.coroutines.delay(90); value = (value + 1) % 8 } }
+    // Read only while drawing, so the sign turning redraws itself and nothing around it.
+    val tick0 = produceState(0) { while (true) { kotlinx.coroutines.delay(90); value = (value + 1) % 8 } }
     val ring = remember { listOf(0 to 0, 1 to 0, 2 to 0, 2 to 1, 2 to 2, 1 to 2, 0 to 2, 0 to 1) }
     androidx.compose.foundation.Canvas(modifier) {
+        val tick = tick0.value
         val g = size.minDimension / 14f
         val s = (size.minDimension - 2 * g) / 3f
         val ox = (size.width - 3 * s - 2 * g) / 2; val oy = (size.height - 3 * s - 2 * g) / 2
@@ -487,6 +481,15 @@ fun PixelSpinner(modifier: Modifier = Modifier, color: Color = P.ink) {
             val alpha = when (behind) { 0 -> 1f; 1 -> 0.6f; 2 -> 0.35f; else -> 0.14f }
             drawRect(color.copy(alpha = alpha), androidx.compose.ui.geometry.Offset(ox + cx * (s + g), oy + cy * (s + g)), androidx.compose.ui.geometry.Size(s, s))
         }
+    }
+}
+
+/** Something under way: the buffering sign and what it's doing, on one line. */
+@Composable
+fun Loading(text: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        PixelSpinner(Modifier.size(18.dp), P.accent)
+        Text(text, style = Type.meta, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
     }
 }
 
@@ -512,8 +515,9 @@ fun TrackRow(
     val inPlaylist = (place as? RowPlace.InPlaylist)?.id
     val stored = (place as? RowPlace.InPlaylist)?.pos?.takeIf { it >= 0 } ?: index
     val local = a.isLocal(t)
-    // Streams can be starred too while they're listed in the library.
-    val starKey = if (local || a.streamsInLibrary) a.starKey(t) else null
+    // Streams can be starred too once they're in the library.
+    val saved = local || t.key in a.savedStreams
+    val starKey = a.starKey(t).takeIf { saved || it in a.stars }
     val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
@@ -526,7 +530,7 @@ fun TrackRow(
     // where it's already in one, take it out), and a stream not on the phone can be downloaded.
     // Files on the phone are never deleted by a swipe; that's in the long-press menu only.
     val trail = if (place is RowPlace.InQueue) SwipeAction("Remove from queue", place.remove)
-        else SwipeAction(if (local) "Add to playlist" else "Add to library") { a.addToPlaylist = listOf(t) }
+        else SwipeAction(if (saved) "Add to playlist" else "Add to library") { a.addToPlaylist = listOf(t) }
     // Anywhere a track is listed: in the accent while it's in the queue; inverted (ink ground,
     // paper words) while it's the one playing.
     val own = a.localOf(t).key
@@ -613,26 +617,6 @@ fun ListHeading(text: String, trailing: (@Composable () -> Unit)? = null) {
             trailing?.invoke()
         }
         Rule(modifier = Modifier.padding(top = 4.dp))
-    }
-}
-
-/** Add to library: download in Playa, or search Seeker (Soulseek) for a better copy. */
-@UnstableApi
-@Composable
-fun LibraryChoicePopup() {
-    val a = LocalActions.current
-    val t = a.libraryChoice ?: return
-    val dismiss = { a.libraryChoice = null }
-    Popup(dismiss) {
-        Text("DOWNLOAD", style = Type.kicker)
-        if (t.size == 1) {
-            Text(t[0].title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(t[0].artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        } else Text("${t.size} tracks", style = Type.name)
-        Row(Modifier.padding(top = 6.dp)) {
-            LinkText("Playa", Modifier.weight(1f)) { dismiss(); a.downloadInApp(t) }
-            LinkText("Seeker", Modifier.weight(1f)) { dismiss(); a.soulseek(t) }
-        }
     }
 }
 

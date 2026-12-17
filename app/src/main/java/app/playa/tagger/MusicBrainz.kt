@@ -1,14 +1,18 @@
 package app.playa.tagger
 
 import app.playa.online.NetGate
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resumeWithException
 
 /** The tags Playa writes. Null fields are left as they are in the file. */
 data class TagSet(
@@ -46,39 +50,90 @@ data class ReleaseTrack(val tags: TagSet, val lengthMs: Long)
 
 /**
  * Minimal MusicBrainz web service client (https://musicbrainz.org/doc/MusicBrainz_API).
- * Keeps to their limit of one request per second.
+ * Keeps to their limit of one request started per second, but doesn't wait for one answer before
+ * asking the next. Anything the user is waiting for goes ahead of work in the [Background], a
+ * "busy" answer is asked again a second later, and answers are kept on the phone, so looking at
+ * the same thing twice costs nothing.
  */
-class MusicBrainz(private val contact: () -> String) {
-    private val lock = Mutex()
-    private var last = 0L
+class MusicBrainz(private val dir: File? = null, private val contact: () -> String) {
+    /** Put in a coroutine's context, its requests give way to any the user is waiting for. */
+    object Background : AbstractCoroutineContextElement(Key)
+    private object Key : CoroutineContext.Key<Background>
 
-    private suspend fun get(path: String): JSONObject = lock.withLock {
-        val wait = last + 1100 - System.currentTimeMillis()
-        if (wait > 0) delay(wait)
-        try { withContext(Dispatchers.IO) {
-            val ua = "Playa/0.1" + contact().let { if (it.isBlank()) "" else " ( $it )" }
-            val req = okhttp3.Request.Builder().url("https://musicbrainz.org/ws/2/$path")
-                .header("User-Agent", ua).header("Accept", "application/json").build()
-            // 503 means "slow down": back off and retry a few times, as Picard does.
-            var attempt = 0
+    private val lock = Mutex()
+    private var next = 0L
+    private val urgent = AtomicInteger()
+
+    /** Waits for a turn: one request may start each second. */
+    private suspend fun turn() {
+        val background = currentCoroutineContext()[Key] != null
+        if (!background) urgent.incrementAndGet()
+        try {
             while (true) {
-                val res = NetGate.client.newCall(req).execute().use { r ->
-                    when {
-                        r.code == 503 && attempt < 3 -> null
-                        r.code == 503 -> error("MusicBrainz is busy, try again in a minute")
-                        !r.isSuccessful -> error("MusicBrainz said ${r.code}")
-                        else -> JSONObject(r.body.string())
-                    }
+                if (background && urgent.get() > 0) { delay(150); continue }
+                val wait = lock.withLock {
+                    val now = System.nanoTime() / 1_000_000
+                    if (now >= next) { next = now + 1000; 0L } else next - now
                 }
-                if (res != null) return@withContext res
-                Thread.sleep(1500L shl attempt++)
+                if (wait <= 0) return
+                delay(wait)
             }
-            @Suppress("UNREACHABLE_CODE") error("unreachable")
-        } } finally { last = System.currentTimeMillis() }
+        } finally { if (!background) urgent.decrementAndGet() }
     }
 
-    /** Any web-service path ("release-group?…&fmt=json"), within the one-a-second limit. */
-    suspend fun json(path: String): JSONObject = get(path)
+    private val memory = object : LinkedHashMap<String, JSONObject>(32, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, JSONObject>) = size > 60
+    }
+    private fun file(path: String) = dir?.let { File(it, path.hashCode().toUInt().toString(16) + "-" + path.length + ".json") }
+
+    /** A kept answer: searches for a day, lookups by id for two weeks. */
+    private fun kept(path: String): JSONObject? {
+        synchronized(memory) { memory[path] }?.let { return it }
+        val f = file(path)?.takeIf { it.exists() } ?: return null
+        if (System.currentTimeMillis() - f.lastModified() > if ("query=" in path) DAY else 14 * DAY) return null
+        return runCatching {
+            val o = JSONObject(f.readText())
+            // Two addresses can share a file name: the file says which one it is for.
+            if (o.optString("_for") != path) null else o
+        }.getOrNull()?.also { synchronized(memory) { memory[path] = it } }
+    }
+
+    private fun keep(path: String, o: JSONObject) {
+        synchronized(memory) { memory[path] = o }
+        val d = dir ?: return
+        runCatching {
+            d.mkdirs()
+            val f = file(path)!!; val tmp = File(f.path + ".tmp" + Thread.currentThread().id)
+            tmp.writeText(o.put("_for", path).toString()); tmp.renameTo(f)
+            d.listFiles()?.takeIf { it.size > 400 }?.sortedBy { it.lastModified() }?.take(100)?.forEach { it.delete() }
+        }
+    }
+
+    private suspend fun get(path: String, keep: Boolean = true): JSONObject = withContext(Dispatchers.IO) {
+        if (keep) kept(path)?.let { return@withContext it }
+        val ua = "Playa/1.4" + contact().let { if (it.isBlank()) "" else " ( $it )" }
+        val req = okhttp3.Request.Builder().url("https://musicbrainz.org/ws/2/$path")
+            .header("User-Agent", ua).header("Accept", "application/json").build()
+        // 503 means "busy": quite common, and usually over by the next turn.
+        for (attempt in 0..7) {
+            NetGate.check()
+            turn()
+            val res = NetGate.client.newCall(req).answer().use { r ->
+                when {
+                    r.code == 503 && attempt < 7 -> null
+                    r.code == 503 -> error("MusicBrainz is busy, try again in a minute")
+                    !r.isSuccessful -> error("MusicBrainz said ${r.code}")
+                    else -> JSONObject(r.body.string())
+                }
+            }
+            if (app.playa.BuildConfig.DEBUG) android.util.Log.i("PlayaTime", "MusicBrainz ${if (res != null) "answered" else "busy"}: ${path.take(60)}")
+            if (res != null) { if (keep) keep(path, res); return@withContext res }
+        }
+        error("MusicBrainz is busy, try again in a minute")
+    }
+
+    /** Any web-service path ("release-group?…&fmt=json"), within the one-a-second limit. [keep]: an answer already on the phone will do. */
+    suspend fun json(path: String, keep: Boolean = true): JSONObject = get(path, keep)
 
     private fun q(field: String, v: String) =
         if (v.isBlank()) null else "$field:\"${v.replace("\\", "").replace("\"", "")}\""
@@ -201,17 +256,52 @@ class MusicBrainz(private val contact: () -> String) {
         return if (multi) out.map { it.copy(tags = it.tags.copy(multiArtist = true)) } else out
     }
 
-    /** Downloads the front cover from the Cover Art Archive, falling back to the release group's. */
-    fun cover(tags: TagSet): ByteArray? {
+    /** Covers by release, as they're fetched: the preview, a second tap and the save all share one download. */
+    private val covers = ConcurrentHashMap<String, Deferred<ByteArray?>>()
+    private val fetching = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** The front cover from the Cover Art Archive, falling back to the release group's. Null if there is none or it can't be had. */
+    suspend fun cover(tags: TagSet): ByteArray? {
+        val key = tags.mbReleaseId ?: tags.coverUrl ?: return null
+        val got = covers.getOrPut(key) { fetching.async { fetchCover(tags) } }
+        return try { got.await() } catch (e: CancellationException) { throw e } catch (e: Exception) { covers.remove(key, got); null }
+    }
+
+    /** Starts fetching the cover, so it's there by the time it's wanted. */
+    fun prepareCover(tags: TagSet) { fetching.launch { cover(tags) } }
+
+    private suspend fun fetchCover(tags: TagSet): ByteArray? {
+        // Only a few are held: they're half a megabyte at most, and used within minutes.
+        if (covers.size > 24) covers.keys.take(12).forEach { k -> if (covers[k]?.isCompleted == true) covers.remove(k) }
         val urls = listOfNotNull(tags.coverUrl, tags.mbReleaseGroupId?.let { "https://coverartarchive.org/release-group/$it/front-500" })
+        var failed: Exception? = null
         for (u in urls) {
-            val req = okhttp3.Request.Builder().url(u).header("User-Agent", "Playa/0.1").build()
-            NetGate.client.newCall(req).execute().use { r -> if (r.isSuccessful) return r.body.bytes() }
+            try {
+                val req = okhttp3.Request.Builder().url(u).header("User-Agent", "Playa/1.4").build()
+                withTimeout(20_000) { NetGate.client.newCall(req).answer().use { r ->
+                    if (r.isSuccessful) r.body.bytes() else { if (r.code != 404) failed = java.io.IOException("cover: ${r.code}"); null }
+                } }?.let { return it }
+            } catch (e: TimeoutCancellationException) { failed = java.io.IOException("cover timed out") } catch (e: java.io.IOException) { failed = e }
         }
+        failed?.let { throw it }
         return null
     }
 
     companion object {
+        private const val DAY = 24 * 3600_000L
+        private val BRACKETS = Regex("\\(.*?\\)|\\[.*?]")
+        private val NUMBER = Regex("^\\d{1,3}[ .\\-_]+")
+        private val OTHER = Regex("[^\\p{L}\\p{N}]+")
+
+        /** Runs the call; cancelling the coroutine (a newer search, a closed page) drops it at once. */
+        suspend fun okhttp3.Call.answer(): okhttp3.Response = suspendCancellableCoroutine { c ->
+            c.invokeOnCancellation { cancel() }
+            enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) { if (c.isActive) c.resumeWithException(e) }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) { c.resume(response) { _, r, _ -> r.close() } }
+            })
+        }
+
         /** Similarity in 0..1, case- and punctuation-insensitive, used to match files to release tracks. */
         fun similarity(a: String, b: String): Double {
             val x = norm(a); val y = norm(b)
@@ -229,9 +319,6 @@ class MusicBrainz(private val contact: () -> String) {
             return 1.0 - d[y.length].toDouble() / maxOf(x.length, y.length)
         }
 
-        private fun norm(s: String) = s.lowercase()
-            .replace(Regex("\\(.*?\\)|\\[.*?]"), " ")
-            .replace(Regex("^\\d{1,3}[ .\\-_]+"), "")
-            .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        private fun norm(s: String) = s.lowercase().replace(BRACKETS, " ").replace(NUMBER, "").replace(OTHER, " ").trim()
     }
 }

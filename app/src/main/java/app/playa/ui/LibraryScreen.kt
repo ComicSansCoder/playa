@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -84,8 +83,7 @@ fun LibraryScreen(ui: PlayerUi) {
 
     Column(Modifier.fillMaxSize()) {
         lib.scanning?.let { (d, n) ->
-            LinearProgressIndicator(progress = { if (n == 0) 0f else d / n.toFloat() }, modifier = Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
-            Text("Reading $d of $n new files", style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
+            Loading("Reading $d of $n new files", Modifier.padding(horizontal = 18.dp))
         }
         // PLAYLISTS and SYNC: tabs above the feed, so they stay while it scrolls. The open one's
         // row folds away as the feed is scrolled down; pulling down at the top of the feed (or a
@@ -133,7 +131,8 @@ fun LibraryScreen(ui: PlayerUi) {
         val songs by a.app.songs.collectAsState()
         if (!tabsBottom) shelf()
         Box(Modifier.weight(1f).nestedScroll(pull)) {
-            LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, feedState)
+            // Files and saved streams arrive a moment apart at launch; the feed waits for both, so it doesn't jump.
+            if (songs.isNotEmpty() || lib.songs.isEmpty()) LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, feedState)
         }
         if (tabsBottom) shelf()
     }
@@ -416,7 +415,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
         // At the bottom the tabs (with sort and ★) still sit above the row they open.
         if (bottom) Rule()
         header()
-        im.progress?.let { ImportProgress(it, Modifier.padding(horizontal = 18.dp)) }
+        im.progress?.let { Loading(it, Modifier.padding(horizontal = 18.dp)) }
         if (shelfOpen) {
             val sorted = remember(lists, sort) {
                 when (sort) {
@@ -508,12 +507,14 @@ private fun PickingBar(tracks: List<Track>, done: () -> Unit) {
     val streams = tracks.filter { it.isOnline }
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(if (streams.size == tracks.size) "TO LIBRARY" else "ADDING", style = Type.kicker.copy(color = P.accent, fontSize = 11.sp), maxLines = 1)
+            Text(if (tracks.none(a::inLibrary)) "TO LIBRARY" else "ADDING", style = Type.kicker.copy(color = P.accent, fontSize = 11.sp), maxLines = 1)
             Text(if (tracks.size == 1) tracks[0].title else "${tracks.size} tracks", style = Type.nameSmall.copy(color = P.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (streams.isNotEmpty()) {
-            LinkText("Playa") { done(); a.downloadInApp(streams) }
-            LinkText("Seeker") { done(); a.soulseek(streams) }
+            // Both, or only the one chosen in Settings.
+            val via by a.app.settings.addVia.collectAsState()
+            if (via != "Seeker") LinkText("Playa") { done(); a.downloadInApp(streams) }
+            if (via != "Playa" && via != "In-app") LinkText("Seeker") { done(); a.soulseek(streams) }
         }
         LinkText("Done", color = P.graphite) { done() }
     }
@@ -542,15 +543,6 @@ private fun HomeTab(label: String, open: Boolean, dot: Boolean = false, dim: Boo
         Text(label + (if (open) " ▾" else "") + (if (dot) " ●" else ""),
             style = Type.kicker.copy(color = when { dim -> P.hairline; open -> P.ink; else -> P.graphite }))
         Box(Modifier.padding(top = 4.dp).height(2.dp).width(if (open) 24.dp else 0.dp).background(P.accent))
-    }
-}
-
-/** An import under way: the buffering sign and what it's doing, on one line. */
-@Composable
-fun ImportProgress(text: String, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        PixelSpinner(Modifier.size(18.dp), P.accent)
-        Text(text, style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
     }
 }
 
@@ -595,7 +587,7 @@ fun ImportLinks(leading: @Composable () -> Unit = {}) {
             "NewPipe backup (.zip)" to { zip.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
         ), enabled = im.progress == null)
     }
-    im.progress?.let { ImportProgress(it) }
+    im.progress?.let { Loading(it) }
     }
     if (pasting) PastePopup { text, name -> pasting = false; if (text != null) importText(text, name) }
     im.result?.let { r ->

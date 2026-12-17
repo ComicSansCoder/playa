@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.sharp.Settings
 import androidx.compose.runtime.*
@@ -360,7 +359,7 @@ private fun KeyField(service: String, name: String, hint: String, works: (String
 }
 
 /** What can go on the selection bar as buttons. */
-val QUICK_CHOICES = listOf("Play", "Shuffle", "Play next", "Add to queue", "Add to playlist", "Star", "Add to library", "Tag with MusicBrainz", "Remove from playlist", "Delete files")
+val QUICK_CHOICES = listOf("Play", "Shuffle", "Play next", "Add to queue", "Add to playlist", "Star", "Tag with MusicBrainz", "Remove from playlist", "Delete files")
 
 /** An Int setting shown as "2 weeks". */
 @Composable

@@ -68,7 +68,7 @@ class Releases(
         if (!force && System.currentTimeMillis() - last < 20L * 3600_000) return
         job = scope.launch(Dispatchers.IO) {
             checking.value = true
-            try { run() } catch (e: Exception) { android.util.Log.w("Playa", "release check failed", e) }
+            try { if (force) run() else kotlinx.coroutines.withContext(MusicBrainz.Background) { run() } } catch (e: Exception) { android.util.Log.w("Playa", "release check failed", e) }
             checking.value = false
         }
     }
@@ -96,7 +96,7 @@ class Releases(
             val terms = batch.joinToString(" OR ") { n -> ids[n]?.let { "arid:$it" } ?: "artist:${q(n)}" }
             val query = "($terms) AND firstreleasedate:[$from TO *]"
             val path = "release-group?query=${URLEncoder.encode(query, "UTF-8")}&limit=100&offset=$offset&fmt=json"
-            return runCatching { mb.json(path) }.recoverCatching { kotlinx.coroutines.delay(3000); mb.json(path) }.getOrNull()
+            return runCatching { mb.json(path, keep = false) }.recoverCatching { kotlinx.coroutines.delay(3000); mb.json(path, keep = false) }.getOrNull()
         }
 
         fun take(batch: List<String>, json: JSONObject) {
@@ -115,7 +115,8 @@ class Releases(
                     ?: (MusicBrainz.similarity(creditName, n) >= 0.95 || creditNames.any { MusicBrainz.similarity(it, n) >= 0.95 }) } ?: continue
                 val title = rg.optString("title")
                 if (lib.albums.any { it.artist.equals(who, true) && MusicBrainz.similarity(it.name, title) >= 0.85 }) continue
-                found += Release(rg.getString("id"), title, who, rg.optString("primary-type"), date)
+                found += Release(rg.getString("id"), title, who, rg.optString("primary-type"), date,
+                    art = "https://coverartarchive.org/release-group/${rg.getString("id")}/front-250")
             }
         }
 
@@ -156,7 +157,8 @@ class Releases(
 
     private fun load(): List<Release> = runCatching {
         val a = JSONObject(file.readText()).getJSONArray("list")
-        (0 until a.length()).map { a.getJSONObject(it).let { r -> Release(r.getString("id"), r.getString("t"), r.getString("a"), r.getString("ty"), r.getString("d")) } }
+        (0 until a.length()).map { a.getJSONObject(it).let { r -> Release(r.getString("id"), r.getString("t"), r.getString("a"), r.getString("ty"), r.getString("d"),
+            art = "https://coverartarchive.org/release-group/${r.getString("id")}/front-250") } }
     }.getOrElse { emptyList() }
 
     private fun save(l: List<Release>) = runCatching {

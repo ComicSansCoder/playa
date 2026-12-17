@@ -19,7 +19,10 @@ object NetGate {
 
     val client: OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(Interceptor { chain -> check(); chain.proceed(chain.request()) })
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .dns(QuickDns)
+        // A page of covers comes from a few servers: enough at once to fill a screen together.
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequestsPerHost = 10 })
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 

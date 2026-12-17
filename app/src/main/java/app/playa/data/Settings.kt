@@ -215,7 +215,8 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     private val kReleaseSeen = stringPreferencesKey("release_seen")
     /** Up to three actions shown as buttons when something is selected (the rest stay under ⋮). */
     val quickActions = prefs.map { quick(it[kQuick]) }.stateIn(scope, SharingStarted.Eagerly, quick(initial[kQuick]))
-    private fun quick(s: String?) = s?.split('\n')?.filter { it.isNotBlank() } ?: listOf("Add to playlist", "Play next")
+    private fun quick(s: String?) = // "Add to library" became the same thing as "Add to playlist" in 1.4.
+        s?.split('\n')?.filter { it.isNotBlank() }?.map { if (it == "Add to library") "Add to playlist" else it }?.distinct() ?: listOf("Add to playlist", "Play next")
     fun setQuickActions(v: List<String>) = set(kQuick, v.take(3).joinToString("\n"))
     /** Holographic sheen colours: "Random" (made up per playlist) or "Cover" (taken from the picture: silver for black-and-white art). */
     val holoColours = pref(kHoloColours, "Random")

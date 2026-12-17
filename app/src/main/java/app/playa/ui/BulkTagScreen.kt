@@ -3,7 +3,6 @@ package app.playa.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -13,7 +12,10 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import app.playa.tagger.Proposal
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * Kept outside the screen (and run in the app's scope) so looking up a big library carries on
@@ -22,7 +24,6 @@ import kotlinx.coroutines.launch
 private object Bulk {
     var stage by mutableStateOf("idle")            // idle, reading, matching, review, saving, done
     var progress by mutableStateOf("")
-    var fraction by mutableFloatStateOf(0f)
     var proposals by mutableStateOf<List<Proposal>>(emptyList())
     val ticked = mutableStateMapOf<String, Boolean>()
     var log by mutableStateOf<List<String>>(emptyList())
@@ -48,12 +49,10 @@ fun BulkTagScreen() {
         b.job = app.scope.launch {
             b.stage = "reading"; b.proposals = emptyList(); b.ticked.clear(); b.log = emptyList()
             val songs = app.library.library.value.songs
-            val untagged = app.autoTagger.untagged(songs) { d, n -> b.fraction = d / n.toFloat(); b.progress = "Reading tags: $d of $n files" }
+            val untagged = app.autoTagger.untagged(songs) { d, n -> b.progress = "Reading tags: $d of $n files" }
             if (untagged.isEmpty()) { b.stage = "done"; b.log = listOf("Every file already has MusicBrainz tags."); return@launch }
-            b.stage = "matching"; b.fraction = 0f
-            val groups = untagged.groupBy { it.first.folder }.size
-            var i = 0
-            b.proposals = app.autoTagger.propose(untagged, lenient = true) { msg -> i++; b.fraction = i / groups.toFloat(); b.progress = msg }
+            b.stage = "matching"
+            b.proposals = app.autoTagger.propose(untagged, lenient = true) { msg -> b.progress = msg }
                 .sortedWith(compareBy({ it.tags == null }, { it.target ?: it.track.title }))
             b.proposals.forEach { b.ticked[it.track.key] = it.certain && it.tags != null }
             b.stage = "review"
@@ -64,15 +63,15 @@ fun BulkTagScreen() {
         val todo = b.proposals.filter { b.ticked[it.track.key] == true && it.tags != null }
         b.job = app.scope.launch {
             b.stage = "saving"
-            val covermap = mutableMapOf<String?, ByteArray?>()
-            val log = mutableListOf<String>()
-            todo.forEachIndexed { i, p ->
-                b.fraction = i / todo.size.toFloat(); b.progress = "Writing ${i + 1} of ${todo.size}: ${p.track.title}"
-                log += app.autoTagger.apply(p, covermap, covers && !offline)
+            // A few at a time.
+            val gate = kotlinx.coroutines.sync.Semaphore(4)
+            var n = 0
+            b.progress = "Writing 1 of ${todo.size}"
+            val log = kotlinx.coroutines.coroutineScope {
+                todo.map { p -> async { gate.withPermit { app.autoTagger.apply(p, covers && !offline) }.also { n++; b.progress = "Wrote $n of ${todo.size}: ${p.track.title}" } } }.awaitAll()
             }
             app.settings.logAutoTag(log)
             b.log = log; b.stage = "done"
-            app.library.refresh()
         }
     }
 
@@ -86,8 +85,7 @@ fun BulkTagScreen() {
                 LinkText("Find untagged files", enabled = !offline) { find() }
             }
             "reading", "matching", "saving" -> item {
-                LinearProgressIndicator(progress = { b.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(2.dp), color = P.accent, trackColor = P.hairline)
-                Text(b.progress, style = Type.meta, maxLines = 2)
+                Loading(b.progress, Modifier.padding(top = 6.dp))
                 if (b.stage != "saving") LinkText("Stop", color = P.graphite) { b.job?.cancel(); b.stage = "idle" }
             }
             "review" -> {

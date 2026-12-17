@@ -61,27 +61,13 @@ fun SharedArt(list: SharedList, modifier: Modifier = Modifier, showMark: Boolean
     val bmp by produceState<ImageBitmap?>(null, list.id, list.art, list.checkedAt) {
         value = withContext(Dispatchers.IO) { if (file.exists()) BitmapFactory.decodeFile(file.path)?.asImageBitmap() else null }
     }
-    Box(modifier.background(P.card).then(if (list.id in busy) sweep() else Modifier)) {
+    Box(modifier.background(P.card)) {
         val pic = bmp ?: remember(list.id) { Dither.generated(list.id * 7919L + 17).asImageBitmap() }
         Image(pic, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.None)
+        // Being checked against the site: the buffering sign over the picture.
+        if (list.id in busy) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) { PixelSpinner(Modifier.fillMaxSize(0.32f), Color.White) }
         if (showMark) Text(mark(list.service), style = Type.kicker.copy(fontSize = 9.sp, color = P.ink),
             modifier = Modifier.align(Alignment.BottomStart).background(Color(0xCC000000)).padding(horizontal = 5.dp, vertical = 1.dp))
-    }
-}
-
-/** A scan line moving down the picture, with a fading trail: "checking". */
-@Composable
-private fun sweep(): Modifier {
-    val t = rememberInfiniteTransition(label = "sweep")
-    val p by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart), label = "p")
-    val accent = P.accent
-    return Modifier.drawWithContent {
-        drawContent()
-        val y = p * size.height
-        val trail = size.height * 0.35f
-        drawRect(Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.35f)), startY = y - trail, endY = y),
-            topLeft = Offset(0f, (y - trail).coerceAtLeast(0f)), size = Size(size.width, y - (y - trail).coerceAtLeast(0f)))
-        drawRect(accent, topLeft = Offset(0f, y - 1.5f), size = Size(size.width, 3f))
     }
 }
 

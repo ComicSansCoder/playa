@@ -147,6 +147,24 @@ fun SearchScreen(ui: PlayerUi) {
         else songs.filter { t -> (t.isOnline || t.albumId !in shown) && hit(t) }.sortedWith(compareBy<Track> { it.isOnline }.then(order))
     }
 
+    // Artists by that name: yours, and (searching online) whoever the results are by. Tap one for
+    // their page: what you have, and the rest of their releases to stream or download.
+    val artists = remember(query, lib.albums, songs, online, results, albums) {
+        val q = query.trim().lowercase()
+        if (q.length < 2) emptyList() else {
+            val have = LinkedHashMap<String, String>()
+            (lib.albums.asSequence().map { it.artist } + songs.asSequence().map { it.artist.replace(TOPIC, "") })
+                .filter { q in it.lowercase() && it != "Unknown artist" }.forEach { have.putIfAbsent(it.trim().lowercase(), it.trim()) }
+            val found = if (!online) emptyList() else (albums.map { it.artist } + results.map { it.artist.replace(TOPIC, "") })
+                .map { it.trim() }.filter { app.playa.tagger.MusicBrainz.similarity(it, q) >= 0.85 }
+            (have.values.sortedWith(compareBy({ it.lowercase() != q }, { !it.lowercase().startsWith(q) }, { it.length })) + found)
+                .distinctBy { it.lowercase() }.take(if (online) 3 else 5).map { n ->
+                    val k = n.lowercase()
+                    ArtistHit(n, lib.albums.count { it.artist.lowercase() == k }, songs.count { it.artist.replace(TOPIC, "").trim().lowercase() == k })
+                }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         SearchBox(query, { query = it; err = null; if (it.isEmpty()) { s.job?.cancel(); busy = false; results = emptyList(); albums = emptyList(); submitted = null } },
             if (offlineOnly) "Library" else "Library, or Enter for online", Modifier.padding(horizontal = 18.dp).focusRequester(box), onSubmit = { run() })
@@ -157,13 +175,19 @@ fun SearchScreen(ui: PlayerUi) {
         err?.let { Text(it, style = Type.deck, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
         when {
             query.isEmpty() -> History(history, onPick = { query = it; run(it) }, onForget = { settings.forget(it) })
-            online -> Results(albums.map { AlbumHit.Online(it) }, results.distinctBy { it.key }, ui, RowPlace.Search, single, null)
-            else -> Results(localAlbums.map { AlbumHit.Local(it) }, local, ui, RowPlace.Library, single,
-                if (local.isEmpty() && localAlbums.isEmpty()) "Nothing in your library."
+            online -> Results(artists, albums.map { AlbumHit.Online(it) }, results.distinctBy { it.key }, ui, RowPlace.Search, single, null)
+            else -> Results(artists, localAlbums.map { AlbumHit.Local(it) }, local, ui, RowPlace.Library, single,
+                if (local.isEmpty() && localAlbums.isEmpty() && artists.isEmpty()) "Nothing in your library."
                 else null)
         }
     }
 }
+
+/** YouTube's automatic channels are "Name - Topic". */
+private val TOPIC = Regex("(?i)\\s*-\\s*topic$")
+
+/** An artist in search results, and how much of theirs is in the library. */
+data class ArtistHit(val name: String, val albums: Int, val tracks: Int)
 
 /** An album in search results: one on the phone, or one found online (its tracks load when opened). */
 sealed interface AlbumHit {
@@ -184,7 +208,7 @@ sealed interface AlbumHit {
  */
 @UnstableApi
 @Composable
-private fun Results(albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, place: RowPlace, single: Boolean, heading: String?) {
+private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, place: RowPlace, single: Boolean, heading: String?) {
     val a = LocalActions.current
     val scope = rememberCoroutineScope()
     var open by androidx.compose.runtime.saveable.rememberSaveable(albums.map { it.key }) { mutableStateOf<String?>(null) }
@@ -213,6 +237,18 @@ private fun Results(albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, p
     }
     LazyColumn(Modifier.fillMaxSize(), state = state) {
         heading?.let { h -> item { Text(h, style = Type.deck, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) } }
+        if (artists.isNotEmpty()) {
+            item { ListHeading("Artists") }
+            items(artists, key = { "ar:" + it.name.lowercase() }) { h ->
+                Row(Modifier.fillMaxWidth().tap { a.nav.push(Route.ArtistPage(h.name)) }.padding(start = 18.dp, end = 18.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(h.name, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    val n = listOfNotNull(
+                        when (h.albums) { 0 -> null; 1 -> "1 album"; else -> "${h.albums} albums" },
+                        when (h.tracks) { 0 -> null; 1 -> "1 track"; else -> "${h.tracks} tracks" })
+                    Text((if (n.isEmpty()) "not in your library" else n.joinToString(" · ")) + "  ›", style = Type.meta, modifier = Modifier.padding(start = 10.dp))
+                }
+            }
+        }
         if (albums.isNotEmpty()) item { ListHeading("Albums") }
         albums.forEach { al ->
             item(key = al.key) {
@@ -248,7 +284,7 @@ private fun Results(albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, p
                 }
             }
         }
-        if (tracks.isNotEmpty() && albums.isNotEmpty()) item { ListHeading("Tracks") }
+        if (tracks.isNotEmpty() && (albums.isNotEmpty() || artists.isNotEmpty())) item { ListHeading("Tracks") }
         itemsIndexed(tracks, key = { i, t -> "t:$i:${t.key}" }) { i, t -> TrackRow(t, tracks, i, ui.track?.key == t.key, place, single = single) }
     }
 }

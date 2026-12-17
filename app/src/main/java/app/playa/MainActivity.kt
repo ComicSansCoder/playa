@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** Short names for the selection bar's buttons. */
-private val QUICK_LABELS = mapOf("Add to playlist" to "+ Playlist", "Play next" to "Next", "Add to queue" to "Queue", "Add to library" to "Get",
+private val QUICK_LABELS = mapOf("Add to playlist" to "+ Playlist", "Play next" to "Next", "Add to queue" to "Queue", "Add to library" to "+ Library",
     "Tag with MusicBrainz" to "Tag", "Remove from playlist" to "Remove", "Delete files" to "Delete", "Star" to "★", "Unstar" to "☆")
 
 private val SECTIONS = listOf("Library", "Downloads", "Files", "History & Stats", "Settings")
@@ -120,6 +120,8 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     val libStreams by app.settings.libraryStreams.collectAsState()
     val offlineNow by app.settings.offlineOnly.collectAsState()
     LaunchedEffect(libStreams, offlineNow) { actions.streamsInLibrary = libStreams && !offlineNow }
+    val songs by app.songs.collectAsState()
+    LaunchedEffect(songs) { actions.savedStreams = songs.filter { it.isOnline }.mapTo(HashSet()) { it.key } }
     val offline by app.settings.offlineOnly.collectAsState()
     val tagged by app.autoTagged.collectAsState()
     val notice by app.notice.collectAsState()
@@ -134,6 +136,9 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); nav.stack.clear() } }
     var selMenu by remember { mutableStateOf(false) }
     var quick by remember { mutableStateOf(false) }
+    // The queue was emptied: Now Playing has nothing to show, and left open (but invisible) it would
+    // lie over the whole app and swallow every touch.
+    LaunchedEffect(ui.track == null) { if (ui.track == null && sheet.isOpen) sheet.pos.snapTo(1f) }
     // Moving to another page or section folds Quick settings away.
     LaunchedEffect(section, nav.top) { quick = false }
     val accent by app.settings.accent.collectAsState()
@@ -194,7 +199,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                                 // The actions chosen in Settings as buttons; everything else under ⋮ (tap, or hold and slide).
                                 val all = selectionItems()
                                 val quick by app.settings.quickActions.collectAsState()
-                                val shown = quick.mapNotNull { q -> all.firstOrNull { it.first == q || (q == "Star" && it.first == "Unstar") } }
+                                val shown = quick.mapNotNull { q -> all.firstOrNull { it.first == q || (q == "Star" && it.first == "Unstar") || (q == "Add to playlist" && it.first == "Add to library") || (q == "Add to library" && it.first == "Add to playlist") } }.distinctBy { it.first }
                                 shown.forEach { (label, run) -> LinkText(QUICK_LABELS[label] ?: label, color = P.ink) { run() } }
                                 MoreButton(all.filterNot { it in shown })
                             } else {
@@ -281,7 +286,6 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                     }
                 }
                 MainActivity.Shared.text?.let { t -> SharePopup(t) { MainActivity.Shared.text = null } }
-                LibraryChoicePopup()
                 RenamePopup()
                 deleting?.let { list ->
                     Popup({ deleting = null }) {

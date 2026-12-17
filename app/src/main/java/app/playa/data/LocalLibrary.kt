@@ -10,6 +10,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.File
@@ -92,11 +93,85 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
         val durationMs: Long, val year: Int, val trackNo: Int, val discNo: Int,
     )
 
+    /** The scan and [touched] take turns. */
+    private val turn = kotlinx.coroutines.sync.Mutex()
+    /** What the last scan (or the cache, before it) found. */
+    private var known: List<Entry> = emptyList()
+    private var metas: Map<String, Meta> = emptyMap()
+
     private suspend fun scan(): Int {
+        var moves = emptyList<Pair<String, String>>()
+        val n = turn.withLock { scanNow { moves = it } }
+        // What follows can take minutes (tagging new files), so it doesn't hold up [touched]. It reads
+        // and moves files that can vanish meanwhile (a download finishing in another app): a failure
+        // is logged, never the end of the app.
+        val new = fresh
+        if (moves.isNotEmpty()) guard("relink") { onRekey?.invoke(moves) }
+        guard("relink old") { relinkOld() }
+        if (new.isNotEmpty()) guard("auto-tag") { onFresh?.invoke(new) }
+        guard("after scan") { onScanned?.invoke() }
+        return n
+    }
+
+    /**
+     * Files Playa has just changed itself (old address to new): only they are read again, so a tag
+     * shows in the library at once instead of after a walk through every folder.
+     */
+    suspend fun touched(changes: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
+        if (changes.isEmpty()) return@withContext
+        val done = turn.withLock {
+            runCatching {
+                if (known.isEmpty()) return@runCatching false
+                val old = changes.mapTo(HashSet()) { it.first }
+                val fresh = changes.map { (_, n) -> entryOf(Uri.parse(n)) ?: return@runCatching false }
+                val cache = metas.toMutableMap()
+                val seen = loadSeen()
+                changes.forEach { (o, n) -> if (o != n) { cache.remove(o); seen[n] = seen.remove(o) ?: 0L } }
+                fresh.forEach { f -> read(f)?.let { cache[f.uri] = it } }
+                firstSeen = seen.toMap()
+                val now = fresh.mapTo(HashSet()) { it.uri }
+                publish(known.filterNot { it.uri in old || it.uri in now } + fresh, cache, null)
+                saveSeen(seen); saveCache(cache)
+                true
+            }.getOrDefault(false)
+        }
+        if (done) guard("after change") { onScanned?.invoke() } else refresh()
+    }
+
+    /** A file as a scan would list it; null if it's not in plain storage, or can't be read. */
+    private fun entryOf(u: Uri): Entry? {
+        if (u.authority != app.playa.tagger.TagWriter.PHONE) return null
+        val folder = folderOf(u) ?: return null
+        return ctx.contentResolver.query(u, arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) Entry(u.toString(), c.getString(0), c.getLong(1), c.getLong(2), folder) else null
+        }
+    }
+
+    /** The folder path shown for a file, from its address (the phone's own storage only, where ids are paths). */
+    private fun folderOf(u: Uri): String? {
+        val root = DocumentsContract.getTreeDocumentId(u); val id = DocumentsContract.getDocumentId(u)
+        if (!id.startsWith(root)) return null
+        val inside = id.removePrefix(root).trim('/').substringBeforeLast('/', "")
+        return root.substringAfter(':').ifBlank { root } + if (inside.isEmpty()) "" else "/$inside"
+    }
+
+    /** The library as the last scan left it, shown while the folders are walked. */
+    private fun fromCache(trees: List<Uri>, cache: Map<String, Meta>) = runCatching {
+        val given = trees.mapTo(HashSet()) { it.authority to DocumentsContract.getTreeDocumentId(it) }
+        val files = cache.entries.mapNotNull { (k, m) ->
+            val u = Uri.parse(k)
+            if (u.authority != app.playa.tagger.TagWriter.PHONE || (u.authority to DocumentsContract.getTreeDocumentId(u)) !in given) return@mapNotNull null
+            Entry(k, DocumentsContract.getDocumentId(u).substringAfterLast('/').substringAfter(':'), m.modified, m.size, folderOf(u) ?: return@mapNotNull null)
+        }
+        if (files.isNotEmpty()) { firstSeen = loadSeen().toMap(); publish(files, cache, null) }
+    }
+
+    private suspend fun scanNow(moved: (List<Pair<String, String>>) -> Unit): Int {
         val trees = folders().map(Uri::parse).filter { t -> ctx.contentResolver.persistedUriPermissions.any { it.uri == t && it.isReadPermission } }
-        if (trees.isEmpty()) { _lib.value = Library(loaded = true, noFolders = true); return 0 }
-        val files = trees.flatMap { tree -> list(tree) }.distinctBy { it.uri }
+        if (trees.isEmpty()) { _lib.value = Library(loaded = true, noFolders = true); fresh = emptyList(); return 0 }
         val cache = loadCache()
+        if (!_lib.value.loaded) fromCache(trees, cache)
+        val files = trees.flatMap { tree -> list(tree) }.distinctBy { it.uri }.sortedBy { it.uri }
         // Files moved or renamed (in Playa's file manager, or elsewhere) keep their size and time:
         // their tags carry over without reading, and playlists, history and stars follow them.
         val present = files.mapTo(HashSet()) { it.uri }
@@ -145,12 +220,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
         }
         publish(files, cache, null)
         fresh = _lib.value.songs.filter { it.uri in newUris }
-        // What follows reads and moves files that can vanish meanwhile (a download finishing in
-        // another app): a failure is logged, never the end of the app.
-        if (moves.isNotEmpty()) { saveCache(cache.filterKeys { it in present }); guard("relink") { onRekey?.invoke(moves) } }
-        guard("relink old") { relinkOld() }
-        if (fresh.isNotEmpty()) guard("auto-tag") { onFresh?.invoke(fresh) }
-        guard("after scan") { onScanned?.invoke() }
+        if (moves.isNotEmpty()) { saveCache(cache.filterKeys { it in present }); moved(moves) }
         return stale.size
     }
 
@@ -159,15 +229,16 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     }
 
     /** Every audio file under [tree], with the folder path shown to the user. */
-    private fun list(tree: Uri): List<Entry> {
-        val out = mutableListOf<Entry>()
+    private suspend fun list(tree: Uri): List<Entry> {
+        val out = java.util.Collections.synchronizedList(mutableListOf<Entry>())
         val rootId = DocumentsContract.getTreeDocumentId(tree)
-        // A queue of (document id, folder path) to walk.
-        val todo = ArrayDeque(listOf(rootId to rootId.substringAfter(':').ifBlank { rootId }))
+        // Folders still to walk, (document id, folder path), a level at a time and several at once.
+        var level = listOf(rootId to rootId.substringAfter(':').ifBlank { rootId })
+        val gate = Semaphore(6)
         val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE)
-        while (todo.isNotEmpty()) {
-            val (id, path) = todo.removeFirst()
-            runCatching {
+        while (level.isNotEmpty()) {
+            val todo = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+            coroutineScope { level.forEach { (id, path) -> launch(Dispatchers.IO) { gate.withPermit { runCatching {
                 ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), cols, null, null, null)?.use { c ->
                     while (c.moveToNext()) {
                         val docId = c.getString(0); val name = c.getString(1) ?: continue; val mime = c.getString(2) ?: ""
@@ -178,7 +249,8 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                             out += Entry(DocumentsContract.buildDocumentUriUsingTree(tree, docId).toString(), name, c.getLong(3), c.getLong(4), path)
                     }
                 }
-            }
+            } } } } }
+            level = todo.toList()
         }
         return out
     }
@@ -215,6 +287,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     }.getOrNull()
 
     private fun publish(files: List<Entry>, cache: Map<String, Meta>, scanning: Pair<Int, Int>?) {
+        known = files; metas = cache.toMap()
         val albumArtists = HashMap<Long, String>()
         val songs = files.map { f ->
             val m = cache[f.uri]

@@ -76,6 +76,25 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         return pairs.size
     }
 
+    private val changes = mutableListOf<Pair<String, String>>()
+    private var changeJob: kotlinx.coroutines.Job? = null
+    /**
+     * Playa wrote tags to a file ([old] address, [new] one if it moved): the library reads just that
+     * file again. Files written one after another are taken together.
+     */
+    fun fileChanged(old: String, new: String) {
+        synchronized(changes) { changes += old to new }
+        scope.launch {
+            changeJob?.cancel()
+            changeJob = launch {
+                kotlinx.coroutines.delay(150)
+                val all = synchronized(changes) { changes.toList().also { changes.clear() } }
+                // Its own job: a later change must not stop this one half way.
+                scope.launch { library.touched(all) }
+            }
+        }
+    }
+
     /** How many files the last automatic tagging wrote (shown once as a message). */
     val autoTagged = kotlinx.coroutines.flow.MutableStateFlow(0)
 
@@ -111,7 +130,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     val songs: kotlinx.coroutines.flow.StateFlow<List<app.playa.data.Track>> by lazy {
         kotlinx.coroutines.flow.combine(library.library, db.dao().playlistStreams(), settings.libraryStreams, settings.offlineOnly) { lib, saved, on, off ->
             if (!on || off) lib.songs else lib.songs + saved.filter { library.owned(it) == null }.distinctBy { it.key }
-        }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, library.library.value.songs)
+        }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
     }
 
     override fun onCreate() {
@@ -130,11 +149,11 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         newPipeImport = NewPipeImport(this, db.dao())
         appleImport = app.playa.importer.AppleMusicImport(db.dao(), library)
         newPipeImport.named = settings::prefixed; appleImport.named = settings::prefixed
-        musicBrainz = MusicBrainz { settings.mbContact.value }
+        musicBrainz = MusicBrainz(java.io.File(cacheDir, "musicbrainz")) { settings.mbContact.value }
         tagWriter = TagWriter(this)
         network = app.playa.online.NetworkWatch(this)
         downloads = app.playa.download.Downloads(this, scope, settings, tagWriter, network) { library.refresh() }
-        autoTagger = app.playa.tagger.AutoTagger(musicBrainz, tagWriter, db.dao(), { settings.namingScript.value }, { settings.libraryFolder.value })
+        autoTagger = app.playa.tagger.AutoTagger(musicBrainz, tagWriter, db.dao(), { settings.namingScript.value }, { settings.libraryFolder.value }, ::fileChanged)
         library.onFresh = { fresh ->
             // New files that are songs saved as streams take the streams' place in playlists.
             val n = replaceOwnedStreams()
@@ -143,19 +162,28 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
                 val log = autoTagger.run(fresh)
                 settings.logAutoTag(log)
                 val done = log.count { it.startsWith("✓") }
-                if (done > 0) { autoTagged.value = done; library.refresh() }
+                if (done > 0) autoTagged.value = done
             }
         }
-        artists = app.playa.discover.Artists(this, musicBrainz, tagWriter, library)
+        artists = app.playa.discover.Artists(this, scope, musicBrainz, tagWriter, library, { network.unmetered.value }) { urls ->
+            urls.forEach { u -> SingletonImageLoader.get(this).enqueue(coil3.request.ImageRequest.Builder(this).data(u)
+                .memoryCachePolicy(coil3.request.CachePolicy.DISABLED).size(64).build()) }
+        }
         releases = app.playa.discover.Releases(this, scope, musicBrainz, artists, library, settings)
         releases.daily()
         // After the scan: count untagged files, and (once a day) look for new releases.
         extractor = app.playa.online.ExtractorCheck(this, scope)
         Online.newerExtractor = { extractor.newer.value }
-        library.onScanned = { countUntagged(); releases.check(force = false); extractor.check() }
+        library.onScanned = {
+            countUntagged(); releases.check(force = false); extractor.check()
+            // Album artists first, then everyone else in the library, saved streams included.
+            val topic = Regex("(?i)\\s*-\\s*topic$")
+            artists.warm((library.library.value.albums.map { it.artist } + songs.value.map { it.artist.replace(topic, "").trim() })
+                .filter { it.length > 1 && !it.equals("Unknown artist", true) }.distinctBy { it.lowercase() })
+        }
         autoDownloads()
         scope.launch { autoplay }
-        if (BuildConfig.DEBUG) debugAutoBrowse()
+        if (BuildConfig.DEBUG) { debugAutoBrowse(); debugStalls() }
         // Every launch looks for new files (and tags them, if that's on).
         library.refresh()
         lyrics = app.playa.lyrics.LyricsFinder(this, tagWriter)
@@ -186,6 +214,24 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
                 val want = tracks.filter { it.isOnline && library.owned(it) == null && it.key !in tried }.distinctBy { it.key }
                 if (want.isNotEmpty()) downloads.add(want)
             }.launchIn(scope)
+    }
+
+    /** Debug builds only: whenever the main thread is held up for over 150 ms, logs for how long and by what (tag PlayaStall). */
+    private fun debugStalls() {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        kotlin.concurrent.thread(isDaemon = true, name = "stalls") {
+            while (true) {
+                val seen = java.util.concurrent.CountDownLatch(1)
+                val t = System.nanoTime()
+                main.post { seen.countDown() }
+                if (!seen.await(150, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    val at = android.os.Looper.getMainLooper().thread.stackTrace.take(40).joinToString("\n    ")
+                    seen.await()
+                    android.util.Log.w("PlayaStall", "held up ${(System.nanoTime() - t) / 1_000_000} ms by\n    $at")
+                }
+                Thread.sleep(50)
+            }
+        }
     }
 
     /**
@@ -221,6 +267,26 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
             }
         }
         registerReceiver(r, android.content.IntentFilter("app.playa.DEBUG_AUTO"), RECEIVER_EXPORTED)
+        // `am broadcast -a app.playa.DEBUG_SKIP --ei n 20 --ei ms 2500`: queues a mix of files and saved
+        // streams and goes through them, logging (PlayaSkip) how long each took to play, or its error.
+        registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) {
+                val n = i.getIntExtra("n", 20); val ms = i.getIntExtra("ms", 2500).toLong()
+                scope.launch {
+                    val (on, off) = songs.value.shuffled().partition { it.isOnline }
+                    val list = off.take(n - n / 2).zip(on.take(n / 2)).flatMap { listOf(it.first, it.second) }
+                    player.playTracks(list)
+                    for (k in list.indices) {
+                        if (k > 0) player.seekTo(k, 0)
+                        val t = System.currentTimeMillis()
+                        while (player.currentMediaItemIndex == k && !(player.playbackState == 3 && player.currentPosition > 300) && player.playerError == null && System.currentTimeMillis() - t < 20_000) kotlinx.coroutines.delay(20)
+                        android.util.Log.i("PlayaSkip", "$k ${if (list[k].isOnline) "stream" else "file"} ${System.currentTimeMillis() - t} ms ${player.playerError?.message ?: ""} ${list[k].title.take(30)}")
+                        kotlinx.coroutines.delay(ms)
+                    }
+                    player.pause(); android.util.Log.i("PlayaSkip", "done")
+                }
+            }
+        }, android.content.IntentFilter("app.playa.DEBUG_SKIP"), RECEIVER_EXPORTED)
         // `am broadcast -a app.playa.DEBUG_FOCUS --es as gain|transient|duck|release`: asks for audio
         // focus as a separate requester, the way another app would, to test pausing for other media.
         var other: android.media.AudioFocusRequest? = null

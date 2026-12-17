@@ -58,7 +58,12 @@ class TagWriter(private val ctx: Context) {
         discTotal = f(FieldKey.DISC_TOTAL).toIntOrNull(), trackTotal = f(FieldKey.TRACK_TOTAL).toIntOrNull(),
         genre = f(FieldKey.GENRE), mbRecordingId = f(FieldKey.MUSICBRAINZ_TRACK_ID).ifBlank { null },
         mbReleaseId = f(FieldKey.MUSICBRAINZ_RELEASEID).ifBlank { null },
+        // Several artists' ids can share a field: the first is the main one.
+        mbArtistId = mbid(f(FieldKey.MUSICBRAINZ_ARTISTID)), mbAlbumArtistId = mbid(f(FieldKey.MUSICBRAINZ_RELEASEARTISTID)),
+        mbReleaseGroupId = mbid(f(FieldKey.MUSICBRAINZ_RELEASE_GROUP_ID)),
     )
+
+    private fun mbid(s: String) = s.trim().take(36).takeIf { MBID.matches(it) }
 
     /**
      * Tags and cover read with jaudiotagger, for files Android's own reader can't see into
@@ -111,10 +116,9 @@ class TagWriter(private val ctx: Context) {
     /**
      * Writes [t] (and [cover], if given) into the file. If [script] is not null, the file is then
      * renamed by that Picard naming script and moved under [libraryFolder] (a chosen folder's tree URI,
-     * path such as "Music/"). Returns the new "relative/path/name.ext".
+     * path such as "Music/"). Safe to call for several files at once.
      */
-    fun write(uri: Uri, t: TagSet, cover: ByteArray?, script: String?, libraryFolder: String): String {
-        moved = null
+    fun write(uri: Uri, t: TagSet, cover: ByteArray?, script: String?, libraryFolder: String): Written {
         val (name, rel) = nameAndPath(uri)
         val ext = name.substringAfterLast('.', "").lowercase()
         if (ext in taggable) {
@@ -132,17 +136,50 @@ class TagWriter(private val ctx: Context) {
                 set(FieldKey.MUSICBRAINZ_RELEASEARTISTID, t.mbAlbumArtistId)
                 if (cover != null) putCover(tag, cover)
                 af.commit()
-                ctx.contentResolver.openOutputStream(uri, "wt")!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                putBack(uri, tmp)
             } finally { tmp.delete() }
         } else if (script == null) error(".$ext files can't hold tags")
 
         written += uri.toString()
-        if (script == null) return "$rel$name"
+        if (script == null) return Written("$rel$name", null)
         val (dirPath, newName) = plan(script, t, rootName(libraryFolder), ext)
         val newDir = dirPath.removePrefix(rootName(libraryFolder)).trim('/')
-        moved = move(uri, libraryFolder, newDir, newName)
+        val moved = move(uri, libraryFolder, newDir, newName)
         moved?.let { written += it.toString(); movedFrom[it.toString()] = uri.toString() }
-        return "$dirPath$newName"
+        return Written("$dirPath$newName", moved)
+    }
+
+    /** Where a file is after [write]: its path as shown, and its new address if it was renamed or moved. */
+    data class Written(val path: String, val moved: Uri?)
+
+    /**
+     * Writes the tagged copy [tmp] back over [uri]. Tags usually fit in the space a file keeps for
+     * them, and then only the changed parts are written: a few kilobytes of a 40 MB FLAC.
+     */
+    private fun putBack(uri: Uri, tmp: File) {
+        val done = runCatching {
+            ctx.contentResolver.openFileDescriptor(uri, "rw")!!.use { pfd ->
+                java.io.FileInputStream(pfd.fileDescriptor).channel.use { old -> java.io.FileOutputStream(pfd.fileDescriptor).channel.use { out -> tmp.inputStream().channel.use { new ->
+                    if (old.size() != new.size()) return@runCatching false
+                    val size = new.size()
+                    val a = java.nio.ByteBuffer.allocate(PART); val b = java.nio.ByteBuffer.allocate(PART)
+                    fun fill(c: java.nio.channels.FileChannel, buf: java.nio.ByteBuffer, at: Long) {
+                        buf.clear().limit(minOf(PART.toLong(), size - at).toInt())
+                        while (buf.hasRemaining()) if (c.read(buf, at + buf.position()) < 0) break
+                        buf.flip()
+                    }
+                    var at = 0L
+                    while (at < size) {
+                        fill(old, a, at); fill(new, b, at)
+                        if (a != b) { val w = b.duplicate(); while (w.hasRemaining()) out.write(w, at + w.position()) }
+                        at += PART
+                    }
+                    out.force(false)
+                    true
+                } } }
+            }
+        }.getOrDefault(false)
+        if (!done) ctx.contentResolver.openOutputStream(uri, "wt")!!.use { out -> tmp.inputStream().use { it.copyTo(out, PART) } }
     }
 
     /**
@@ -171,10 +208,6 @@ class TagWriter(private val ctx: Context) {
     /** Files Playa has tagged while running (their new addresses), which auto-tagging leaves alone. */
     val written: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
-    /** The file's new address after [write] renamed or moved it (null if it stayed put). */
-    var moved: Uri? = null
-        private set
-
     /** Display name of a chosen folder: "Music" for primary:Music. */
     fun rootName(tree: String): String =
         if (tree.isBlank()) "" else DocumentsContract.getTreeDocumentId(Uri.parse(tree)).substringAfter(':').ifBlank { "Phone" }
@@ -184,7 +217,7 @@ class TagWriter(private val ctx: Context) {
      * renames it. If no library folder is set, or the file lives under a different chosen folder
      * that can't be moved across, it's renamed where it is.
      */
-    private fun move(doc: Uri, tree: String, dir: String, newName: String): Uri? {
+    @Synchronized private fun move(doc: Uri, tree: String, dir: String, newName: String): Uri? {
         val cr = ctx.contentResolver
         var current = doc
         if (tree.isNotBlank()) runCatching {
@@ -201,12 +234,22 @@ class TagWriter(private val ctx: Context) {
         return current.takeIf { it != doc }
     }
 
-    private fun child(tree: Uri, parent: Uri, name: String): Uri? =
-        ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent)),
+    private fun child(tree: Uri, parent: Uri, name: String): Uri? {
+        // On the phone's own storage a folder's id is its path, so it's asked for directly:
+        // listing a folder of a few hundred artists for every file takes longer than tagging it.
+        if (tree.authority == PHONE) {
+            val id = DocumentsContract.getDocumentId(parent).let { if (it.endsWith(':')) it + name else "$it/$name" }
+            val there = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+            return runCatching {
+                ctx.contentResolver.query(there, arrayOf(Document.COLUMN_MIME_TYPE), null, null, null)?.use { c -> there.takeIf { c.moveToFirst() && c.getString(0) == Document.MIME_TYPE_DIR } }
+            }.getOrNull()
+        }
+        return ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent)),
             arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE), null, null, null)?.use { c ->
             while (c.moveToNext()) if (c.getString(1) == name && c.getString(2) == Document.MIME_TYPE_DIR) return DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
             null
         }
+    }
 
     /** Permanently deletes the file (folders chosen with the picker have no trash). */
     fun delete(uri: Uri) = DocumentsContract.deleteDocument(ctx.contentResolver, uri)
@@ -232,7 +275,7 @@ class TagWriter(private val ctx: Context) {
             val af = AudioFileIO.read(tmp)
             af.tagOrCreateAndSetDefault.setField(FieldKey.LYRICS, text)
             af.commit()
-            ctx.contentResolver.openOutputStream(uri, "wt")!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+            putBack(uri, tmp)
         } finally { tmp.delete() }
     }
 
@@ -249,11 +292,14 @@ class TagWriter(private val ctx: Context) {
 
     private fun copyToCache(uri: Uri, ext: String): File {
         val f = File.createTempFile("tag", ".$ext", ctx.cacheDir)
-        ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+        ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it, PART) } }
         return f
     }
 
     companion object {
+        private const val PART = 256 * 1024
+        const val PHONE = "com.android.externalstorage.documents"
+        private val MBID = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
         /** New address → old address of every file Playa has moved, so the library knows it isn't new music. */
         val movedFrom = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Where [script] puts a file under the folder named [rootName]: (folder path ending in "/", file name with extension). */

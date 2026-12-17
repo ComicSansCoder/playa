@@ -27,9 +27,10 @@ object StreamRelay {
     private const val CHUNK = 4L shl 20          // bytes asked of the site per request
     private const val MAX_HEAD = 8 * 1024        // request line and headers from libVLC
     private const val TTL = 6 * 3600_000L        // the site's addresses expire after about six hours
-    private const val RETRIES = 2
+    private const val RETRIES = 4
 
-    private class Stream(val url: String, val at: Long)
+    /** [url] is replaced if the site stops honouring it and [renew] gives another for the same file. */
+    private class Stream(@Volatile var url: String, val at: Long, val renew: () -> String?) { @Volatile var total = -1L }
     private val random = SecureRandom()
     private val streams = object : LinkedHashMap<String, Stream>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Stream>?) = size > 32
@@ -40,10 +41,10 @@ object StreamRelay {
     private var server: ServerSocket? = null
 
     /** A local address that plays [url] (an http(s) address already checked by the player). */
-    @Synchronized fun address(url: String): String {
+    @Synchronized fun address(url: String, renew: () -> String? = { null }): String {
         val s = server ?: start()
         val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        synchronized(streams) { streams[token] = Stream(url, System.currentTimeMillis()) }
+        synchronized(streams) { streams[token] = Stream(url, System.currentTimeMillis(), renew) }
         return "http://127.0.0.1:${s.localPort}/$token"
     }
 
@@ -71,7 +72,7 @@ object StreamRelay {
             if (stream == null || System.currentTimeMillis() - stream.at > TTL) return status(out, "404 Not Found")
             val range = lines.drop(1).firstOrNull { it.startsWith("range:", ignoreCase = true) }?.substringAfter(':')?.trim()
             val m = range?.let { Regex("bytes=(\\d{1,15})-(\\d{0,15})").matchEntire(it) }
-            relay(stream.url, out, m?.groupValues?.get(1)?.toLong() ?: 0L, m?.groupValues?.get(2)?.toLongOrNull(), ranged = m != null, head = req[0] == "HEAD")
+            relay(stream, out, m?.groupValues?.get(1)?.toLong() ?: 0L, m?.groupValues?.get(2)?.toLongOrNull(), ranged = m != null, head = req[0] == "HEAD")
         } catch (e: Exception) {
             // libVLC went away (a skip, a stop) or the site failed: the connection just ends.
         }
@@ -92,19 +93,51 @@ object StreamRelay {
         out.write("HTTP/1.1 $s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush()
     }
 
-    private fun fetch(url: String, from: Long, to: Long) = NetGate.client.newCall(
+    /**
+     * A site's server that doesn't answer in a few seconds isn't going to: better to try again, or
+     * another address, than to leave libVLC waiting until it gives the track up.
+     */
+    private val client by lazy { NetGate.client.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build() }
+
+    private fun fetch(url: String, from: Long, to: Long) = client.newCall(
         okhttp3.Request.Builder().url(url).header("User-Agent", NetGate.USER_AGENT).header("Range", "bytes=$from-$to").build()
     ).execute()
 
-    private fun relay(url: String, out: OutputStream, start: Long, wantEnd: Long?, ranged: Boolean, head: Boolean) {
+    /**
+     * The first answer for a connection. A refusal or a dropped connection is tried again: the same
+     * address once more, then a new one. Nothing has gone to libVLC yet, so it never notices.
+     */
+    private fun opened(s: Stream, from: Long, to: Long): okhttp3.Response {
+        var attempt = 0
+        while (true) {
+            val r = try { fetch(s.url, from, to) } catch (e: app.playa.online.OfflineException) { throw e } catch (e: IOException) { if (attempt >= 3) throw e; null }
+            if (r != null && (r.code == 206 || r.code == 416 || attempt >= 3)) return r
+            // No answer, or a refusal: that server or address is no good, so ask for another at once.
+            val refused = r == null || r.code in 400..499
+            r?.close()
+            android.util.Log.w("Playa", "stream: ${r?.code ?: "no answer"} from the site, trying again")
+            if (refused || attempt == 1) renewed(s) else Thread.sleep(250)
+            attempt++
+        }
+    }
+
+    private fun renewed(s: Stream): Boolean {
+        val u = try { s.renew() } catch (e: Exception) { null } ?: return false
+        s.url = u; return true
+    }
+
+    private fun relay(s: Stream, out: OutputStream, start: Long, wantEnd: Long?, ranged: Boolean, head: Boolean) {
         if (wantEnd != null && wantEnd < start) return status(out, "416 Range Not Satisfiable")
-        val first = fetch(url, start, wantEnd?.coerceAtMost(start + CHUNK - 1) ?: (start + CHUNK - 1))
+        val first = opened(s, start, wantEnd?.coerceAtMost(start + CHUNK - 1) ?: (start + CHUNK - 1))
         var pos = start
         val end: Long
         first.use { r ->
             if (r.code == 416) return status(out, "416 Range Not Satisfiable")
             if (r.code != 206) return status(out, "502 Bad Gateway")
             val total = r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: return status(out, "502 Bad Gateway")
+            // A new address must be for the same file, or the parts wouldn't fit together.
+            if (s.total >= 0 && s.total != total) return status(out, "502 Bad Gateway")
+            s.total = total
             if (start >= total) return status(out, "416 Range Not Satisfiable")
             end = (wantEnd ?: (total - 1)).coerceAtMost(total - 1)
             val type = r.header("Content-Type")?.takeIf { it.none { ch -> ch == '\r' || ch == '\n' } } ?: "application/octet-stream"
@@ -119,13 +152,15 @@ object StreamRelay {
         var failures = 0
         while (pos <= end) {
             val got = try {
-                fetch(url, pos, minOf(pos + CHUNK - 1, end)).use { r ->
-                    if (r.code != 206) throw IOException("site answered ${r.code}")
-                    copy(r.body.byteStream(), out, minOf(CHUNK, end - pos + 1))
+                val r0 = try { fetch(s.url, pos, minOf(pos + CHUNK - 1, end)) } catch (e: app.playa.online.OfflineException) { throw e } catch (e: IOException) { throw UpstreamException(0, e) }
+                r0.use { r ->
+                    if (r.code in 400..499) renewed(s)
+                    if (r.code != 206 || r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() != s.total) throw UpstreamException(0, IOException("site answered ${r.code}"))
+                    copy(r.body.byteStream(), out, minOf(CHUNK, end - pos + 1)).also { if (it == 0L) throw UpstreamException(0, IOException("no progress")) }
                 }
-            } catch (e: UpstreamException) { if (++failures > RETRIES) throw e; e.copied }
+            } catch (e: UpstreamException) { if (++failures > RETRIES) throw e; Thread.sleep(300L * failures); e.copied }
             pos += got
-            if (got > 0) failures = 0 else if (++failures > RETRIES) throw IOException("no progress")
+            if (got > 0) failures = 0
         }
         out.flush()
     }

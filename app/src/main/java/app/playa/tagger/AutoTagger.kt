@@ -3,6 +3,7 @@ package app.playa.tagger
 import android.net.Uri
 import app.playa.data.MusicDao
 import app.playa.data.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -36,6 +37,8 @@ class AutoTagger(
     private val dao: MusicDao,
     private val script: () -> String,
     private val folder: () -> String,
+    /** Told of each file written: its old address and its new one. */
+    private val onWritten: (String, String) -> Unit = { _, _ -> },
 ) {
     private class File(val track: Track, val tags: TagSet)
 
@@ -58,37 +61,46 @@ class AutoTagger(
     /** Proposals for [files0]. [lenient] also proposes likely (not certain) matches, for review. */
     suspend fun propose(files0: List<Pair<Track, TagSet>>, lenient: Boolean, progress: (String) -> Unit = {}): List<Proposal> {
         val files = files0.map { File(it.first, it.second) }
-        val out = mutableListOf<Proposal>()
         val groups = files.groupBy { it.track.folder }.values.toList()
-        groups.forEachIndexed { i, group ->
-            progress("Matching ${i + 1} of ${groups.size}: ${group.first().track.album ?: group.first().track.title}")
-            val album = if (group.size >= 3) runCatching { matchAlbum(group, lenient) }.getOrNull() else null
-            if (album != null) out += album
-            else for (f in group) out += runCatching { matchOne(f, lenient) }.getOrElse { none(f, "MusicBrainz didn't answer") }
+        // A few folders at a time: MusicBrainz takes one question a second, but there's no need to
+        // sit out each answer before asking the next. A search made meanwhile goes first.
+        val gate = Semaphore(4)
+        val at = AtomicInteger()
+        return withContext(MusicBrainz.Background) {
+            groups.map { group ->
+                async {
+                    gate.withPermit {
+                        progress("Matching ${at.incrementAndGet()} of ${groups.size}: ${group.first().track.album ?: group.first().track.title}")
+                        val album = if (group.size >= 3) orNull { matchAlbum(group, lenient) } else null
+                        album ?: group.map { f -> orNull { matchOne(f, lenient) } ?: none(f, "MusicBrainz didn't answer") }
+                    }
+                }
+            }.awaitAll().flatten()
         }
-        return out
     }
+
+    private suspend fun <T> orNull(f: suspend () -> T?): T? = try { f() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
 
     /** Auto-tagging on launch: writes near-certain matches for [fresh] files. Returns log lines. */
     suspend fun run(fresh: List<Track>): List<String> {
         val files = untagged(fresh.filter { it.uri !in writer.written })
         if (files.isEmpty()) return emptyList()
-        val covers = mutableMapOf<String?, ByteArray?>()
         return propose(files, lenient = false).map { p ->
-            if (p.certain && p.tags != null) apply(p, covers, true) else "?  ${p.track.artist} – ${p.track.title}: ${p.note}, left as is"
+            if (p.certain && p.tags != null) apply(p, true) else "?  ${p.track.artist} – ${p.track.title}: ${p.note}, left as is"
         }
     }
 
     /** Writes [p]: tags, the cover if [cover], then rename and move. Returns a log line. */
-    suspend fun apply(p: Proposal, covers: MutableMap<String?, ByteArray?>, cover: Boolean): String {
+    suspend fun apply(p: Proposal, cover: Boolean): String {
         val tags = p.tags ?: return "?  ${p.track.title}: no match"
-        val art = if (!cover) null else covers.getOrPut(tags.mbReleaseId) { withContext(Dispatchers.IO) { runCatching { mb.cover(tags) }.getOrNull() } }
+        val art = if (!cover) null else mb.cover(tags)
         return try {
             val path = withContext(Dispatchers.IO) {
                 val out = writer.write(Uri.parse(p.track.uri), tags.copy(genre = tags.genre.ifBlank { p.old.genre }), art, script(), folder())
                 // A moved file has a new address: playlists, history and stars follow it.
-                writer.moved?.let { n -> dao.rekey(p.track.key, p.track.copy(key = "local:$n", uri = n.toString(), artUri = n.toString())) }
-                out
+                out.moved?.let { n -> dao.rekey(p.track.key, p.track.copy(key = "local:$n", uri = n.toString(), artUri = n.toString())) }
+                onWritten(p.track.uri, (out.moved ?: p.track.uri).toString())
+                out.path
             }
             "✓  ${tags.artist} – ${tags.title} → $path"
         } catch (e: Exception) { "✗  ${p.track.title}: ${e.message ?: e.javaClass.simpleName}" }

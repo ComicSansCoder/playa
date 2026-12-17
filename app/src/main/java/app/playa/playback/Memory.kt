@@ -52,7 +52,8 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
 
     private fun lengthOf(t: Track) = if (p.currentTrack?.key == t.key && p.duration > 0) p.duration else t.durationMs
 
-    private fun noteSpot() { val t = current ?: return; scope.launch(Dispatchers.IO) { resume?.note(t.key, lastPos, lengthOf(t)) } }
+    // The player may only be asked on the main thread; only the writing is done elsewhere.
+    private fun noteSpot() { val t = current ?: return; val pos = lastPos; val len = lengthOf(t); scope.launch(Dispatchers.IO) { resume?.note(t.key, pos, len) } }
 
     private fun maybeRecord() {
         val t = current ?: return

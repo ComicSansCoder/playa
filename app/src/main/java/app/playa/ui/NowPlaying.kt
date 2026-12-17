@@ -218,7 +218,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 Text(t.title, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(seekPreview?.let { "${fmt(it)} / ${fmt(ui.durationMs)}" } ?: t.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            PlusButton(trackOptions(a, t, full = false), size = 44.dp, iconSize = 26.dp, starred = a.starred(t))
+            PlusButton(trackOptions(a, t, full = false), size = 44.dp, iconSize = 26.dp, starred = a.starred(t), sign = librarySign(a, t))
         }
         // Grey-black waveform, bottom-most. Dragging it seeks back or ahead from where it was.
         var startPos by remember { mutableLongStateOf(0L) }
@@ -281,18 +281,23 @@ private fun QueuePeek(ui: PlayerUi, peek: PeekState) {
 @UnstableApi
 private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit)? = null): List<Pair<String, () -> Unit>> = buildList {
     val local = a.isLocal(t)
-    // The library is what's on the phone: a stream gets there by downloading it.
-    if (!local) add("Add to library" to { a.addToLibrary(listOf(t)) })
-    add((if (local) "Add to playlist" else "Add to online playlist") to { a.addToPlaylist = listOf(t) })
-    if (local || a.streamsInLibrary) { val key = a.starKey(t); add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) }) }
+    val saved = a.inLibrary(t)
+    // Both open the playlists. From there a stream can go into an online one or be downloaded.
+    add((if (saved) "Add to playlist" else "Add to library") to { a.addToPlaylist = listOf(t) })
+    val key = a.starKey(t)
+    if (saved || key in a.stars) add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) })
     if (t.isOnline) add("Copy link" to { a.copyLink(t) })
-    if (!local && a.streamsInLibrary) add("Rename" to { a.renaming = t })
+    if (!local && saved) add("Rename" to { a.renaming = t })
     if (full) {
         add("Play again next" to { a.playNext(listOf(t)) })
         add("Add to queue" to { a.enqueue(listOf(t)) })
         sleep?.let { add("Sleep timer" to it) }
     }
 }
+
+/** ◇ for a stream that's already in the library, where the button would otherwise be a +. */
+@UnstableApi
+private fun librarySign(a: Actions, t: Track) = if (t.key in a.savedStreams && !a.isLocal(t)) "◇" else null
 
 /** Choices for the sleep timer, and turning it off. */
 @UnstableApi
@@ -418,7 +423,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                     }
                     if (t != null) {
                         // One + for everything: tap for the menu, or hold and slide to an option.
-                        PlusButton(trackOptions(a, t, full = true, sleep = if (sleepOn) ({ sleepAsk = true }) else null), starred = a.starred(t))
+                        PlusButton(trackOptions(a, t, full = true, sleep = if (sleepOn) ({ sleepAsk = true }) else null), starred = a.starred(t), sign = librarySign(a, t))
                     }
                 }
                 Spacer(Modifier.height(10.dp))

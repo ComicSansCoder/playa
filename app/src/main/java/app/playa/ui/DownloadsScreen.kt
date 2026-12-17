@@ -3,7 +3,6 @@ package app.playa.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -58,8 +57,7 @@ private fun Row(d: Download, onTap: (() -> Unit)? = null, action: @Composable ()
             Text(d.track.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when (d.state) {
                 "running" -> {
-                    LinearProgressIndicator(progress = { d.fraction }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(2.dp), color = P.accent, trackColor = P.hairline)
-                    Text(if (d.total > 0) "%.1f of %.1f MB".format(d.done / 1_048_576.0, d.total / 1_048_576.0) else "Starting", style = Type.meta)
+                    Loading(if (d.total > 0) "%.0f%% · %.1f of %.1f MB".format(d.fraction * 100, d.done / 1_048_576.0, d.total / 1_048_576.0) else "Starting")
                 }
                 "queued" -> Text(if (d.done > 0) "Paused · %.1f MB".format(d.done / 1_048_576.0) else "Waiting", style = Type.meta)
                 "wifi" -> Text("Waiting for Wi-Fi", style = Type.meta)

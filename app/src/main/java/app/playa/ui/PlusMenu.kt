@@ -36,9 +36,12 @@ import androidx.compose.ui.window.PopupProperties
  * [starred]: the track is starred, so the button is a ★ (same menu).
  */
 @Composable
-fun PlusButton(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier, size: Dp = 48.dp, iconSize: Dp = 28.dp, tint: Color = P.ink, starred: Boolean = false) {
+fun PlusButton(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier, size: Dp = 48.dp, iconSize: Dp = 28.dp, tint: Color = P.ink, starred: Boolean = false,
+               /** Shown in place of the + (◇: a stream that's in the library). */
+               sign: String? = null) {
     HoldMenu(items, modifier.size(size)) { open ->
         if (starred) Text("★", style = Type.body.copy(color = P.accent, fontSize = (iconSize.value * 0.85f).sp), modifier = Modifier.alpha(if (open) 0.6f else 1f))
+        else if (sign != null) Text(sign, style = Type.body.copy(color = if (open) P.accent else tint, fontSize = (iconSize.value * 0.85f).sp))
         else Icon(Icons.Sharp.Add, "Add and more", Modifier.size(iconSize), tint = if (open) P.accent else tint)
     }
 }

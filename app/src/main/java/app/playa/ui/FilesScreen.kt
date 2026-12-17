@@ -14,7 +14,6 @@ import androidx.compose.material.icons.sharp.Folder
 import androidx.compose.material.icons.sharp.InsertDriveFile
 import androidx.compose.material.icons.sharp.MusicNote
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -157,8 +156,7 @@ fun FilesScreen() {
         }
         Rule()
         busy?.let {
-            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = P.accent, trackColor = P.hairline)
-            Text(it, style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp))
+            Loading(it, Modifier.padding(horizontal = 18.dp))
         }
         if (here == null && items.isEmpty()) Text("No music folders yet. Add one in Settings.", style = Type.deck, modifier = Modifier.padding(18.dp))
         if (here != null && items.isEmpty() && busy == null) Text("Empty folder.", style = Type.deck, modifier = Modifier.padding(18.dp))

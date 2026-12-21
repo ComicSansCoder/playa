@@ -75,6 +75,14 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   your library are looked up ahead of time, once a week, by name or MusicBrainz id.
 - **Adding streams**: + → Add to library opens your playlists; put it in an online one, or download
   it with Playa or Seeker from there. A stream that's already in the library shows ◇ instead of +.
+- **Track info**: tap the title in Now Playing: the file's format and size (or the stream's site),
+  when you heard it, when it first came out, its genres, and its album's tracklist with ◆ on what you have.
+- **Replace with stream**: on a downloaded song (+ in Now Playing, or ⋮ after selecting): Playa finds
+  the same recording on YouTube Music, shows it, and on Replace deletes the file and keeps the stream
+  in its place in playlists, stars and history.
+- **Star an artist**: ☆ on their page. Starred artists lead the ★ view on Home, and autoplay leans to them.
+- **Autoplay** prefers less-played songs, follows what you keep in your library, and never brings back
+  a song it played that you didn't keep.
 - **Tagger**: ⋮ on a song → Tag with MusicBrainz, or ⋮ on an album/folder/artist header for album mode.
   Android asks once per batch before files are changed. Naming pattern is in Settings.
   Tags: MP3, M4A, FLAC, OGG/Opus, WAV, AIFF, WMA. WebM can only be renamed.

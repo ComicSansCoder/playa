@@ -74,6 +74,11 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** The chosen folder tagged files are renamed and moved into (a tree URI), or "" for "leave them where they are". */
     val libraryFolder = pref(kFolder, "")
     fun setMusicFolders(v: Set<String>) = set(kFolders, v)
+    /** The welcome tour has been seen (or skipped). Someone who already chose folders before it existed doesn't get it. */
+    private val kIntro = booleanPreferencesKey("intro_seen")
+    val introSeen: StateFlow<Boolean> = prefs.map { it[kIntro] ?: !it[kFolders].isNullOrEmpty() }
+        .stateIn(scope, SharingStarted.Eagerly, initial[kIntro] ?: !initial[kFolders].isNullOrEmpty())
+    fun setIntroSeen(v: Boolean) = set(kIntro, v)
     /** Optional contact for MusicBrainz's User-Agent. Empty = none sent. */
     val mbContact = pref(kContact, "")
     val accent = pref(kAccent, "red")
@@ -157,10 +162,21 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     private val kPrefix = stringPreferencesKey("playlist_prefix")
     private val kFolderLists = stringSetPreferencesKey("folder_playlists")
     private val kArtSeeds = stringPreferencesKey("art_seeds")
-    /** Playlist ids ("12") and automatic lists ("auto:most") shown first in the row, whatever the order. */
-    val pinned = pref(kPinned, emptySet())
+    /** The pinned lists in the order they were pinned (newest last); kept beside the old unordered set. */
+    private val kPinnedOrder = stringPreferencesKey("pinned_order")
+    private fun pinOrder(p: Preferences): List<String> = p[kPinnedOrder]?.split('\n')?.filter { it.isNotBlank() }
+        ?: p[kPinned]?.sorted() ?: emptyList()
+    /**
+     * Playlists ("pl:12") and automatic lists ("auto:most") shown first in the row, in the order
+     * they were pinned (the newest at the right end of them), whatever the row's sort or filter.
+     */
+    val pinned: StateFlow<List<String>> = prefs.map(::pinOrder).stateIn(scope, SharingStarted.Eagerly, pinOrder(initial))
     fun setPinned(id: String, on: Boolean) = setPinned(listOf(id), on)
-    fun setPinned(ids: Collection<String>, on: Boolean) = update(kPinned) { old -> (old ?: emptySet()).let { if (on) it + ids else it - ids.toSet() } }
+    fun setPinned(ids: Collection<String>, on: Boolean) = change { p ->
+        val old = pinOrder(p)
+        val new = if (on) old + ids.filter { it !in old } else old.filter { it !in ids }
+        p[kPinnedOrder] = new.joinToString("\n"); p[kPinned] = new.toSet()
+    }
     /** Put in front of the name of every playlist you make or import ("" = none). */
     val playlistPrefix = pref(kPrefix, "")
     fun setPlaylistPrefix(v: String) = set(kPrefix, v)
@@ -303,7 +319,7 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
 
     // ---- All settings at once: backups and "Restore to defaults" ----
     /** Not settings but the library itself, or places: never reset, never carried to another phone. */
-    private val local = setOf("library_tree", "music_trees", "search_history", "auto_tag_log", "release_seen", "night_snooze", "last_section")
+    private val local = setOf("library_tree", "music_trees", "search_history", "auto_tag_log", "release_seen", "night_snooze", "last_section", "intro_seen")
 
     /** Every setting as JSON (typed), for a backup. */
     fun exportJson(): org.json.JSONObject {

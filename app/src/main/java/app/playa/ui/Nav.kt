@@ -14,6 +14,8 @@ sealed interface Route {
     /** "New from your artists". */
     data object Releases : Route
     data class Tagger(val tracks: List<Track>) : Route
+    /** About one track and its album: tapped title or album in Now Playing. */
+    data class TrackInfo(val track: Track) : Route
     /** Search sits on the stack like a page, so Back returns to wherever it was opened from. */
     data object Search : Route
 }

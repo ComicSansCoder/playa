@@ -202,6 +202,7 @@ fun SettingsScreen() {
 
         val newer by a.app.extractor.newer.collectAsState()
         Section("Advanced", if (newer != null) "Extractor $newer is out" else "Naming script, MusicBrainz, defaults") {
+            LinkText("Show the intro", color = P.graphite) { s.setIntroSeen(false) }
             Text("Naming script (Picard)", style = Type.meta)
             Field(scriptEdit, { scriptEdit = it }, "Script", multiline = true, plain = true)
             val ex = remember(scriptEdit, folder) {
@@ -280,7 +281,7 @@ fun QuickRow() {
     if (sleep) SleepPopup { sleep = false }
     if (importing) Popup({ importing = false }) {
         Text("IMPORT", style = Type.kicker)
-        ImportLinks()
+        ImportLinks(inline = true)
         LinkText("Done", color = P.graphite) { importing = false }
     }
 }

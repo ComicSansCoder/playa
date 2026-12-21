@@ -72,6 +72,10 @@ object Online {
 
     fun toTrack(i: StreamInfoItem, album: String? = null) =
         Track.web(i.url, i.name, i.uploaderName ?: "", i.duration.coerceAtLeast(0) * 1000, bestImage(i.thumbnails), album)
+            .also { t -> if (i.viewCount > 0) { if (views.size > 5000) views.clear(); views[t.key] = i.viewCount } }
+
+    /** Play counts the sites showed beside tracks found this session (by track key), for autoplay's taste for the less known. */
+    val views = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /**
      * Bandcamp has one search for everything (tracks, albums, artists, slow to answer): its last

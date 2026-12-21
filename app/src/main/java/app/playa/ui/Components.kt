@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.sharp.MusicNote
 import androidx.compose.material.icons.sharp.PlayArrow
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.playa.online.Online
+import app.playa.online.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -130,6 +132,7 @@ class Selection {
     private var before: Map<String, Boolean> = emptyMap()
     private var adding = true
     private var anchorY = 0f
+    private var anchorId = ""
     private var group = ""
     fun register(p: Pick, group: String, at: androidx.compose.ui.layout.LayoutCoordinates) { rows[p.id] = Row(p, group, at) }
     fun unregister(id: String) { rows.remove(id) }
@@ -139,11 +142,18 @@ class Selection {
     fun beginDrag(p: Pick) {
         before = rows.keys.associateWith { has(it) }
         toggle(p); adding = has(p.id)
-        val r = rows[p.id]; group = r?.group ?: ""
+        val r = rows[p.id]; group = r?.group ?: ""; anchorId = p.id
         anchorY = r?.let(::span)?.let { (it.start + it.endInclusive) / 2 } ?: 0f
     }
+    /**
+     * The list moved [dy] under the finger (scrolling at an edge). The range runs from the row the
+     * hold began on, wherever it is now, not from where it was on the screen: otherwise rows
+     * already selected that scroll up past that point were taken out again.
+     */
+    fun shift(dy: Float) { anchorY += dy }
     /** The finger is at window height [y]: rows between it and where the hold began follow it; rows left behind go back. True if anything changed. */
     fun dragTo(y: Float): Boolean {
+        rows[anchorId]?.let(::span)?.let { anchorY = (it.start + it.endInclusive) / 2 }
         val lo = minOf(anchorY, y); val hi = maxOf(anchorY, y)
         var changed = false
         for ((id, r) in rows) {
@@ -198,8 +208,9 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
                     if (since < 0) since = now
                     val d = EdgeScroll.step(fingerY, view.top, view.bottom, now - since, frame, density)
                     // A drag of -d: the list moves the other way, showing what's past the edge.
-                    dispatcher.dispatchPostScroll(androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(0f, -d),
+                    val used = dispatcher.dispatchPostScroll(androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(0f, -d),
                         androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput)
+                    sel.shift(used.y)
                     if (sel.dragTo(fingerY)) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 }
             }
@@ -254,11 +265,12 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
     fun starKey(t: Track) = "t:${localOf(t).key}"
     fun starred(t: Track) = starKey(t) in stars
 
-    fun play(list: List<Track>, i: Int) = player.playTracks(list, i)
-    fun playNext(t: List<Track>) { player.playNext(t); snack(if (t.size == 1) "Playing next" else "${t.size} tracks playing next") }
+    /** [exact]: streams from an online search play as they are, not as a file that looks like them. */
+    fun play(list: List<Track>, i: Int, exact: Boolean = false) = player.playTracks(list, i, exact = exact)
+    fun playNext(t: List<Track>, exact: Boolean = false) { player.playNext(t, exact); snack(if (t.size == 1) "Playing next" else "${t.size} tracks playing next") }
     /** Added by hand: before autoplay's suggestions waiting at the end, not after them. */
-    fun enqueue(t: List<Track>) {
-        if (player.mediaItemCount == 0) player.enqueue(t) else player.insert(app.autoplay.userInsertIndex(), t.map(::localOf))
+    fun enqueue(t: List<Track>, exact: Boolean = false) {
+        if (player.mediaItemCount == 0) player.enqueue(t, exact) else player.insert(app.autoplay.userInsertIndex(), if (exact) t else t.map(::localOf))
         snack(if (t.size == 1) "Added to queue" else "${t.size} tracks added to queue")
     }
 
@@ -268,6 +280,12 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         app.scope.launch { if (on) dao.star(keys.map { Star(it) }) else dao.unstar(keys) }
     }
     fun toggleStar(key: String) = setStar(listOf(key), key !in stars)
+    /** Artists are starred by name ("ar:Burial"), whatever the case they're written in. */
+    fun artistStarred(name: String) = stars.any { it.equals("ar:$name", ignoreCase = true) }
+    fun toggleArtistStar(name: String) {
+        val have = stars.filter { it.equals("ar:$name", ignoreCase = true) }
+        if (have.isNotEmpty()) { setStar(have, false); snack("Unstarred $name") } else { setStar(listOf("ar:$name"), true); snack("Starred $name") }
+    }
 
     /** Takes a stream out of every playlist it's in, which takes it out of the library. Undoable. */
     suspend fun removeStream(t: Track) {
@@ -278,6 +296,57 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         undoable(if (ids.size == 1) "Removed from playlist and library" else "Removed from ${ids.size} playlists and library") {
             app.scope.launch { before.forEach { (id, keys) -> dao.replaceEntries(id, keys) } }
         }
+    }
+
+    /** The playlist whose page is open (its songs selected there can lead to deleting it). */
+    var pagePlaylist by mutableStateOf<Long?>(null)
+
+    /** A question before something that can't be undone: [text], and [yes] on the button that does it. */
+    var confirming by mutableStateOf<Triple<String, String, () -> Unit>?>(null)
+    fun confirm(text: String, yes: String, then: () -> Unit) { confirming = Triple(text, yes, then) }
+
+    /** Files to swap for their streams: what was found for each, waiting for "Replace" (see [StreamSwapPopup]). */
+    var swapping by mutableStateOf<List<Pair<Track, Track?>>?>(null)
+
+    /**
+     * Swaps downloads for streams: finds each file's song on YouTube Music (the same version and
+     * length, as [app.playa.data.Owned] judges), then asks before anything changes.
+     */
+    fun replaceWithStream(t: List<Track>) {
+        val files = t.map(::localOf).filterNot { it.isOnline }.distinctBy { it.key }
+        if (files.isEmpty()) return snack("Only songs on the phone can be swapped for a stream")
+        if (app.settings.offlineOnly.value) return snack("Offline only is on")
+        snack(if (files.size == 1) "Finding \"${files[0].title}\" on YouTube Music…" else "Finding ${files.size} songs on YouTube Music…")
+        app.scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                files.map { f -> f to runCatching {
+                    val who = f.artist.takeUnless { it == "Unknown artist" }.orEmpty()
+                    Online.search("$who ${f.title}".trim(), Source.YT_MUSIC).take(8)
+                        .firstOrNull { s -> Owned.match(s, mapOf(Owned.norm(f.title) to listOf(f))) != null }
+                        ?.copy(album = f.album)
+                }.getOrNull() }
+            }
+            swapping = found
+        }
+    }
+
+    /** Does the swap: the stream takes the file's place everywhere (playlists, stars, history, the queue), then the file is deleted. */
+    suspend fun swapToStreams(pairs: List<Pair<Track, Track>>): Int {
+        var done = 0
+        for ((f, s) in pairs) {
+            val lists = dao.playlistsWith(f.key)
+            dao.rekey(f.key, s)
+            if (lists.isNotEmpty()) dao.makeOnline(lists)
+            else {
+                // In no playlist: it would leave the library with the file, so it's kept in "Saved online".
+                val id = dao.playlistNamed("Saved online") ?: dao.createWith("Saved online", emptyList(), online = true)
+                dao.append(id, listOf(s))
+            }
+            player.replace(f.key, s)
+            if (withContext(Dispatchers.IO) { runCatching { app.tagWriter.delete(android.net.Uri.parse(f.uri)) }.getOrDefault(false) }) done++
+        }
+        app.library.refresh()
+        return done
     }
 
     /** Saves streams as files with NewPipe; progress is in the Downloads section. */
@@ -514,16 +583,18 @@ fun TrackRow(
     val scope = rememberCoroutineScope()
     val inPlaylist = (place as? RowPlace.InPlaylist)?.id
     val stored = (place as? RowPlace.InPlaylist)?.pos?.takeIf { it >= 0 } ?: index
-    val local = a.isLocal(t)
+    // An online search shows the site's own tracks: a file that looks like one doesn't stand in for it.
+    val exact = place == RowPlace.Search
+    val local = if (exact) !t.isOnline else a.isLocal(t)
     // Streams can be starred too once they're in the library.
     val saved = local || t.key in a.savedStreams
-    val starKey = a.starKey(t).takeIf { saved || it in a.stars }
+    val starKey = (if (exact) "t:${t.key}" else a.starKey(t)).takeIf { saved || it in a.stars }
     val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
     val short by a.app.settings.swipeShort.collectAsState()
     val long by a.app.settings.swipeLong.collectAsState()
-    fun act(name: String) = if (name == "Add to queue") SwipeAction("Add to queue") { a.enqueue(listOf(t)) } else SwipeAction("Play next") { a.playNext(listOf(t)) }
+    fun act(name: String) = if (name == "Add to queue") SwipeAction("Add to queue") { a.enqueue(listOf(t), exact) } else SwipeAction("Play next") { a.playNext(listOf(t), exact) }
     val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next))
     else listOfNotNull(act(short), long.takeIf { it != "None" && it != short }?.let(::act))
     // Right to left: in the queue it comes out; anywhere else the playlists open, to add it (or,
@@ -533,7 +604,7 @@ fun TrackRow(
         else SwipeAction(if (saved) "Add to playlist" else "Add to library") { a.addToPlaylist = listOf(t) }
     // Anywhere a track is listed: in the accent while it's in the queue; inverted (ink ground,
     // paper words) while it's the one playing.
-    val own = a.localOf(t).key
+    val own = if (exact) t.key else a.localOf(t).key
     val isPlaying = playing || (a.playingKey != null && (a.playingKey == t.key || a.playingKey == own))
     val queued = place is RowPlace.InQueue || t.key in a.queueKeys || own in a.queueKeys
     val inverted = isPlaying && !selected
@@ -547,7 +618,7 @@ fun TrackRow(
                 .background(when { selected -> P.ink.copy(alpha = 0.12f); inverted -> P.ink; else -> Color.Transparent })
                 .dragSelect(pick, if (place is RowPlace.InQueue) "queue" else "page") {
                     if (a.selection.active) a.selection.toggle(pick)
-                    else { onTap?.invoke() ?: if (single) a.play(listOf(t), 0) else a.play(list, index); inPlaylist?.let { id -> a.app.scope.launch { a.dao.played(id) } } }
+                    else { onTap?.invoke() ?: if (single) a.play(listOf(t), 0, exact) else a.play(list, index, exact); inPlaylist?.let { id -> a.app.scope.launch { a.dao.played(id) } } }
                 }.padding(start = 18.dp, end = if (trailing != null) 4.dp else 10.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -556,7 +627,10 @@ fun TrackRow(
                 Text(if (selected) "✓" else number, style = Type.body.copy(color = when { selected -> P.accent; inverted -> P.paper; queued -> P.accent; else -> P.graphite }), textAlign = TextAlign.Center, modifier = Modifier.width(46.dp))
             } else Box { Artwork(t.artUri, 46.dp); if (selected) Box(Modifier.size(46.dp).background(Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.action.copy(color = P.ink)) } }
             Column(Modifier.weight(1f).padding(start = 14.dp, end = 4.dp)) {
-                Text(t.title, style = Type.name.copy(color = titleColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Long names wrap rather than end in "…"; uploads show their artist and song, not the channel.
+                val (shArtist, shTitle) = app.playa.data.Names.shown(t)
+                Text(shTitle, style = Type.name.copy(color = titleColor), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                val sub = if (sub == t.artist) shArtist else sub
                 if (sub != null) Text(sub, style = Type.nameSmall.copy(color = subColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Mark(local, starKey, canStar = starKey != null, tint = if (inverted) P.paper else if (queued && starKey?.let { it in a.stars } != true) subColor else null)
@@ -642,6 +716,37 @@ fun PlayShuffle(tracks: List<Track>, modifier: Modifier = Modifier, onPlay: () -
         }
         Btn("Play", Icons.Sharp.PlayArrow) { onPlay(); a.player.playTracks(tracks) }
         Btn("Shuffle", Icons.Sharp.Shuffle) { onPlay(); a.player.playTracks(tracks, tracks.indices.random(), shuffled = true) }
+    }
+}
+
+/**
+ * Swapping downloads for streams: each file beside the stream found for it, and what happens.
+ * Nothing changes until Replace; the files are then deleted (folders chosen with the picker have no trash).
+ */
+@UnstableApi
+@Composable
+fun StreamSwapPopup() {
+    val a = LocalActions.current
+    val list = a.swapping ?: return
+    val ok = list.mapNotNull { (f, s) -> s?.let { f to it } }
+    Popup({ a.swapping = null }) {
+        Text(if (list.size == 1) "SWAP FOR A STREAM" else "SWAP ${list.size} FOR STREAMS", style = Type.kicker)
+        Text("The file is deleted; the stream takes its place in playlists, stars, history and the queue. Can't be undone.", style = Type.meta)
+        Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+            list.forEach { (f, s) ->
+                Text(f.title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(if (s == null) "No matching stream found: kept as it is" else "→ ${s.artist} – ${s.title} · ${fmt(s.durationMs)} (file ${fmt(f.durationMs)})",
+                    style = Type.nameSmall.copy(color = if (s == null) P.accent else P.graphite), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+        Row {
+            LinkText(if (ok.size == 1) "Replace" else "Replace ${ok.size}", enabled = ok.isNotEmpty()) {
+                a.swapping = null
+                a.app.scope.launch { val n = a.swapToStreams(ok); a.snack(if (n == ok.size) (if (n == 1) "Now a stream" else "$n are now streams") else "${ok.size - n} files couldn't be deleted") }
+            }
+            LinkText("Cancel", color = P.graphite) { a.swapping = null }
+        }
     }
 }
 

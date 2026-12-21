@@ -51,6 +51,8 @@ private sealed interface Cell {
     data class AlbumTrack(val track: Track, val album: Album, val index: Int) : Cell
     /** A track not in a complete album (an incomplete one, or none). */
     data class Loose(val track: Track, val list: List<Track>, val index: Int, val head: String?) : Cell
+    /** Starred artists, side by side (the ★ feed). */
+    data class Artists(val names: List<String>) : Cell
 }
 
 /** The artist an album is filed under, without "The" for sorting. */
@@ -150,6 +152,7 @@ private class FeedGroup(val albums: List<Album>, val loose: List<Track>)
 /** The ★ feed's headings: the starred albums one after another, then the starred tracks and streams. */
 private const val STARRED_TRACKS = "Starred tracks"
 private const val STARRED_ALBUMS = "Starred albums"
+private const val STARRED_ARTISTS = "Starred artists"
 
 private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolean, stars: Set<String>, sort: String): List<Pair<String, FeedGroup>> {
     val albumArtist = all.associate { it.id to it.artist }
@@ -229,10 +232,14 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             }
             g.loose.forEachIndexed { i, t -> cells += Cell.Loose(t, g.loose, i, if (sort == "Released" || starredOnly) null else head) }
             head to cells.toList()
+        }.let { gs ->
+            // The ★ feed opens with the starred artists.
+            val artists = stars.filter { it.startsWith("ar:") }.map { it.removePrefix("ar:") }.sortedBy { sortName(it) }
+            if (starredOnly && artists.isNotEmpty()) listOf(STARRED_ARTISTS to listOf<Cell>(Cell.Artists(artists))) + gs else gs
         }
     }
     if (starredOnly && groups.isEmpty()) {
-        Text("Nothing starred yet. Tap ◆ beside a track or album to star it.", style = Type.deck, modifier = Modifier.padding(18.dp))
+        Text("Nothing starred yet. Tap ◆ beside a track or album, or ☆ on an artist's page, to star it.", style = Type.deck, modifier = Modifier.padding(18.dp))
         return
     }
     val toggle: (Album) -> Unit = { al -> open = if (open == al.id) null else al.id }
@@ -242,6 +249,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             is Cell.Open -> "o:${c.album.id}"
             is Cell.AlbumTrack -> "at:${c.album.id}:${c.index}"
             is Cell.Loose -> "l:$i:${c.track.key}"
+            is Cell.Artists -> "artists"
         }
     }, state = state, alwaysHeadings = true,
         onHeading = when {
@@ -256,6 +264,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
                 if (c.albums.size == 1) Spacer(Modifier.weight(1f))
             }
             is Cell.Open -> OpenAlbum(c.album) { toggle(c.album) }
+            is Cell.Artists -> NameRow(c.names.map { it to null })
             is Cell.AlbumTrack -> Box {
                 val t = c.track
                 TrackRow(t, c.album.tracks, c.index, ui.track?.key == t.key, number = if (t.trackNo > 0) "%02d".format(t.trackNo) else "–", sub = featuring(t.artist, c.album.artist))
@@ -461,8 +470,9 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
             }
             // While adding, only your own playlists (the automatic ones fill themselves).
             val withExtra = if (pickTracks != null) tiles else tiles + extra
-            // Pinned ones first, whatever the order.
-            val ordered = withExtra.filter { it.key in pinned } + withExtra.filterNot { it.key in pinned }
+            // Pinned ones first, in the order they were pinned (the newest last), whatever the sort or filter.
+            val byKey = withExtra.associateBy { it.key }
+            val ordered = pinned.mapNotNull { byKey[it] } + withExtra.filterNot { it.key in pinned }
             if (loaded != null) LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(ordered, key = { it.key }) { t ->
                     if (pickTracks == null || pickKeys == null) PlaylistSquare(t, t.key in pinned, Modifier.width(112.dp))
@@ -552,7 +562,7 @@ private fun HomeTab(label: String, open: Boolean, dot: Boolean = false, dim: Boo
  */
 @UnstableApi
 @Composable
-fun ImportLinks(leading: @Composable () -> Unit = {}) {
+fun ImportLinks(leading: @Composable () -> Unit = {}, inline: Boolean = false) {
     val a = LocalActions.current
     val app = a.app
     val ctx = LocalContext.current
@@ -579,13 +589,16 @@ fun ImportLinks(leading: @Composable () -> Unit = {}) {
     }
 
     Column(Modifier.fillMaxWidth()) {
-    Row(verticalAlignment = Alignment.Top) {
+    val choices = listOf(
+        "Link or links" to { pasting = true },
+        "Links file (.txt)" to { txt.launch(arrayOf("text/*", "application/octet-stream")) },
+        "NewPipe backup (.zip)" to { zip.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
+    )
+    // In a pop-up (Quick settings) a menu can't open over it: the choices are buttons there.
+    if (inline) Column { choices.forEach { (label, run) -> LinkText(label, enabled = im.progress == null) { run() } } }
+    else Row(verticalAlignment = Alignment.Top) {
         leading()
-        MenuButton("Import", listOf(
-            "Link or links" to { pasting = true },
-            "Links file (.txt)" to { txt.launch(arrayOf("text/*", "application/octet-stream")) },
-            "NewPipe backup (.zip)" to { zip.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
-        ), enabled = im.progress == null)
+        MenuButton("Import", choices, enabled = im.progress == null)
     }
     im.progress?.let { Loading(it) }
     }
@@ -737,7 +750,8 @@ fun PageHeader(title: String, sub: String, tracks: List<Track>, art: Any? = null
 @Composable
 fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Library, numbered: Boolean = false, artist: String? = null, header: (LazyListScope.() -> Unit)? = null) {
     val discs = numbered && tracks.map { it.discNo }.distinct().size > 1
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         header?.invoke(this)
         itemsIndexed(tracks, key = { i, t -> "$i:${t.key}" }) { i, t ->
             Box(Modifier) {

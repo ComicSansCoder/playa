@@ -160,7 +160,8 @@ fun FilesScreen() {
         }
         if (here == null && items.isEmpty()) Text("No music folders yet. Add one in Settings.", style = Type.deck, modifier = Modifier.padding(18.dp))
         if (here != null && items.isEmpty() && busy == null) Text("Empty folder.", style = Type.deck, modifier = Modifier.padding(18.dp))
-        LazyColumn(Modifier.fillMaxSize()) {
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
             items(items, key = { it.tree + it.id }) { d ->
                 val sel = d in selected
                 Row(Modifier.fillMaxWidth().background(if (sel) P.ink.copy(alpha = 0.12f) else Color.Transparent)

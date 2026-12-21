@@ -293,8 +293,9 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
             val m = cache[f.uri]
             var title = m?.title ?: f.name.substringBeforeLast('.')
             var artist = m?.artist ?: ""
-            // Untagged files named "Artist - Title".
-            if (m?.title == null && artist.isBlank() && " - " in title) { artist = title.substringBefore(" - ").trim(); title = title.substringAfter(" - ").trim() }
+            var trackNo = m?.trackNo ?: 0
+            // Untagged files: the file's name read as well as it can be ("Artist - Album - 02 - Title").
+            if (m?.title == null) Names.fromFileName(f.name).let { (a, t, n) -> title = t; if (artist.isBlank() && a != null) artist = a; if (trackNo == 0) trackNo = n }
             val album = m?.album?.takeUnless { it.isBlank() || it == f.folder.substringAfterLast('/') }
             val albumArtist = m?.albumArtist ?: artist
             if (album != null) albumArtists.putIfAbsent("$albumArtist|$album".lowercase().hashCode().toLong() and 0xffffffffL, albumArtist.ifBlank { "Unknown artist" })
@@ -302,7 +303,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                 key = "local:${f.uri}", uri = f.uri, title = title, artist = artist.ifBlank { "Unknown artist" },
                 album = album, durationMs = m?.durationMs ?: 0, artUri = f.uri, folder = f.folder,
                 albumId = if (album == null) -(f.uri.hashCode().toLong() and 0xffffffffL) - 1 else "$albumArtist|$album".lowercase().hashCode().toLong() and 0xffffffffL,
-                year = m?.year ?: 0, addedAt = firstSeen[f.uri] ?: f.modified, trackNo = m?.trackNo ?: 0, discNo = m?.discNo ?: 0,
+                year = m?.year ?: 0, addedAt = firstSeen[f.uri] ?: f.modified, trackNo = trackNo, discNo = m?.discNo ?: 0,
             )
         }
         val albums = songs.filter { it.album != null }.groupBy { it.albumId }.map { (id, t0) ->
@@ -392,7 +393,23 @@ object Owned {
 
     private fun artist(s: String) = norm(s.replace(Regex("(?i)\\s*-\\s*topic$"), "").replace(Regex("(?i)vevo$"), ""))
 
+    /** What kind of recording a title says it is: live, remix, edit, demo… (empty for the plain studio one). */
+    fun version(title: String): Set<String> {
+        val s = title.lowercase().replace(ORIGINAL, " ")
+        return VERSION.findAll(s).map { m -> m.value.let { SAME[it] ?: it } }.toSet()
+    }
+    private val ORIGINAL = Regex("""original (mix|version)|album version|lp version|single version""")
+    private val VERSION = Regex("""\b(live|remix|rmx|mix|mixed|edit|version|acoustic|unplugged|demo|instrumental|cover|karaoke|session|rework|bootleg|dub|reprise|extended|sped up|slowed|nightcore|rehearsal|take)\b""")
+    private val SAME = mapOf("rmx" to "remix", "mixed" to "mix")
+
+    /**
+     * The file on the phone that is the same recording as online track [t], or null. Same title and
+     * artist, same version (a live take or a remix is not the studio track, and the other way round),
+     * and both lengths known and within ten seconds: a live stream, whose length isn't known, is
+     * never taken for a file.
+     */
     fun match(t: Track, byTitle: Map<String, List<Track>>): Track? {
+        if (t.durationMs <= 0) return null
         // YouTube titles are often "Artist - Song".
         val split = t.title.split(" - ", " – ", " — ", limit = 2).takeIf { it.size == 2 }
         val keys = listOfNotNull(norm(t.title), split?.get(1)?.let(::norm)).filter { it.isNotEmpty() }.distinct()
@@ -400,8 +417,8 @@ object Owned {
         for (k in keys) for (l in byTitle[k].orEmpty()) {
             val la = artist(l.artist)
             val artistOk = la.isNotEmpty() && artists.any { it == la || (la.length >= 3 && la in it) || (it.length >= 3 && it in la) }
-            val lengthOk = t.durationMs <= 0 || l.durationMs <= 0 || kotlin.math.abs(t.durationMs - l.durationMs) < 10_000
-            if (artistOk && lengthOk) return l
+            val lengthOk = l.durationMs > 0 && kotlin.math.abs(t.durationMs - l.durationMs) < 10_000
+            if (artistOk && lengthOk && version(t.title) == version(l.title)) return l
         }
         return null
     }

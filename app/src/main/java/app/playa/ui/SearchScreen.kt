@@ -235,7 +235,7 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
             }
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = state) {
+    LazyColumn(Modifier.fillMaxSize().snakeRail(state), state = state) {
         heading?.let { h -> item { Text(h, style = Type.deck, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) } }
         if (artists.isNotEmpty()) {
             item { ListHeading("Artists") }
@@ -255,11 +255,11 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
                 // Swipe adds the album to the queue (short: next, long: at the end); the cover plays it;
                 // the name opens its tracks beneath.
                 SwipeRow(listOf(
-                    SwipeAction("Play next") { tracksOf(al) { a.playNext(it) } },
-                    SwipeAction("Add to queue") { tracksOf(al) { a.enqueue(it) } },
+                    SwipeAction("Play next") { tracksOf(al) { a.playNext(it, al is AlbumHit.Online) } },
+                    SwipeAction("Add to queue") { tracksOf(al) { a.enqueue(it, al is AlbumHit.Online) } },
                 ), null) {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.tap { tracksOf(al) { if (it.isNotEmpty()) a.play(it, 0) } }) { Artwork(al.art, 46.dp) }
+                    Box(Modifier.tap { tracksOf(al) { if (it.isNotEmpty()) a.play(it, 0, al is AlbumHit.Online) } }) { Artwork(al.art, 46.dp) }
                     Row(Modifier.weight(1f).tap {
                         open = if (open == al.key) null else al.key
                         if (open == al.key) tracksOf(al) {}

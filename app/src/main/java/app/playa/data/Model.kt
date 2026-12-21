@@ -231,6 +231,8 @@ interface MusicDao {
 
     @Query("SELECT `key` FROM stars") fun starKeys(): Flow<List<String>>
     @Query("SELECT `key` FROM stars") suspend fun starKeysOnce(): List<String>
+    /** When [key] was heard, oldest first. */
+    @Query("SELECT at FROM plays WHERE trackKey = :key ORDER BY at") suspend fun playTimes(key: String): List<Long>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun star(s: List<Star>)
     @Query("DELETE FROM stars WHERE `key` IN (:keys)") suspend fun unstar(keys: List<String>)
     @Query("DELETE FROM plays") suspend fun clearPlays()
@@ -260,6 +262,9 @@ interface MusicDao {
     @Insert suspend fun insertEntries(e: List<PlaylistEntry>)
     @Query("UPDATE playlists SET name = :name, modifiedAt = :at WHERE id = :id") suspend fun rename(id: Long, name: String, at: Long = System.currentTimeMillis())
     @Query("DELETE FROM playlists WHERE id IN (:ids)") suspend fun deletePlaylists(ids: List<Long>)
+    /** Library playlists hold only files; one that's given a stream becomes an online playlist. */
+    @Query("UPDATE playlists SET online = 1 WHERE id IN (:ids)") suspend fun makeOnline(ids: List<Long>)
+    @Query("SELECT id FROM playlists WHERE name = :name LIMIT 1") suspend fun playlistNamed(name: String): Long?
     @Query("DELETE FROM playlist_entries WHERE playlistId = :id") suspend fun clearEntries(id: Long)
     @Query("SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_entries WHERE playlistId = :id") suspend fun nextPosition(id: Long): Int
 

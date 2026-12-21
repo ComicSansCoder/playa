@@ -205,7 +205,8 @@ fun SharedPage(id: Long, ui: PlayerUi) {
     val shown = if (offline) tracks.filter { a.isLocal(it) } else tracks
     val missing = l.missing.lines().filter { it.isNotBlank() }
     val partial = !l.keyed && l.service != "youtube" && l.listed >= 100
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item(key = "header") {
             val checking = id in busy
             PageHeader(l.name, "sync · " + l.line(tracks.size), shown, onPlay = { a.app.scope.launch { a.dao.playedShared(id) } },

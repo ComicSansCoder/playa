@@ -25,7 +25,8 @@ fun DownloadsScreen(ui: PlayerUi) {
     val lib by a.app.library.library.collectAsState()
     val active = list.filter { it.state in app.playa.download.Downloads.ACTIVE }
     val finished = list.filter { it.state == "done" || it.state == "failed" }.sortedByDescending { it.at }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState, contentPadding = PaddingValues(bottom = 40.dp)) {
         if (list.isEmpty()) item {
             Column(Modifier.padding(18.dp)) {
                 Text("No downloads.", style = Type.deck)

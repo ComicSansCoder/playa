@@ -236,6 +236,13 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         fix(queue); unshuffled?.let(::fix)
         invalidateState()
     }
+    /** A file became a stream: its places in the queue play the stream from now on (main thread). */
+    fun replace(oldKey: String, new: Track) {
+        if (queue.none { it.track.key == oldKey }) return
+        fun fix(l: MutableList<Entry>) = l.replaceAll { e -> if (e.track.key == oldKey) Entry(e.uid, new) else e }
+        fix(queue); unshuffled?.let(::fix)
+        invalidateState()
+    }
     /** True while an online track is being resolved or is buffering. */
     val isBuffering: Boolean get() = state == STATE_BUFFERING
 
@@ -274,7 +281,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     /** Finds the file on the phone for a stream you already own (set by the app). */
     var localFor: ((Track) -> Track?)? = null
-    private fun own(t: List<Track>) = t.map { if (it.isOnline) localFor?.invoke(it) ?: it else it }
+    private fun own(t: List<Track>, exact: Boolean = false) = if (exact) t else t.map { if (it.isOnline) localFor?.invoke(it) ?: it else it }
 
     /** Replaces everything after the current track with [tracks] (a mix). */
     fun replaceUpcoming(tracks: List<Track>) {
@@ -284,9 +291,10 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         addMediaItems(own(tracks).map { it.toItem() })
     }
 
-    fun playTracks(tracks0: List<Track>, start: Int = 0, shuffled: Boolean = false) {
+    /** [exact]: play these streams as they are, even where a file on the phone looks like the same song (an online search). */
+    fun playTracks(tracks0: List<Track>, start: Int = 0, shuffled: Boolean = false, exact: Boolean = false) {
         if (tracks0.isEmpty()) return
-        val tracks = own(tracks0)
+        val tracks = own(tracks0, exact)
         shuffleModeEnabled = false
         setMediaItems(tracks.map { it.toItem() }, start.coerceIn(tracks.indices), 0)
         if (shuffled) shuffleModeEnabled = true
@@ -305,13 +313,13 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     /** Moves a queue entry up or down by one. */
     fun nudge(i: Int, by: Int) { val j = i + by; if (i in 0 until mediaItemCount && j in 0 until mediaItemCount) moveMediaItem(i, j) }
 
-    fun playNext(tracks: List<Track>) {
-        if (mediaItemCount == 0) return playTracks(tracks)
-        addMediaItems(currentMediaItemIndex + 1, own(tracks).map { it.toItem() })
+    fun playNext(tracks: List<Track>, exact: Boolean = false) {
+        if (mediaItemCount == 0) return playTracks(tracks, exact = exact)
+        addMediaItems(currentMediaItemIndex + 1, own(tracks, exact).map { it.toItem() })
     }
 
-    fun enqueue(tracks: List<Track>) {
-        if (mediaItemCount == 0) return playTracks(tracks)
+    fun enqueue(tracks: List<Track>, exact: Boolean = false) {
+        if (mediaItemCount == 0) return playTracks(tracks, exact = exact)
         addMediaItems(own(tracks).map { it.toItem() })
     }
 

@@ -105,10 +105,17 @@ fun ArtistPage(name: String, ui: PlayerUi) {
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                Text(name, style = Type.nameBig, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(name, style = Type.nameBig, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    // ☆ / ★: starred artists lead the ★ feed on Home, and autoplay leans to them.
+                    val starred = a.artistStarred(name)
+                    Text(if (starred) "★" else "☆", style = Type.nameBig.copy(color = if (starred) P.accent else P.graphite),
+                        modifier = Modifier.tap { a.toggleArtistStar(name) }.padding(start = 10.dp, end = 4.dp))
+                }
                 Text(if (tracks.isEmpty()) "Nothing by them in your library" else (if (albums.isEmpty()) "" else "${albums.size} ${if (albums.size == 1) "album" else "albums"} · ") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"} · ${fmt(tracks.sumOf { it.durationMs })}", style = Type.meta)
                 if (tracks.isNotEmpty()) PlayShuffle(tracks)
             }
@@ -161,7 +168,8 @@ fun ReleasesPage(ui: PlayerUi) {
     val seenAtOpen = remember { a.app.settings.releaseSeen.value.split(',').toSet() }
     LaunchedEffect(all) { r.markSeen() }
     val list = remember(all, weeks) { r.recent(weeks) }
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
                 Text("New from your artists", style = Type.nameBig)

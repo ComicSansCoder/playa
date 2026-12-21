@@ -241,6 +241,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                                 is Route.AlbumPage -> AlbumPage(k.id, ui)
                                 is Route.PlaylistPage -> PlaylistPage(k.id, ui)
                                 is Route.ArtistPage -> ArtistPage(k.name, ui)
+                                is Route.TrackInfo -> TrackInfoPage(k.track, ui)
                                 is Route.AutoPlaylist -> AutoPlaylistPage(k.kind, ui)
                                 is Route.SharedPage -> SharedPage(k.id, ui)
                                 Route.BulkTag -> BulkTagScreen()
@@ -286,7 +287,19 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                     }
                 }
                 MainActivity.Shared.text?.let { t -> SharePopup(t) { MainActivity.Shared.text = null } }
+                // The welcome tour: on a first launch, or when asked for again in Settings.
+                if (!app.settings.introSeen.collectAsState().value) Intro { app.settings.setIntroSeen(true) }
                 RenamePopup()
+                StreamSwapPopup()
+                actions.confirming?.let { (text, yes, then) ->
+                    Popup({ actions.confirming = null }) {
+                        Text(text, style = Type.body)
+                        Row {
+                            LinkText(yes) { actions.confirming = null; then() }
+                            LinkText("Cancel", color = P.graphite) { actions.confirming = null }
+                        }
+                    }
+                }
                 deleting?.let { list ->
                     Popup({ deleting = null }) {
                         Text(if (list.size == 1) "DELETE THIS FILE?" else "DELETE ${list.size} FILES?", style = Type.kicker)

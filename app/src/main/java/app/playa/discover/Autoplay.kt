@@ -12,6 +12,7 @@ import app.playa.online.Online
 import app.playa.online.Source
 import app.playa.tagger.MusicBrainz
 import kotlinx.coroutines.*
+import kotlin.math.pow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -24,8 +25,11 @@ import java.util.concurrent.ConcurrentHashMap
  * Autoplay: when the queue is about to run out, Playa adds about eight more, chosen from the last
  * few tracks, and leaning towards music you don't know yet.
  *
- * 1. Seeds: the last five tracks up to the one playing, newest weighing most. A track skipped
- *    within 30 seconds counts against its artist for the rest of the session.
+ * 1. Seeds: the last eight tracks in the queue (what you queued yourself, not earlier
+ *    suggestions), newest weighing most, and songs in your library twice as much as others. A
+ *    song autoplay played that you didn't keep (not in the library) is "ignored": it isn't a seed
+ *    and is never suggested again. A track skipped within 30 seconds counts against its artist
+ *    for the rest of the session.
  * 2. Candidates, gathered at once: YouTube Music's radio for the two newest seeds (or SoundCloud
  *    and Bandcamp's related tracks for their streams); ListenBrainz's similar artists for the seed
  *    artists; those artists' songs (from your files, or
@@ -34,7 +38,8 @@ import java.util.concurrent.ConcurrentHashMap
  * 3. One entry per song across sources (a file on the phone first); nothing already queued,
  *    heard in the last two weeks, or by an artist skipped this session; no live, remix or
  *    sped-up versions unless a seed was one.
- * 4. Scored by how many sources agree, how close its artist is, and its place in the radio.
+ * 4. Scored by how many sources agree, how close its artist is, its place in the radio, and how
+ *    little it's been played (the site's own count): the less known is preferred.
  * 5. Sequenced, not just sorted: one song per artist per batch (the seed artists share one slot
  *    between them), never the same artist within three, and a share of artists new to you set by
  *    Familiar / Balanced / Discover.
@@ -148,15 +153,30 @@ class Autoplay(private val app: PlayaApp) {
     // ---------------- Choosing ----------------
 
     private suspend fun choose(q: List<Track>, cur: Int): List<Track> {
-        val seeds = q.take(cur + 1).takeLast(5).reversed()                 // newest first
+        val lib = app.library.library.value.songs
+        // Kept: files, and streams saved in playlists or starred.
+        val kept = (app.songs.value.map { songKey(named(it).first, named(it).second) } + lib.map { songKey(it.artist, it.title) }).toSet()
+        fun isKept(t: Track) = songKey(named(t).first, named(t).second) in kept || app.library.owned(t) != null
+        // Ignored: heard (autoplay played it, or you did) and never kept.
+        val ignored = dao.playedTracks().filterNot(::isKept).map { songKey(named(it).first, named(it).second) }.toSet()
+        // Seeds: the queue you made (earlier suggestions left out), newest first; the playing one always.
+        val suggested = added.value
+        val mine = q.filterIndexed { i, t -> i == cur || t.key !in suggested }
+        val curInMine = mine.indexOf(q[cur]).coerceAtLeast(0)
+        val seeds0 = mine.take(curInMine + 1).takeLast(8).reversed().filterIndexed { i, t -> i == 0 || songKey(named(t).first, named(t).second) !in ignored } +
+            mine.drop(curInMine + 1).filter(::isKept).take(3)
+        // Starred artists lead a little: as seeds, and among the songs to choose from.
+        val starredArtists = dao.starKeysOnce().filter { it.startsWith("ar:") }.map { artistKey(it.removePrefix("ar:")) }.toSet()
+        val weighted = seeds0.mapIndexed { i, t -> t to (0.85.pow(i) * (if (isKept(t)) 1.0 else 0.5) * (if (artistKey(named(t).first) in starredArtists) 1.3 else 1.0)) }.sortedByDescending { it.second }.take(5)
+        val seeds = weighted.map { it.first }
         if (seeds.isEmpty()) return emptyList()
-        val weights = listOf(1.0, 0.8, 0.6, 0.45, 0.35)
+        val weights = weighted.map { it.second }
         val lean = app.settings.autoplayLean.value
         val order = app.settings.autoplayOrder.value
-        val lib = app.library.library.value.songs
         val known = (lib.map { artistKey(it.artist) } + dao.playedArtists().map(::artistKey)).toSet()
         val seedArtists = seeds.map { artistKey(named(it).first) }.toSet()
-        val recent = dao.recentTracks(System.currentTimeMillis() - 14 * 86_400_000L).map { songKey(it.artist, it.title) }.toSet()
+        // Kept songs heard in the last two weeks wait a while; ignored ones never come back.
+        val recent = dao.recentTracks(System.currentTimeMillis() - 14 * 86_400_000L).map { songKey(it.artist, it.title) }.toSet() + ignored
         val queued = q.map { songKey(it.artist, it.title) }.toSet()
         val variantsOk = seeds.any { VARIANT.containsMatchIn(it.title) }
 
@@ -201,7 +221,7 @@ class Autoplay(private val app: PlayaApp) {
         }.onEach { c ->
             c.novel = artistKey(c.artist) !in known
             c.seedArtist = artistKey(c.artist) in seedArtists
-            c.score = 0.4 * (c.sources.size.coerceAtMost(3) / 3.0) + 0.3 * c.sim + 0.2 * c.radio + 0.1 * c.match + Math.random() * 0.05
+            c.score = 0.3 * (c.sources.size.coerceAtMost(3) / 3.0) + 0.25 * c.sim + 0.15 * c.radio + 0.05 * c.match + 0.25 * obscurity(c.track) + (if (artistKey(c.artist) in starredArtists) 0.1 else 0.0) + Math.random() * 0.05
         }
 
         val chosen = if (order == "YouTube Music") radioOrder(cands, q) else sequence(cands, q, lean)
@@ -212,6 +232,15 @@ class Autoplay(private val app: PlayaApp) {
         }
         // Songs that came without a stream (Last.fm, ListenBrainz): found on YouTube Music now.
         return chosen.mapNotNull { c -> c.track?.let { app.library.owned(it) ?: it } ?: resolve(c) }.distinctBy { it.key }
+    }
+
+    /**
+     * 1 for a song few have played, 0 for a hit: from the play count the site showed (a thousand
+     * plays or fewer counts as fully obscure, a hundred million as not at all); 0.5 when unknown.
+     */
+    private fun obscurity(t: Track?): Double {
+        val v = t?.let { Online.views[it.key] } ?: return 0.5
+        return (1.0 - (kotlin.math.log10(v.toDouble().coerceAtLeast(1.0)) - 3.0) / 5.0).coerceIn(0.0, 1.0)
     }
 
     /** The radio's own order: same filters, one song per artist. */
@@ -337,14 +366,8 @@ class Autoplay(private val app: PlayaApp) {
          * "Artist - Song" under someone else's channel ("SomeChannel: Chet Baker - Almost Blue"):
          * the artist is read from the title then, and the title is the rest.
          */
-        fun named(t: Track): Pair<String, String> {
-            val title = t.title.replace(DECOR, "").trim()
-            if (!t.isOnline || TOPIC.containsMatchIn(t.artist)) return cleanArtist(t.artist) to title
-            val parts = title.split(" - ", " – ", " — ", limit = 2)
-            if (parts.size < 2 || parts[0].isBlank() || parts[1].isBlank()) return cleanArtist(t.artist) to title
-            val lead = parts[0].trim(); val rest = parts[1].trim()
-            return lead to rest
-        }
+        fun named(t: Track): Pair<String, String> =
+            if (!t.isOnline) cleanArtist(t.artist) to t.title.replace(DECOR, "").trim() else app.playa.data.Names.stream(t)
         private val TOPIC = Regex("(?i)\\s*-\\s*topic$|vevo$")
         private val DECOR = Regex("""(?i)\s*[(\[][^)\]]*(official|video|audio|lyric|visuali[sz]er|hd|hq|4k)[^)\]]*[)\]]""")
         private val VARIANT = Regex("""(?i)\b(live|remix|sped up|slowed|nightcore|karaoke|instrumental|cover|8d)\b""")

@@ -55,7 +55,8 @@ fun StatsScreen(ui: PlayerUi) {
     val lib by a.app.library.library.collectAsState()
     val history by dao.history(100).collectAsState(emptyList())
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState).padding(horizontal = 18.dp), state = listState) {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Stat("This week", hours(week), Modifier.weight(1f))

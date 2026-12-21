@@ -82,6 +82,7 @@ fun SortControls(sort: String, down: Boolean, options: List<String>, onSort: (St
 fun PlaylistPage(id: Long, ui: PlayerUi) {
     val a = LocalActions.current
     val lists by a.dao.playlists().collectAsState(emptyList())
+    DisposableEffect(id) { a.pagePlaylist = id; onDispose { if (a.pagePlaylist == id) a.pagePlaylist = null } }
     val summary = lists.firstOrNull { it.id == id } ?: return
     val stored by a.dao.playlistTracks(id).collectAsState(emptyList())
     val scope = rememberCoroutineScope()
@@ -106,20 +107,23 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     }, sort, down)
     val shown = idx.map { order[it] }
     // Dragging moves rows in the full list, so only when every row is showing in its own order.
-    val canEdit = sort == "Custom" && !down && q.isEmpty() && shown.size == order.size
-    if (!canEdit && editing) editing = false
+    val canDrag = sort == "Custom" && !down && q.isEmpty() && shown.size == order.size
+    // Edit: rename it, and (in its own order) drag tracks; the new name is kept when Done is tapped.
+    var nameEdit by remember(id, editing) { mutableStateOf(summary.name) }
+    fun finishEdit() { editing = false; val n = nameEdit.trim(); if (n.isNotEmpty() && n != summary.name) scope.launch { a.dao.rename(id, n) } }
     var dragging by remember { mutableIntStateOf(-1) }
     var offset by remember { mutableFloatStateOf(0f) }
     var rowH by remember { mutableIntStateOf(1) }
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item(key = "header") {
             PageHeader(summary.name, (if (summary.online) "online playlist · " else "library playlist · ") + trackStreamCount(localCount, streamCount, offline), shown,
                 mark = { Mark(!summary.online, "pl:$id", canStar = true) }, onPlay = { scope.launch { a.dao.played(id) } },
                 artContent = { PlaylistArt("pl:$id", summary.name, if (summary.online) "online" else "library", Modifier.fillMaxSize()) }) {
                 SortControls(sort, down, PLAYLIST_TRACK_SORTS, { sort = it; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }) { down = !down }
                 Spacer(Modifier.weight(1f))
-                if (canEdit) LinkText(if (editing) "Done" else "Edit", color = if (editing) P.accent else P.graphite) { editing = !editing }
+                LinkText(if (editing) "Done" else "Edit", color = if (editing) P.accent else P.graphite) { if (editing) finishEdit() else editing = true }
                 val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsState().value
                 MoreButton(listOfNotNull(
                     (if (autoDl) "Stop downloading new tracks" else "Download new tracks") to {
@@ -131,14 +135,19 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                     "New art" to { a.app.settings.newArt("pl:$id") },
                 ), tint = P.graphite)
             }
+            if (editing) Column(Modifier.padding(horizontal = 18.dp)) {
+                Text("Name", style = Type.meta)
+                Field(nameEdit, { nameEdit = it }, "Name", onSubmit = { finishEdit() })
+                if (!canDrag) Text("To drag tracks into a new order, choose Sort: Custom ↑ and clear the search.", style = Type.meta)
+            }
             if (order.size > 8 || q.isNotEmpty()) Box(Modifier.padding(horizontal = 18.dp)) { Field(query, { query = it }, "Search this playlist") }
         }
         itemsIndexed(shown, key = { i, t -> "$i:${t.key}" }) { i, t ->
             val index by rememberUpdatedState(i)
-            val lifted = editing && i == dragging
+            val lifted = editing && canDrag && i == dragging
             Box(Modifier.zIndex(if (lifted) 1f else 0f).graphicsLayer { if (lifted) translationY = offset }
                 .onSizeChanged { rowH = it.height.coerceAtLeast(1) }.background(if (lifted) P.lifted else Color.Transparent)) {
-                TrackRow(t, shown, i, ui.track?.key == t.key, RowPlace.InPlaylist(id, idx[i]), trailing = if (!editing) null else ({
+                TrackRow(t, shown, i, ui.track?.key == t.key, RowPlace.InPlaylist(id, idx[i]), trailing = if (!editing || !canDrag) null else ({
                     Box(Modifier.size(width = 44.dp, height = 46.dp).pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = { dragging = index; offset = 0f; haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },

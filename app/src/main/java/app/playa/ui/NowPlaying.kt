@@ -3,6 +3,7 @@ package app.playa.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -215,8 +216,9 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 }
             }
             Column(Modifier.weight(1f).tap(onOpen).padding(start = 12.dp)) {
-                Text(t.title, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(seekPreview?.let { "${fmt(it)} / ${fmt(ui.durationMs)}" } ?: t.artist, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // Too long for the bar: it scrolls slowly instead of ending in "…".
+                Text(app.playa.data.Names.shown(t).second, style = Type.name, maxLines = 1, modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2000, velocity = 24.dp))
+                Text(seekPreview?.let { "${fmt(it)} / ${fmt(ui.durationMs)}" } ?: app.playa.data.Names.shown(t).first, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             PlusButton(trackOptions(a, t, full = false), size = 44.dp, iconSize = 26.dp, starred = a.starred(t), sign = librarySign(a, t))
         }
@@ -287,6 +289,8 @@ private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit
     val key = a.starKey(t)
     if (saved || key in a.stars) add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) })
     if (t.isOnline) add("Copy link" to { a.copyLink(t) })
+    if (full) add("Track info" to { a.nav.stack.clear(); a.nav.push(Route.TrackInfo(t)) })
+    if (local) add("Replace with stream" to { a.replaceWithStream(listOf(t)) })
     if (!local && saved) add("Rename" to { a.renaming = t })
     if (full) {
         add("Play again next" to { a.playNext(listOf(t)) })
@@ -358,7 +362,8 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     }
     fun openAlbum(t: Track) {
         val id = a.localOf(t).albumId
-        if (a.app.library.library.value.albums.none { it.id == id }) return a.snack("This album isn't on the phone")
+        // Not on the phone: what's known about it online.
+        if (a.app.library.library.value.albums.none { it.id == id }) { sheet.hide(); a.nav.stack.clear(); a.nav.push(Route.TrackInfo(t)); return }
         sheet.hide(); a.nav.stack.clear(); a.nav.push(Route.AlbumPage(id))
     }
     val t = ui.track
@@ -412,11 +417,13 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
             }
             Column(Modifier.padding(horizontal = 18.dp)) {
                 Spacer(Modifier.height(12.dp))
-                Text(t?.title ?: "", style = Type.nameBig, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                // Tap the title for the track and its album.
+                Text(t?.let { app.playa.data.Names.shown(it).second } ?: "", style = Type.nameBig, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.tap { t?.let { sheet.hide(); a.nav.stack.clear(); a.nav.push(Route.TrackInfo(it)) } })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         // Tap the artist for their tracks on the phone, the album for its page.
-                        Text(t?.artist ?: "", style = Type.name.copy(color = P.accent), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Text(t?.let { app.playa.data.Names.shown(it).first } ?: "", style = Type.name.copy(color = P.accent), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.tap { t?.let { openArtist(it) } })
                         Text(t?.album ?: if (t?.isOnline == true) "streaming" else "", style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.tap { t?.let { openAlbum(it) } })
@@ -573,7 +580,7 @@ private fun QueueList(ui: PlayerUi) {
                     })
             }
     }
-    LazyColumn(Modifier.fillMaxSize()
+    LazyColumn(Modifier.fillMaxSize().snakeRail(state)
         .onGloballyPositioned { box = it.boundsInWindow() }
         .pointerInput(Unit) {
             awaitPointerEventScope {

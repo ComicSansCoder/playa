@@ -133,6 +133,7 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                     "Rename" to { renaming = true },
                     (if ("pl:$id" in pinned) "Unpin" else "Pin to the front") to { a.app.settings.setPinned("pl:$id", "pl:$id" !in pinned) },
                     "New art" to { a.app.settings.newArt("pl:$id") },
+                    "Delete playlist" to { a.deletePlaylists(listOf(id)) },
                 ), tint = P.graphite)
             }
             if (editing) Column(Modifier.padding(horizontal = 18.dp)) {

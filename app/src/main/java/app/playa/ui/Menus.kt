@@ -74,17 +74,11 @@ fun selectionItems(): List<Pair<String, () -> Unit>> {
             add("New art" to { a.selection.clear(); a.app.settings.newArt(lists) })
         }
         if (playlists.isNotEmpty() && playlists.size == picks.size) add((if (playlists.size == 1) "Delete playlist" else "Delete playlists") to {
-            a.selection.clear()
-            a.confirm(if (playlists.size == 1) "Delete this playlist? Its songs stay in your library." else "Delete ${playlists.size} playlists? Their songs stay in your library.", "Delete") {
-                scope.launch { a.dao.deletePlaylists(playlists); a.snack(if (playlists.size == 1) "Playlist deleted" else "${playlists.size} playlists deleted") }
-            }
+            a.selection.clear(); a.deletePlaylists(playlists)
         })
         // Songs picked on a playlist's own page: the playlist itself can go too.
         a.pagePlaylist?.takeIf { id -> rows.isNotEmpty() && rows.all { it.inPlaylist == id } }?.let { id -> add("Delete this playlist" to {
-            a.selection.clear()
-            a.confirm("Delete this whole playlist? Its songs stay in your library.", "Delete") {
-                a.app.scope.launch { a.dao.deletePlaylists(listOf(id)); a.snack("Playlist deleted") }; if (a.nav.top == Route.PlaylistPage(id)) a.nav.pop()
-            }
+            a.selection.clear(); a.deletePlaylists(listOf(id))
         }) }
     }
 }

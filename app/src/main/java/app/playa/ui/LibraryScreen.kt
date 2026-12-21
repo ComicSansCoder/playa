@@ -420,10 +420,9 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
             }.padding(horizontal = 6.dp, vertical = 10.dp))
         }
     }
-    Column(Modifier.fillMaxWidth()) {
-        // At the bottom the tabs (with sort and ★) still sit above the row they open.
-        if (bottom) Rule()
-        header()
+    // At the bottom the tabs (with sort and ★) stay on the bottom edge, and the row they open
+    // unfolds above them, so they don't move when a tab opens or closes.
+    val body: @Composable () -> Unit = {
         im.progress?.let { Loading(it, Modifier.padding(horizontal = 18.dp)) }
         if (shelfOpen) {
             val sorted = remember(lists, sort) {
@@ -495,7 +494,10 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
             if (pickTracks != null) PickingBar(pickTracks) { a.addToPlaylist = null }
         }
         if (sharedOpen) SharedRow()
-        if (!bottom) Rule()
+    }
+    Column(Modifier.fillMaxWidth()) {
+        if (bottom) { Rule(); body(); header() }
+        else { header(); body(); Rule() }
     }
     if (importing) SharedImportPopup { importing = false }
     creating?.let { online ->

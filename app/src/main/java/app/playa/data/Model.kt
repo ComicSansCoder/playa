@@ -261,6 +261,7 @@ interface MusicDao {
     @Insert suspend fun insertPlaylist(p: Playlist): Long
     @Insert suspend fun insertEntries(e: List<PlaylistEntry>)
     @Query("UPDATE playlists SET name = :name, modifiedAt = :at WHERE id = :id") suspend fun rename(id: Long, name: String, at: Long = System.currentTimeMillis())
+    /** Deletes playlists. Streams that no other playlist holds leave the library with them (stars and history stay); files stay. */
     @Query("DELETE FROM playlists WHERE id IN (:ids)") suspend fun deletePlaylists(ids: List<Long>)
     /** Library playlists hold only files; one that's given a stream becomes an online playlist. */
     @Query("UPDATE playlists SET online = 1 WHERE id IN (:ids)") suspend fun makeOnline(ids: List<Long>)

@@ -356,6 +356,19 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         snack(when (n) { 0 -> "Already downloading"; 1 -> "Downloading"; else -> "Downloading $n" })
     }
 
+    /** Asks, then deletes playlists (their songs stay). Runs on the app's scope: the menu that asked is gone by then. */
+    fun deletePlaylists(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        confirm((if (ids.size == 1) "Delete this playlist?" else "Delete ${ids.size} playlists?") + " Files stay; streams that no other playlist has leave your library.", "Delete") {
+            ids.forEach { if (nav.top == Route.PlaylistPage(it)) nav.pop() }
+            app.scope.launch {
+                dao.deletePlaylists(ids)
+                app.settings.setPinned(ids.map { "pl:$it" }, false)
+                snack(if (ids.size == 1) "Playlist deleted" else "${ids.size} playlists deleted")
+            }
+        }
+    }
+
     suspend fun removeFromPlaylist(id: Long, positions: List<Int>) {
         val keys = dao.playlistTracksOnce(id).map { it.key }
         val left = keys.toMutableList()

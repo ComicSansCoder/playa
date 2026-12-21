@@ -57,6 +57,8 @@ fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Mo
     val lively = Idle.lively
     val strength = androidx.compose.animation.core.animateFloatAsState(if (lively) 1f else 0f, tween(if (lively) 350 else 1600), label = "sheen")
     val sheen = holo && strength.value > 0f
+    // With Tilt, the sensor stays on while Playa is in front even after the sheen fades, so picking the phone up brings it back.
+    if (holo && motion == "Tilt" && Idle.resumed) rememberTilt()
     Box(modifier.then(if (sheen) Modifier.holographic(foil, motion, lively) { strength.value } else Modifier)) {
         if (grad) Box(Modifier.fillMaxSize().background(gradient(seed)))
         else {
@@ -217,6 +219,7 @@ private object Tilt : SensorEventListener {
 
     fun start(ctx: Context) {
         if (users++ > 0) return
+        past.clear(); pastAt.clear()
         val app = ctx.applicationContext
         worker.execute {
             if (on) return@execute
@@ -230,17 +233,26 @@ private object Tilt : SensorEventListener {
         worker.execute { if (users == 0 && on) { sm?.unregisterListener(this); on = false } }
     }
 
+    /** The sheen trails the phone by this much. */
+    private const val LAG_NS = 1_500_000_000L
+    // Recent readings (time, x, y), oldest first, played back [LAG_NS] late.
+    private val past = ArrayDeque<FloatArray>(); private val pastAt = ArrayDeque<Long>()
+    // Where the phone was when it last counted as moved.
+    private var wx = 0f; private var wy = 0f
+
     override fun onSensorChanged(e: SensorEvent) {
         // Smooth it a little so the sheen glides instead of jittering.
         val nx = (-e.values[0] / 6f).coerceIn(-1f, 1f)
         val ny = ((e.values[1] - 6f) / 4f).coerceIn(-1f, 1f)   // held at a reading angle is the middle
         sx += (nx - sx) * 0.25f; sy += (ny - sy) * 0.25f
+        // A real turn of the phone (not resting-hand drift) wakes the sheens like a touch, at once.
+        if (kotlin.math.abs(sx - wx) > 0.02f || kotlin.math.abs(sy - wy) > 0.02f) { wx = sx; wy = sy; Idle.touched() }
+        past.addLast(floatArrayOf(sx, sy)); pastAt.addLast(e.timestamp)
+        var due: FloatArray? = null
+        while (pastAt.isNotEmpty() && e.timestamp - pastAt.first() >= LAG_NS) { due = past.removeFirst(); pastAt.removeFirst() }
+        val (dx, dy) = due ?: return
         // A phone lying still still reads a little noise: only redraw for a change that shows.
-        if (kotlin.math.abs(sx - x) > 0.004f || kotlin.math.abs(sy - y) > 0.004f) {
-            // A real turn of the phone (not resting-hand drift) keeps the sheens awake like a touch.
-            if (kotlin.math.abs(sx - x) > 0.02f || kotlin.math.abs(sy - y) > 0.02f) Idle.touched()
-            x = sx; y = sy
-        }
+        if (kotlin.math.abs(dx - x) > 0.004f || kotlin.math.abs(dy - y) > 0.004f) { x = dx; y = dy }
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 }

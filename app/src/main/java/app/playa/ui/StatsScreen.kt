@@ -54,6 +54,7 @@ fun StatsScreen(ui: PlayerUi) {
     val topAlbums by dao.topAlbums(since, 8).collectAsState(emptyList())
     val lib by a.app.library.library.collectAsState()
     val history by dao.history(100).collectAsState(emptyList())
+    val deleted by a.app.trash.items.collectAsState()
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().snakeRail(listState).padding(horizontal = 18.dp), state = listState) {
@@ -109,10 +110,24 @@ fun StatsScreen(ui: PlayerUi) {
         }
         item { Kicker("History") }
         var lastDay = ""
-        history.forEachIndexed { i, h ->
-            val z = Instant.ofEpochMilli(h.at).atZone(ZoneId.systemDefault())
+        // Listens and deleted playlists, newest first; a deleted playlist can be put back from here.
+        val events: List<Pair<Long, Any>> = (history.mapIndexed { i, h -> h.at to (i to h) } + deleted.map { it.at to it }).sortedByDescending { it.first }
+        events.forEachIndexed { n, (at, e) ->
+            val z = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
             val day = z.format(DAY)
-            if (day != lastDay) { lastDay = day; stickyHeader(key = "d:$day:$i") { ListHeading(day) } }
+            if (day != lastDay) { lastDay = day; stickyHeader(key = "d:$day:$n") { ListHeading(day) } }
+            if (e is app.playa.data.DeletedPlaylist) item(key = "x:${e.at}:${e.playlist.id}") {
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(z.format(TIME), style = Type.meta, modifier = Modifier.width(52.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Deleted playlist", style = Type.nameSmall, maxLines = 1)
+                        Text(e.playlist.name, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(if (e.keys.size == 1) "1 track" else "${e.keys.size} tracks", style = Type.meta)
+                    }
+                    LinkText("Undo", color = P.accent) { a.restorePlaylist(e) }
+                }
+            }
+            @Suppress("UNCHECKED_CAST") val (i, h) = (e as? Pair<Int, app.playa.data.HistoryRow>) ?: return@forEachIndexed
             item(key = "h:${h.playId}:${h.at}") {
                 // Right to left takes this one listen out of the history (and the stats); Undo puts it back.
                 SwipeRow(emptyList(), SwipeAction("Delete from history") {

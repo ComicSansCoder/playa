@@ -177,6 +177,12 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
         val new = if (on) old + ids.filter { it !in old } else old.filter { it !in ids }
         p[kPinnedOrder] = new.joinToString("\n"); p[kPinned] = new.toSet()
     }
+    /** Pins [id] back at [index] in the pinned order (a deleted playlist coming back). */
+    fun pinAt(id: String, index: Int) = change { p ->
+        val old = pinOrder(p).filter { it != id }
+        val new = old.toMutableList().apply { add(index.coerceIn(0, size), id) }
+        p[kPinnedOrder] = new.joinToString("\n"); p[kPinned] = new.toSet()
+    }
     /** Put in front of the name of every playlist you make or import ("" = none). */
     val playlistPrefix = pref(kPrefix, "")
     fun setPlaylistPrefix(v: String) = set(kPrefix, v)

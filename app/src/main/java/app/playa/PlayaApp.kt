@@ -39,6 +39,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     lateinit var appleImport: app.playa.importer.AppleMusicImport; private set
     /** The user's own Spotify / Apple Music keys, encrypted. */
     val secrets by lazy { app.playa.data.Secrets(this) }
+    /** Deleted playlists, for Undo in History. */
+    val trash by lazy { app.playa.data.PlaylistTrash(filesDir) }
     /** Shared playlists: mirrored from Spotify, Apple Music or YouTube. */
     val shared by lazy { app.playa.importer.SharedSync(this, db.dao(), library, secrets, scope) }
     lateinit var musicBrainz: MusicBrainz; private set
@@ -126,10 +128,10 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
 
     /**
      * The library's songs: the files, and (if Settings say so, and not offline only) the streams
-     * saved in playlists that aren't on the phone as files.
+     * saved in playlists or starred that aren't on the phone as files.
      */
     val songs: kotlinx.coroutines.flow.StateFlow<List<app.playa.data.Track>> by lazy {
-        kotlinx.coroutines.flow.combine(library.library, db.dao().playlistStreams(), settings.libraryStreams, settings.offlineOnly) { lib, saved, on, off ->
+        kotlinx.coroutines.flow.combine(library.library, db.dao().libraryStreams(), settings.libraryStreams, settings.offlineOnly) { lib, saved, on, off ->
             if (!on || off) lib.songs else lib.songs + saved.filter { library.owned(it) == null }.distinctBy { it.key }
         }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
     }

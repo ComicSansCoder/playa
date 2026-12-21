@@ -225,6 +225,9 @@ interface MusicDao {
     /** Every stream saved in any playlist, for search. */
     @Query("SELECT DISTINCT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE t.`key` LIKE 'web:%'")
     fun playlistStreams(): Flow<List<Track>>
+    /** The library's streams: those saved in any playlist, and starred ones (they stay after their playlist is deleted). */
+    @Query("SELECT t.* FROM tracks t WHERE t.`key` LIKE 'web:%' AND (t.`key` IN (SELECT trackKey FROM playlist_entries) OR ('t:' || t.`key`) IN (SELECT `key` FROM stars))")
+    fun libraryStreams(): Flow<List<Track>>
 
     @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = :id ORDER BY e.position")
     suspend fun playlistTracksOnce(id: Long): List<Track>
@@ -261,8 +264,15 @@ interface MusicDao {
     @Insert suspend fun insertPlaylist(p: Playlist): Long
     @Insert suspend fun insertEntries(e: List<PlaylistEntry>)
     @Query("UPDATE playlists SET name = :name, modifiedAt = :at WHERE id = :id") suspend fun rename(id: Long, name: String, at: Long = System.currentTimeMillis())
-    /** Deletes playlists. Streams that no other playlist holds leave the library with them (stars and history stay); files stay. */
+    /** Deletes playlists. Files stay, and so do starred streams; other streams that no playlist holds leave the library. */
     @Query("DELETE FROM playlists WHERE id IN (:ids)") suspend fun deletePlaylists(ids: List<Long>)
+    @Query("SELECT * FROM playlists WHERE id IN (:ids)") suspend fun playlistsById(ids: List<Long>): List<Playlist>
+    /** Puts a deleted playlist back as it was, under its old id (ids aren't reused, so it's free). */
+    @Transaction
+    suspend fun restorePlaylist(p: Playlist, keys: List<String>) {
+        insertPlaylist(p)
+        insertEntries(keys.mapIndexed { i, k -> PlaylistEntry(p.id, i, k) })
+    }
     /** Library playlists hold only files; one that's given a stream becomes an online playlist. */
     @Query("UPDATE playlists SET online = 1 WHERE id IN (:ids)") suspend fun makeOnline(ids: List<Long>)
     @Query("SELECT id FROM playlists WHERE name = :name LIMIT 1") suspend fun playlistNamed(name: String): Long?

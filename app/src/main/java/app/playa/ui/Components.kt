@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import app.playa.PlayaApp
 import app.playa.data.Track
+import app.playa.data.DeletedPlaylist
 import app.playa.data.Owned
 import app.playa.discover.Release
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -359,13 +360,30 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
     /** Asks, then deletes playlists (their songs stay). Runs on the app's scope: the menu that asked is gone by then. */
     fun deletePlaylists(ids: List<Long>) {
         if (ids.isEmpty()) return
-        confirm((if (ids.size == 1) "Delete this playlist?" else "Delete ${ids.size} playlists?") + " Files stay; streams that no other playlist has leave your library.", "Delete") {
+        confirm((if (ids.size == 1) "Delete this playlist?" else "Delete ${ids.size} playlists?") + " Files and starred songs stay in your library; other streams that no playlist has leave it.", "Delete") {
             ids.forEach { if (nav.top == Route.PlaylistPage(it)) nav.pop() }
             app.scope.launch {
+                // Kept whole first, so History (and the Undo here) can put them back.
+                val now = System.currentTimeMillis()
+                val pins = app.settings.pinned.value
+                val gone = dao.playlistsById(ids).map { DeletedPlaylist(now, it, dao.orderedKeys(it.id), pins.indexOf("pl:${it.id}")) }
+                app.trash.add(gone)
                 dao.deletePlaylists(ids)
                 app.settings.setPinned(ids.map { "pl:$it" }, false)
-                snack(if (ids.size == 1) "Playlist deleted" else "${ids.size} playlists deleted")
+                undoable(if (ids.size == 1) "Playlist deleted" else "${ids.size} playlists deleted") { gone.forEach { restorePlaylist(it) } }
             }
+        }
+    }
+
+    /** Puts a deleted playlist back: its tracks, its place among the pins, its art and settings (they go by its id). */
+    fun restorePlaylist(d: DeletedPlaylist) {
+        app.scope.launch {
+            if (dao.playlistsById(listOf(d.playlist.id)).isEmpty()) {
+                dao.restorePlaylist(d.playlist, d.keys)
+                if (d.pinnedAt >= 0) app.settings.pinAt("pl:${d.playlist.id}", d.pinnedAt)
+            }
+            app.trash.remove(d.at, d.playlist.id)
+            snack("${d.playlist.name} is back")
         }
     }
 

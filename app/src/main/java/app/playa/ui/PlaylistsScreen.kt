@@ -97,13 +97,14 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     LaunchedEffect(stored) { order.clear(); order.addAll(stored) }
     val offline by a.app.settings.offlineOnly.collectAsState()
     val pinned by a.app.settings.pinned.collectAsState()
-    val localCount = order.count { a.isLocal(it) }
+    // Offline only, a cached stream shows like a file; the rest are hidden.
+    val localCount = order.count { if (offline) a.app.cache.offline(it) else a.isLocal(it) }
     val streamCount = order.size - localCount
     // Positions in the stored order, sorted for display (removing a row needs its stored position).
     val q = query.trim().lowercase()
     val idx = sortedIndices(order, order.indices.filter { i ->
         val t = order[i]
-        (!offline || a.isLocal(t)) && (q.isEmpty() || listOfNotNull(t.title, t.artist, t.album).any { q in it.lowercase() })
+        (!offline || a.app.cache.offline(t)) && (q.isEmpty() || listOfNotNull(t.title, t.artist, t.album).any { q in it.lowercase() })
     }, sort, down)
     val shown = idx.map { order[it] }
     // Dragging moves rows in the full list, so only when every row is showing in its own order.
@@ -180,7 +181,7 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
     val a = LocalActions.current
     val lib by a.app.library.library.collectAsState()
     val most by a.dao.mostPlayed(50).collectAsState(emptyList())
-    val songs by a.app.songs.collectAsState()
+    val starred by a.app.starred.collectAsState()
     val weekAgo = remember { System.currentTimeMillis() - 7L * 24 * 3600_000 }
     val folder = kind.removePrefix("folder:").takeIf { kind.startsWith("folder:") }
     val tracks = when {
@@ -188,7 +189,7 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
         // From the library's status line: what arrived in the last seven days, newest first.
         kind == "new" -> lib.songs.filter { it.addedAt >= weekAgo }.sortedByDescending { it.addedAt }
         folder != null -> inFolder(lib.songs, folder)
-        else -> songs.filter { "t:${it.key}" in a.stars }
+        else -> starred
     }
     val name = autoName(kind)
     var sort by rememberSaveable(kind) { mutableStateOf(if (kind == "new") "Added" else "Custom") }

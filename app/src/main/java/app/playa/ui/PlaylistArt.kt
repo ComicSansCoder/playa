@@ -49,7 +49,7 @@ fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Mo
     val colours by s.holoColours.collectAsState()
     val bumps by s.artSeeds.collectAsState()
     val offline by s.offlineOnly.collectAsState()
-    val seed = key.hashCode().toLong() * 31 + name.hashCode() + (bumps[key] ?: 0) * 7919L
+    val seed = artSeed(key, name, bumps)
     val holo = effect == "Holographic" && !(offline && kind == "online")
     val grad = style == "Gradient"
     val foil = remember(seed, grad, colours) { ArtCache.foil(seed, grad, colours == "Cover") }
@@ -81,6 +81,27 @@ private object ArtCache {
         return foils.get(k) ?: Foil.make(seed, gradient, fromCover).also { foils.put(k, it) }
     }
 }
+
+/**
+ * A list's picture as a plain bitmap, [px] square, for the home-screen widget: the same picture
+ * as [PlaylistArt] draws, without its sheen.
+ */
+fun staticArt(s: app.playa.data.Settings, key: String, name: String, kind: String, px: Int): android.graphics.Bitmap {
+    val seed = artSeed(key, name, s.artSeeds.value)
+    if (s.artStyle(kind).value != "Gradient") return android.graphics.Bitmap.createScaledBitmap(Dither.generated(seed), px, px, false)
+    val (a, b) = gradientColours(seed)
+    val flip = java.util.Random(seed).let { it.nextFloat(); it.nextFloat(); it.nextBoolean() }
+    val out = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
+    val n = px.toFloat()
+    val paint = android.graphics.Paint().apply {
+        shader = if (flip) android.graphics.LinearGradient(0f, 0f, n, n, a.toArgb(), b.toArgb(), android.graphics.Shader.TileMode.CLAMP)
+            else android.graphics.LinearGradient(n, 0f, 0f, n, b.toArgb(), a.toArgb(), android.graphics.Shader.TileMode.CLAMP)
+    }
+    android.graphics.Canvas(out).drawRect(0f, 0f, n, n, paint)
+    return out
+}
+
+private fun artSeed(key: String, name: String, bumps: Map<String, Int>) = key.hashCode().toLong() * 31 + name.hashCode() + (bumps[key] ?: 0) * 7919L
 
 /** The gradient's two colours (also what "Cover" sheen colours are taken from). */
 private fun gradientColours(seed: Long): Pair<Color, Color> {

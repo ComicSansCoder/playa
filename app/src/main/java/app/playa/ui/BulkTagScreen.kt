@@ -11,6 +11,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import app.playa.tagger.Proposal
+import app.playa.tagger.taggingLine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -66,9 +67,15 @@ fun BulkTagScreen() {
             // A few at a time.
             val gate = kotlinx.coroutines.sync.Semaphore(4)
             var n = 0
-            b.progress = "Writing 1 of ${todo.size}"
+            // Album by album, saying how much of each album is there.
+            val albums = todo.filter { it.albumTracks > 0 }.groupBy { it.tags?.mbReleaseId }
+            fun line(p: Proposal) = albums[p.tags?.mbReleaseId]?.takeIf { p.albumTracks > 0 }?.let { taggingLine(p.tags?.album.orEmpty(), it.size, p.albumTracks) } ?: "Tagging ${p.tags?.title ?: p.track.title}"
+            fun say(p: Proposal) { b.progress = line(p) + if (todo.size > 1) "\n$n of ${todo.size} files saved" else "" }
+            todo.firstOrNull()?.let(::say)
             val log = kotlinx.coroutines.coroutineScope {
-                todo.map { p -> async { gate.withPermit { app.autoTagger.apply(p, covers && !offline) }.also { n++; b.progress = "Wrote $n of ${todo.size}: ${p.track.title}" } } }.awaitAll()
+                (albums.values.flatten() + todo.filter { it.albumTracks == 0 }).map { p -> async {
+                    gate.withPermit { say(p); app.autoTagger.apply(p, covers && !offline) }.also { n++; say(p) }
+                } }.awaitAll()
             }
             app.settings.logAutoTag(log)
             b.log = log; b.stage = "done"

@@ -87,7 +87,7 @@ class PlayaWidget : AppWidgetProvider() {
             v.setOnClickPendingIntent(R.id.w_prev, key(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
             v.setOnClickPendingIntent(R.id.w_play, key(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
             v.setOnClickPendingIntent(R.id.w_next, key(ctx, KeyEvent.KEYCODE_MEDIA_NEXT))
-            val open = Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_NOW_PLAYING, true)
+            val open = Intent(ctx, MainActivity::class.java).putExtra(app.playa.Incoming.NOW_PLAYING, true)
             v.setOnClickPendingIntent(R.id.w_root, PendingIntent.getActivity(ctx, 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             mgr.updateAppWidget(ids, v)
         }

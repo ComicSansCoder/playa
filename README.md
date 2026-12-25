@@ -43,10 +43,22 @@ it with OkHttp through NetGate a few megabytes at a time. Each stream gets an un
 nothing else is served. HLS streams (rare) still go to libVLC directly.
 
 ## Using it
-- **Offline only** (Settings) blocks every network request; the Search tab disappears.
-- **Sharing to Playa**: share a Spotify, Apple Music or YouTube playlist link to Playa and choose
-  **Sync** (kept as it is on the site, in the Sync tab on Home, checked when opened) or **Import**
-  (a copy of your own). Other links can be imported as a playlist.
+- **Offline only** (Settings) blocks every network request; the Search tab disappears. Cached
+  streams still show and play.
+- **Links from other apps**: YouTube, YouTube Music, SoundCloud and Bandcamp links to a track, album
+  or playlist open in Playa to play now, queue, star or add to a playlist. Share the link to Playa,
+  or (Settings → Online → *Open links from other apps*) have them open there by themselves.
+- **Sharing playlists to Playa**: a Spotify, Apple Music or YouTube playlist link can be kept as it
+  is on the site (**Sync**, in the Sync tab on Home, checked when opened) or copied as your own.
+- **Music player for the phone**: apps that ask Android to play a song by name can use Playa: it
+  plays from your library if it's there, else from YouTube Music. Audio files opened in a file
+  manager play in it too. (Pixel's Now Playing only connects to a fixed list of services.)
+- **Cache for streams** (Settings → Online): keeps the streams you play, up to the size you choose
+  (1 GB unless changed). On Wi-Fi it also fetches the next 15 in the queue, the 10 latest played, 25
+  latest starred, 25 most played and 25 latest added. Cached songs need no connection.
+- **Widgets**: what's playing, and your playlists with the PLAYLISTS and SYNC tabs (tap a list to
+  open it, ▶ to play it).
+- **Order**: the library sorts A–Z, by release year, or by the artists you played last.
 - **Quick settings** (the sliders button left of search): offline, Light / Dark / Night, streams in
   the library, and Import, Equaliser and Sleep timer. Night light draws everything in the warm
   light of a 1,000 K lamp (adjustable), always on, or on a routine (Settings → Look).
@@ -80,6 +92,7 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
 - **Replace with stream**: on a downloaded song (+ in Now Playing, or ⋮ after selecting): Playa finds
   the same recording on YouTube Music, shows it, and on Replace deletes the file and keeps the stream
   in its place in playlists, stars and history.
+- **Star any song**, in search results too: a stream needn't be in a playlist first. It shows in Starred tracks.
 - **Star an artist**: ☆ on their page. Starred artists lead the ★ view on Home, and autoplay leans to them.
 - **Autoplay** prefers less-played songs, follows what you keep in your library, and never brings back
   a song it played that you didn't keep.

@@ -48,14 +48,21 @@ fun selectionItems(): List<Pair<String, () -> Unit>> {
         add("Play next" to run { a.playNext(it) })
         add("Add to queue" to run { a.enqueue(it) })
         // One way in for both: the playlists open, where a stream can also be downloaded.
-        val outside = picks.any { it.starKey == null && it.playlistId == null }
+        val outside = picks.any { it.outside || (it.starKey == null && it.playlistId == null) }
         add((if (outside) "Add to library" else "Add to playlist") to run { a.addToPlaylist = it })
         val stars = picks.mapNotNull { it.starKey }
         if (stars.isNotEmpty()) {
             if (stars.all { it in a.stars }) add("Unstar" to { a.selection.clear(); a.setStar(stars, false) })
-            else add("Star" to { a.selection.clear(); a.setStar(stars, true) })
+            else add("Star" to {
+                a.selection.clear()
+                // On the app's scope: this menu is gone once nothing is selected.
+                a.app.scope.launch {
+                    a.dao.keepTracks(picks.filter { it.stream }.flatMap { it.tracks() }.filter { it.isOnline })
+                    a.setStar(stars, true)
+                }
+            })
         }
-        if (picks.size == 1 && picks[0].stream && picks[0].starKey != null) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
+        if (picks.size == 1 && picks[0].stream && !picks[0].outside) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
         // Files on the phone: songs (not streams) and albums. Playlists and other lists can hold streams.
         fun onPhone(p: Pick) = (p.starKey?.startsWith("t:") == true && !p.stream) || p.starKey?.startsWith("al:") == true
         val anyFiles = picks.any(::onPhone); val allFiles = picks.all(::onPhone)

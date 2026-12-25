@@ -23,7 +23,7 @@ import kotlin.math.sqrt
  * Local files are decoded on the phone. SoundCloud supplies its own waveform. Other streams are
  * decoded from the stream (one extra download) when the setting allows it.
  */
-class Waveforms(private val ctx: Context, private val streams: () -> Boolean) {
+class Waveforms(private val ctx: Context, private val cached: (Track) -> android.os.ParcelFileDescriptor?, private val streams: () -> Boolean) {
     private val dir = File(ctx.cacheDir, "waves").apply { mkdirs() }
     private val memory = object : LinkedHashMap<String, FloatArray>(32, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, FloatArray>) = size > 32
@@ -44,6 +44,8 @@ class Waveforms(private val ctx: Context, private val streams: () -> Boolean) {
 
     private suspend fun make(t: Track): FloatArray? {
         if (!t.isOnline) return decode(online = false) { it.setDataSource(ctx, Uri.parse(t.uri), null) }
+        // A cached stream is decoded like a file: nothing to download.
+        cached(t)?.use { fd -> decode(online = false) { it.setDataSource(fd.fileDescriptor) } }?.let { return it }
         if (NetGate.offline) return null
         if (t.uri.contains("soundcloud.com")) soundcloud(t.uri)?.let { return it }
         if (!streams()) return null

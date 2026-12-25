@@ -23,7 +23,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         setMediaNotificationProvider(androidx.media3.session.DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(app.playa.R.drawable.ic_clef) })
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra(app.playa.Incoming.NOW_PLAYING, true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val app = PlayaApp.get(this)
         session = MediaLibrarySession.Builder(this, app.player, SessionGuard(AutoLibrary(app)))

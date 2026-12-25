@@ -3,6 +3,7 @@ package app.playa
 import android.Manifest
 import android.content.ComponentName
 import android.os.Bundle
+import androidx.lifecycle.withResumed
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -46,8 +47,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.playa.playback.PlaybackService
 import app.playa.ui.*
-import app.playa.discover.Releases
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -60,9 +61,8 @@ class MainActivity : ComponentActivity() {
         val black = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = black, navigationBarStyle = black)
         val app = PlayaApp.get(this)
-        takeShare(intent)
-        setContent { Root(app, openNowPlaying = intent?.getBooleanExtra(EXTRA_NOW_PLAYING, false) == true,
-            openReleases = intent?.getBooleanExtra(Releases.EXTRA_RELEASES, false) == true) }
+        Incoming.take(intent)
+        setContent { Root(app) }
     }
 
     override fun onStart() {
@@ -70,18 +70,7 @@ class MainActivity : ComponentActivity() {
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
     }
 
-    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); takeShare(intent) }
-
-    /** A link shared to Playa from another app; the root asks what to do with it. */
-    private fun takeShare(i: android.content.Intent?) {
-        if (i?.action != android.content.Intent.ACTION_SEND) return
-        val text = i.getStringExtra(android.content.Intent.EXTRA_TEXT)?.take(100_000) ?: return
-        if (text.isNotBlank()) Shared.text = text
-        i.action = null   // not again when the activity is recreated
-    }
-
-    /** What was shared, waiting for an answer. */
-    object Shared { var text by mutableStateOf<String?>(null) }
+    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); Incoming.take(intent) }
 
     // Sheens and other endless animations stop while Playa isn't in front (see Idle).
     override fun onResume() { super.onResume(); Idle.resumed = true }
@@ -92,7 +81,6 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    companion object { const val EXTRA_NOW_PLAYING = "now_playing" }
 }
 
 /** Short names for the selection bar's buttons. */
@@ -103,7 +91,7 @@ private val SECTIONS = listOf("Library", "Downloads", "Files", "History & Stats"
 
 @UnstableApi
 @Composable
-private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean = false) {
+private fun Root(app: PlayaApp) {
     val ui = rememberPlayerUi(app.player)
     val nav = remember { Nav() }
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -132,7 +120,47 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
     val searching = nav.top == Route.Search
     val sheetScope = rememberCoroutineScope()
     val sheet = remember { Sheet(sheetScope) }
-    LaunchedEffect(Unit) { if (openNowPlaying) sheet.pos.snapTo(0f); if (openReleases) nav.push(Route.Releases) }
+    // What other apps, the widgets and the notifications asked for. A link stays until it's answered (see the pop-up).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Incoming.ask) {
+        val ask = Incoming.ask ?: return@LaunchedEffect
+        if (ask is Ask.Link) return@LaunchedEffect
+        // Only the screen in front answers: one that's closing would take the request with it.
+        lifecycle.withResumed {}
+        if (Incoming.ask !== ask) return@LaunchedEffect
+        Incoming.ask = null
+        // On the app's scope: clearing the request above ends this effect.
+        app.scope.launch {
+            suspend fun showPlaying() { if (app.player.currentTrack != null) sheet.pos.snapTo(0f) }
+            when (ask) {
+                is Ask.Search -> if (ask.play) {
+                    if (ask.query.text.isNotBlank()) message = "Finding ${ask.query.text}…"
+                    val why = app.requests.play(ask.query)
+                    if (why != null) message = why else showPlaying()
+                } else {
+                    SearchState.reset(); SearchState.query = ask.query.text; SearchState.asked = true
+                    sheet.pos.snapTo(1f); if (nav.top != Route.Search) nav.push(Route.Search)
+                }
+                is Ask.AudioFile -> { val why = app.requests.open(ask.uri); if (why != null) message = why else showPlaying() }
+                is Ask.OpenList -> {
+                    val (kind, id) = ask.key.split(':', limit = 2)
+                    // A widget can be a moment behind.
+                    val gone = when (kind) {
+                        "pl" -> app.db.dao().playlists().first().none { it.id == id.toLong() }
+                        "sh" -> app.db.dao().sharedListsOnce().none { it.id == id.toLong() }
+                        else -> false
+                    }
+                    if (gone) { message = "That playlist was deleted"; return@launch }
+                    val route = when (kind) { "pl" -> Route.PlaylistPage(id.toLong()); "sh" -> Route.SharedPage(id.toLong()); else -> Route.AutoPlaylist(id) }
+                    sheet.pos.snapTo(1f); app.settings.setLastSection("Library"); nav.stack.clear(); nav.push(route)
+                    if (ask.play) actions.playList(ask.key)
+                }
+                Ask.NowPlaying -> showPlaying()
+                Ask.NewReleases -> { sheet.pos.snapTo(1f); if (nav.top != Route.Releases) nav.push(Route.Releases) }
+                is Ask.Link -> {}
+            }
+        }
+    }
     val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); nav.stack.clear() } }
     var selMenu by remember { mutableStateOf(false) }
     var quick by remember { mutableStateOf(false) }
@@ -256,13 +284,14 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                             }
                           }
                         }
-                        // While adding to playlists the row is at the bottom, so messages show at the top.
                         // Quick settings: over the top of the page, not hiding it.
                         androidx.compose.animation.AnimatedVisibility(quick, Modifier.align(Alignment.TopCenter),
                             enter = androidx.compose.animation.expandVertically(Motion.enter(200)), exit = androidx.compose.animation.shrinkVertically(Motion.exit(150))) {
                             QuickPanel { quick = false }
                         }
-                        if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(if (actions.addToPlaylist != null) Alignment.TopCenter else Alignment.BottomCenter)) { message = null; undo = null }
+                        // With the tabs at the bottom (or the playlists open there, adding to them), messages show at the top.
+                        val tabsAt by app.settings.homeTabsAt.collectAsState()
+                        if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(if (tabsAt == "Bottom" || actions.addToPlaylist != null) Alignment.TopCenter else Alignment.BottomCenter)) { message = null; undo = null }
                         SectionMenuPanel(menu, if (searching) null else section, Modifier.padding(start = 12.dp))
                     }
                     if (nav.top != null || section != "Library" || searching) PickShelf()
@@ -286,7 +315,7 @@ private fun Root(app: PlayaApp, openNowPlaying: Boolean, openReleases: Boolean =
                         MessageBar(message, undo, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 48.dp)) { message = null; undo = null }
                     }
                 }
-                MainActivity.Shared.text?.let { t -> SharePopup(t) { MainActivity.Shared.text = null } }
+                (Incoming.ask as? Ask.Link)?.let { l -> LinkPopup(l.text) { Incoming.ask = null } }
                 // The welcome tour: on a first launch, or when asked for again in Settings.
                 if (!app.settings.introSeen.collectAsState().value) Intro { app.settings.setIntroSeen(true) }
                 RenamePopup()
@@ -337,7 +366,7 @@ private fun Searching(style: androidx.compose.ui.text.TextStyle) {
     Text(dots, style = style, maxLines = 1)
 }
 
-/** Messages rise from the bottom edge and leave on their own. */
+/** A message at the edge it is put on; it leaves on its own. */
 @Composable
 private fun MessageBar(message: String?, undo: (() -> Unit)?, modifier: Modifier, dismiss: () -> Unit) {
     var last by remember { mutableStateOf("") }

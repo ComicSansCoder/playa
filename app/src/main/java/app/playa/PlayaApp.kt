@@ -1,5 +1,6 @@
 package app.playa
 
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.first
 import android.app.Application
@@ -67,13 +68,19 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         untaggedCount.value = songs.count { tagged["${it.uri}@${it.addedAt}"] == false }
     }
 
+    /** Streams kept on the phone (see Settings → Online). */
+    val cache by lazy { app.playa.playback.StreamCache(this, scope) }
+
+    /** Songs and files other apps ask Playa to play. */
+    val requests by lazy { Requests(this) }
+
     /** A message for the screen, from work done in the background (shown once). */
     val notice = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     /** Streams in playlists that are now on the phone as files are replaced by the files. Returns how many. */
     private suspend fun replaceOwnedStreams(): Int {
         val dao = db.dao()
-        val pairs = dao.playlistStreams().first().mapNotNull { s -> library.owned(s)?.let { s to it } }
+        val pairs = dao.libraryStreams().first().mapNotNull { s -> library.owned(s)?.let { s to it } }
         pairs.forEach { (s, f) -> dao.replaceStream(s.key, f) }
         return pairs.size
     }
@@ -109,7 +116,13 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
             app.playa.widget.PlayaWidget.follow(this, it)
             // Streams you already own play from the file.
             it.localFor = { t -> library.owned(t) }
-            it.allowLocal = { u -> library.allowed(u) }
+            it.cache = cache
+            it.addListener(object : androidx.media3.common.Player.Listener {
+                override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                    if (events.containsAny(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED, androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION)) cache.queueChanged()
+                }
+            })
+            it.allowLocal = { u -> library.allowed(u) || requests.allowed(u) }
             val interruptions = app.playa.playback.Interruptions(this, it).also { i -> i.start() }
             settings.pauseForOthers.onEach { on -> interruptions.setFocus(on) }.launchIn(scope)
             settings.replayGain.onEach { m -> it.setReplayGain(m) }.launchIn(scope)
@@ -126,14 +139,36 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     /** Adds more when the queue runs out (see the ∞ line under the queue). */
     val autoplay by lazy { app.playa.discover.Autoplay(this).also { it.start() } }
 
+    /** With Offline only on, what's in the cache (it can still play); null while it's off. */
+    private val cachedOnly by lazy {
+        kotlinx.coroutines.flow.combine(settings.offlineOnly, cache.state) { off, c -> if (off) c.names else null }
+            .stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, if (settings.offlineOnly.value) emptySet() else null)
+    }
+
     /**
      * The library's songs: the files, and (if Settings say so, and not offline only) the streams
-     * saved in playlists or starred that aren't on the phone as files.
+     * saved in playlists or starred that aren't on the phone as files; offline only, just the cached ones.
      */
     val songs: kotlinx.coroutines.flow.StateFlow<List<app.playa.data.Track>> by lazy {
-        kotlinx.coroutines.flow.combine(library.library, db.dao().libraryStreams(), settings.libraryStreams, settings.offlineOnly) { lib, saved, on, off ->
-            if (!on || off) lib.songs else lib.songs + saved.filter { library.owned(it) == null }.distinctBy { it.key }
-        }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
+        kotlinx.coroutines.flow.combine(library.library, db.dao().libraryStreams(), settings.libraryStreams, cachedOnly) { lib, saved, on, only ->
+            if (!on) lib.songs else lib.songs + saved.filter { library.owned(it) == null && (only == null || cache.has(it)) }.distinctBy { it.key }
+        }.flowOn(Dispatchers.Default)   // matching streams with files takes a while the first time
+            .stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
+    }
+
+    /** When each track was last heard, for the library's "Played" order (null until read). */
+    val lastHeard: kotlinx.coroutines.flow.StateFlow<List<app.playa.data.Heard>?> by lazy {
+        db.dao().lastHeard().stateIn(scope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(60_000), null)
+    }
+
+    /** Starred tracks: the files, and every starred stream (offline only, the cached ones), whether or not streams are listed in the library. */
+    val starred: kotlinx.coroutines.flow.StateFlow<List<app.playa.data.Track>> by lazy {
+        kotlinx.coroutines.flow.combine(library.library, db.dao().starredStreams(), db.dao().starKeys(), cachedOnly) { lib, streams, keys, only ->
+            val stars = keys.toHashSet()
+            // A stream that's on the phone too shows once, as the file, if that's starred as well.
+            lib.songs.filter { "t:${it.key}" in stars } + streams.filter { s -> (only == null || cache.has(s)) && library.owned(s)?.let { "t:${it.key}" in stars } != true }
+        }.flowOn(Dispatchers.Default)   // matching streams with files takes a while the first time
+            .stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
     }
 
     override fun onCreate() {
@@ -156,7 +191,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         tagWriter = TagWriter(this)
         network = app.playa.online.NetworkWatch(this)
         downloads = app.playa.download.Downloads(this, scope, settings, tagWriter, network) { library.refresh() }
-        autoTagger = app.playa.tagger.AutoTagger(musicBrainz, tagWriter, db.dao(), { settings.namingScript.value }, { settings.libraryFolder.value }, ::fileChanged)
+        autoTagger = app.playa.tagger.AutoTagger(musicBrainz, tagWriter, db.dao(), { settings.namingScript.value }, { settings.libraryFolder.value }, ::fileChanged) { notice.value = it }
         library.onFresh = { fresh ->
             // New files that are songs saved as streams take the streams' place in playlists.
             val n = replaceOwnedStreams()
@@ -185,13 +220,16 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
                 .filter { it.length > 1 && !it.equals("Unknown artist", true) }.distinctBy { it.lowercase() })
         }
         autoDownloads()
+        cache.start()
         scope.launch { autoplay }
         if (BuildConfig.DEBUG) { debugAutoBrowse(); debugStalls() }
+        app.playa.widget.ListsWidget.follow(this)
+        starred   // read from the start: Android Auto and the widget may ask for it before any screen does
         // Every launch looks for new files (and tags them, if that's on).
         library.refresh()
         lyrics = app.playa.lyrics.LyricsFinder(this, tagWriter)
         // Stream waveforms cost a download each: with Wi-Fi only on, only on Wi-Fi.
-        waveforms = app.playa.playback.Waveforms(this) { settings.streamWaveforms.value && (!settings.wifiOnly.value || network.unmetered.value) }
+        waveforms = app.playa.playback.Waveforms(this, cache::open) { settings.streamWaveforms.value && (!settings.wifiOnly.value || network.unmetered.value) }
     }
 
     /**

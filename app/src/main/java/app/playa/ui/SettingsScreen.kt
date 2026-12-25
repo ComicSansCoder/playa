@@ -108,7 +108,7 @@ fun SettingsScreen() {
                 RescanLink()
             }
             Toggle("Streams in library", s.libraryStreams.collectAsState().value) { s.setLibraryStreams(it) }
-            Choice("Order", s.homeSort, listOf("A–Z", "Released")) { s.setHomeSort(it) }
+            Choice("Order", s.homeSort, HOME_SORTS) { s.setHomeSort(it) }
             Choice("Tabs", s.homeTabsAt, listOf("Top", "Bottom")) { s.setHomeTabsAt(it) }
             Toggle("Playlists row open", s.playlistsOpen.collectAsState().value) { s.setPlaylistsOpen(it) }
             Choice("Edge scroll", s.railSide, listOf("Right", "Left")) { s.setRailSide(it) }
@@ -167,10 +167,12 @@ fun SettingsScreen() {
 
         Section("Online", "Offline, search, downloads, Sync keys, import") {
             Toggle("Offline only", s.offlineOnly.collectAsState().value) { s.setOffline(it) }
+            OpenLinksRow()
             Choice("Search starts on", s.searchSource, app.playa.online.Source.entries.map { it.label }) { s.setSearchSource(it) }
             Choice("Download with", s.addVia, listOf("Ask", "Playa", "Seeker")) { s.setAddVia(it) }
             Choice("Format", s.downloadFormat, listOf("M4A", "Best")) { s.setDownloadFormat(it) }
             Toggle("Wi-Fi only", s.wifiOnly.collectAsState().value) { s.setWifiOnly(it) }
+            CacheRow()
             Text("Sync keys", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
             SharedKeys()
             Text("Autoplay keys", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
@@ -501,6 +503,48 @@ private fun HistoryLinks() {
                 if (what == "search") { a.app.settings.clearSearchHistory(); a.snack("Cleared") }
                 else scope.launch { a.dao.clearPlays(); a.snack("Cleared") }
             }
+        }
+    }
+}
+
+/** Whether YouTube, SoundCloud and Bandcamp links open in Playa, and the way to Android's own switch for it. */
+@Composable
+private fun OpenLinksRow() {
+    val ctx = LocalContext.current
+    // Asked again each time Playa comes back to the front: the switch is in Android's settings.
+    val on = remember(Idle.resumed) {
+        runCatching {
+            val s = ctx.getSystemService(android.content.pm.verify.domain.DomainVerificationManager::class.java).getDomainVerificationUserState(ctx.packageName)!!
+            s.isLinkHandlingAllowed && s.hostToStateMap.values.any { it != android.content.pm.verify.domain.DomainVerificationUserState.DOMAIN_STATE_NONE }
+        }.getOrDefault(false)
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Open links from other apps", style = Type.body, modifier = Modifier.weight(1f))
+        MenuLikeButton(if (on) "On" else "Set up") {
+            runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName))) }
+        }
+    }
+    if (!on) Text("YouTube, SoundCloud and Bandcamp links: in Android's page, tap Add link and tick them all. If the site's own app still opens, turn off Open supported links for that app.", style = Type.meta)
+}
+
+private val CACHE_SIZES = listOf(0, 256, 512, 1024, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768)
+
+/** How much room streams kept on the phone may take, what they take now, and emptying it. */
+@UnstableApi
+@Composable
+private fun CacheRow() {
+    val a = LocalActions.current
+    val s = a.app.settings
+    val mb by s.cacheMb.collectAsState()
+    val now by a.app.cache.state.collectAsState()
+    fun size(m: Int) = when { m == 0 -> "Off"; m < 1024 -> "$m MB"; else -> "${m / 1024} GB" }
+    WheelSetting("Cache for streams", mb, if (mb in CACHE_SIZES) CACHE_SIZES else (CACHE_SIZES + mb).sorted(), ::size) { s.setCacheMb(it) }
+    if (mb > 0) {
+        Text("Up to this size, keeps the streams you play. On Wi-Fi it also gets ready what's next in the queue and your latest played, latest starred, most played and latest added. Cached songs play without a connection.", style = Type.meta)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text((if (now.names.size == 1) "1 song" else "${now.names.size} songs") + " · " + (if (now.bytes < 1L shl 30) "${now.bytes shr 20} MB" else "%.1f GB".format(now.bytes / (1L shl 30).toDouble())),
+                style = Type.meta.copy(color = P.ink), modifier = Modifier.weight(1f))
+            if (now.names.isNotEmpty()) LinkText("Empty", color = P.graphite) { a.app.scope.launch(kotlinx.coroutines.Dispatchers.IO) { a.app.cache.clear() } }
         }
     }
 }

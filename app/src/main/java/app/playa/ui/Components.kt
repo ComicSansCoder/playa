@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import app.playa.PlayaApp
+import app.playa.Requests
 import app.playa.data.Track
 import app.playa.data.DeletedPlaylist
 import app.playa.data.Owned
@@ -116,6 +117,8 @@ data class Pick(
     val starKey: String? = null,
     /** A stream not on the phone (it can be downloaded, not deleted). */
     val stream: Boolean = false,
+    /** A stream that isn't in the library (not in any playlist, not starred). */
+    val outside: Boolean = false,
     /** For a playlist tile ("pl:12", "auto:most", "auto:folder:…"): what Pin and New art act on. */
     val listKey: String? = null,
 )
@@ -233,7 +236,16 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
 @UnstableApi
 class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val undoable: (String, () -> Unit) -> Unit = { m, _ -> snack(m) }) {
     val selection = Selection()
-    var addToPlaylist by mutableStateOf<List<Track>?>(null)
+    private var adding by mutableStateOf<List<Track>?>(null)
+    /** Tracks being added to playlists (the PLAYLISTS row is open for them). */
+    var addToPlaylist: List<Track>?
+        get() = adding
+        set(v) {
+            val keep = v?.filterNot(::passing)
+            if (v != null && keep.isNullOrEmpty()) snack("Add its folder in Settings to keep this file") else adding = keep
+        }
+    /** A file opened from another app: Playa can only read it for now. */
+    private fun passing(t: Track) = t.key.startsWith(Requests.OPENED)
     /** Streams are listed in the library (Settings), so they can be starred and renamed; kept current by the root. */
     var streamsInLibrary by mutableStateOf(false)
     /** A stream being renamed (see the root). */
@@ -275,12 +287,35 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
         snack(if (t.size == 1) "Added to queue" else "${t.size} tracks added to queue")
     }
 
-    /** Stars or unstars [keys]; only things on the phone can be starred. */
+    /** Plays a list by its key ("pl:12", "sh:3", "auto:starred"), from the playlists widget. */
+    fun playList(key: String) {
+        app.scope.launch {
+            val id = key.substringAfter(':').toLongOrNull() ?: 0L
+            val t = when {
+                key.startsWith("pl:") -> dao.playlistTracksOnce(id).also { dao.played(id) }
+                key.startsWith("sh:") -> dao.sharedTracksOnce(id).also { dao.playedShared(id) }
+                key == "auto:most" -> dao.mostPlayedOnce(50)
+                else -> app.starred.value
+            }.map(::localOf).filter { !app.settings.offlineOnly.value || app.cache.offline(it) }
+            if (t.isEmpty()) snack("Nothing in it to play") else player.playTracks(t)
+        }
+    }
+
+    /** Stars or unstars [keys] (albums, playlists, tracks already known). */
     fun setStar(keys: List<String>, on: Boolean) {
         if (keys.isEmpty()) return
         app.scope.launch { if (on) dao.star(keys.map { Star(it) }) else dao.unstar(keys) }
     }
     fun toggleStar(key: String) = setStar(listOf(key), key !in stars)
+    /** Stars or unstars a track under [key]. A stream needn't be in a playlist first: its star puts it in Starred tracks. */
+    fun toggleStar(t: Track, key: String = starKey(t)) {
+        if (key in stars) return setStar(listOf(key), false)
+        if (passing(t)) return snack("Add its folder in Settings to keep this file")
+        val self = if (key == "t:${t.key}") t else localOf(t)
+        val outside = self.isOnline && !inLibrary(self)
+        app.scope.launch { dao.starTracks(listOf(self)) }
+        if (outside) snack("In Starred tracks")
+    }
     /** Artists are starred by name ("ar:Burial"), whatever the case they're written in. */
     fun artistStarred(name: String) = stars.any { it.equals("ar:$name", ignoreCase = true) }
     fun toggleArtistStar(name: String) {
@@ -546,16 +581,16 @@ sealed interface RowPlace {
 fun mark(local: Boolean, starred: Boolean) = when { starred -> "★"; local -> "◆"; else -> "◇" }
 
 /**
- * The ◇ / ◆ / ★ beside a row. On things that are on the phone it's a button: tap to star or unstar.
+ * The ◇ / ◆ / ★ beside a row. A button on tracks (files and streams), albums and your playlists: tap to star or unstar.
  */
 @Composable
-fun Mark(local: Boolean, starKey: String?, modifier: Modifier = Modifier, canStar: Boolean = local, tint: Color? = null) {
+fun Mark(local: Boolean, starKey: String?, modifier: Modifier = Modifier, canStar: Boolean = local, tint: Color? = null, onStar: (() -> Unit)? = null) {
     val a = LocalActions.current
     val haptic = LocalHapticFeedback.current
     val on = starKey != null && starKey in a.stars
     val canStar = canStar && starKey != null
     Box(modifier.size(width = 34.dp, height = 40.dp)
-        .then(if (canStar) Modifier.tap { haptic.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn); a.toggleStar(starKey!!) } else Modifier),
+        .then(if (canStar) Modifier.tap { haptic.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn); onStar?.invoke() ?: a.toggleStar(starKey!!) } else Modifier),
         contentAlignment = Alignment.Center) {
         Text(mark(local, on), style = Type.name.copy(color = tint ?: if (on) P.accent else P.graphite, fontSize = 15.sp))
     }
@@ -617,10 +652,9 @@ fun TrackRow(
     // An online search shows the site's own tracks: a file that looks like one doesn't stand in for it.
     val exact = place == RowPlace.Search
     val local = if (exact) !t.isOnline else a.isLocal(t)
-    // Streams can be starred too once they're in the library.
     val saved = local || t.key in a.savedStreams
-    val starKey = (if (exact) "t:${t.key}" else a.starKey(t)).takeIf { saved || it in a.stars }
-    val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local)
+    val starKey = if (exact) "t:${t.key}" else a.starKey(t)
+    val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local, outside = !saved && inPlaylist == null)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
     val short by a.app.settings.swipeShort.collectAsState()
@@ -664,7 +698,7 @@ fun TrackRow(
                 val sub = if (sub == t.artist) shArtist else sub
                 if (sub != null) Text(sub, style = Type.nameSmall.copy(color = subColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Mark(local, starKey, canStar = starKey != null, tint = if (inverted) P.paper else if (queued && starKey?.let { it in a.stars } != true) subColor else null)
+            Mark(local, starKey, canStar = true, tint = if (inverted) P.paper else if (queued && starKey !in a.stars) subColor else null) { a.toggleStar(t, starKey) }
             Text(if (t.durationMs > 0) fmt(t.durationMs) else "", style = Type.nameSmall.copy(color = subColor), textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 44.dp))
             trailing?.invoke()
         }

@@ -62,6 +62,8 @@ fun TaggerScreen(tracks: List<Track>) {
     var recMatches by remember { mutableStateOf<List<RecordingMatch>>(emptyList()) }
     var relMatches by remember { mutableStateOf<List<ReleaseMatch>>(emptyList()) }
     var chosen by remember { mutableStateOf<String?>(null) }
+    /** Tracks on the chosen release (0: none chosen). */
+    var releaseTotal by remember { mutableIntStateOf(0) }
     var writeCover by remember { mutableStateOf(true) }
     var rename by remember { mutableStateOf(true) }
     var finished by remember { mutableStateOf(false) }
@@ -73,7 +75,7 @@ fun TaggerScreen(tracks: List<Track>) {
     fun search() {
         val r = rows ?: return
         looking?.cancel()
-        err = null; busy = "Searching MusicBrainz"; chosen = null
+        err = null; busy = "Searching MusicBrainz"; chosen = null; releaseTotal = 0
         looking = scope.launch {
             try {
                 if (albumMode) relMatches = app.musicBrainz.searchReleases(qAlbum, qArtist, r.size)
@@ -110,11 +112,13 @@ fun TaggerScreen(tracks: List<Track>) {
     fun pickRelease(m: ReleaseMatch) {
         val r = rows ?: return
         looking?.cancel()
+        releaseTotal = 0
         chosen = m.id; busy = "Loading tracklist"; err = null
         if (writeCover) app.musicBrainz.prepareCover(coverOf(m))
         looking = scope.launch {
             try {
                 val rel = app.musicBrainz.releaseTracks(m.id)
+                releaseTotal = rel.size
                 val pairs = r.indices.flatMap { f -> rel.indices.map { t -> Triple(f, t, score(r[f], rel[t])) } }.sortedByDescending { it.third }
                 val usedF = mutableSetOf<Int>(); val usedT = mutableSetOf<Int>()
                 r.forEach { it.include = false; it.confidence = 0f; it.tags = it.info.tags }
@@ -161,6 +165,8 @@ fun TaggerScreen(tracks: List<Track>) {
     fun save() { if (rows.orEmpty().any { it.include }) write() }
 
     val r = rows
+    // "Tagging 24/25 tracks from …": the album's length from the chosen release, or from the tags themselves.
+    fun albumLine(on: List<FileRow>) = taggingLine(on.firstOrNull()?.tags?.album.orEmpty(), on.size, if (releaseTotal > 0) releaseTotal else tracksOn(on.map { it.tags }).takeIf { it >= on.size } ?: 0)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
         item {
             Text(if (albumMode) "Tag ${tracks.size} files as one album" else tracks.first().title, style = if (albumMode) Type.headline else Type.nameBig)
@@ -172,7 +178,11 @@ fun TaggerScreen(tracks: List<Track>) {
 
         if (finished) {
             val mine = r.filter { it.include }
-            item { Kicker(if (mine.any { it.result == null }) "Saving" else "Done") }
+            val left = mine.count { it.result == null }
+            item {
+                Kicker(if (left > 0) "Saving" else "Done")
+                if (albumMode) Text(albumLine(mine).let { if (left > 0) it else it.replaceFirst("Tagging", "Tagged") } + if (left in 1 until mine.size) " · ${mine.size - left} done" else "", style = Type.body)
+            }
             items(mine) { row ->
                 if (row.result == null) Loading(row.tags.title)
                 else Column(Modifier.padding(vertical = 6.dp)) {
@@ -212,6 +222,7 @@ fun TaggerScreen(tracks: List<Track>) {
 
         item { Kicker("Will write") }
         if (albumMode) {
+            item { Text(albumLine(r.filter { it.include }), style = Type.body.copy(color = P.accent)) }
             item { AlbumFields(r) }
             items(r) { row ->
                 Row(Modifier.fillMaxWidth().tap { row.include = !row.include }, verticalAlignment = Alignment.CenterVertically) {

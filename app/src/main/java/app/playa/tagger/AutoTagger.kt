@@ -18,7 +18,20 @@ import kotlin.math.abs
  * What tagging a file would do: the tags MusicBrainz suggests ([tags], null if nothing was found),
  * whether the match is near certain, and where the naming script would put the file.
  */
-data class Proposal(val track: Track, val old: TagSet, val tags: TagSet?, val certain: Boolean, val note: String, val target: String?)
+data class Proposal(val track: Track, val old: TagSet, val tags: TagSet?, val certain: Boolean, val note: String, val target: String?,
+    /** Tracks on the release this matched as an album (0: matched as a single track). */
+    val albumTracks: Int = 0)
+
+/** "Tagging 24/25 tracks from Kind of Blue": how many of an album's tracks are being tagged, of how many it has (0: not known). */
+fun taggingLine(album: String, have: Int, of: Int): String =
+    "Tagging " + (if (of > 0) "$have/$of" else "$have") + (if ((if (of > 0) of else have) == 1) " track" else " tracks") + (if (album.isBlank()) "" else " from $album")
+
+/** An album's length from its tags alone: every disc's track total, if each is known (else 0). */
+fun tracksOn(tags: List<TagSet>): Int {
+    val byDisc = tags.groupBy { it.disc ?: 1 }.mapValues { (_, t) -> t.firstNotNullOfOrNull { it.trackTotal } ?: return 0 }
+    val discs = tags.firstNotNullOfOrNull { it.discTotal } ?: 1
+    return if (byDisc.size >= discs) byDisc.values.sum() else 0
+}
 
 /**
  * Matches files with MusicBrainz. Used two ways:
@@ -39,6 +52,8 @@ class AutoTagger(
     private val folder: () -> String,
     /** Told of each file written: its old address and its new one. */
     private val onWritten: (String, String) -> Unit = { _, _ -> },
+    /** Told what automatic tagging is on, album by album. */
+    private val onAlbum: (String) -> Unit = {},
 ) {
     private class File(val track: Track, val tags: TagSet)
 
@@ -85,7 +100,12 @@ class AutoTagger(
     suspend fun run(fresh: List<Track>): List<String> {
         val files = untagged(fresh.filter { it.uri !in writer.written })
         if (files.isEmpty()) return emptyList()
-        return propose(files, lenient = false).map { p ->
+        val found = propose(files, lenient = false)
+        val albums = found.filter { it.certain && it.albumTracks > 0 }.groupBy { it.tags?.mbReleaseId }
+        val told = HashSet<String?>()
+        return found.map { p ->
+            val id = p.tags?.mbReleaseId
+            albums[id]?.takeIf { p.certain && p.albumTracks > 0 && told.add(id) }?.let { onAlbum(taggingLine(p.tags?.album.orEmpty(), it.size, p.albumTracks)) }
             if (p.certain && p.tags != null) apply(p, true) else "?  ${p.track.artist} – ${p.track.title}: ${p.note}, left as is"
         }
     }
@@ -123,6 +143,7 @@ class AutoTagger(
             .take(5).sortedBy { it.date.ifBlank { "9999" } }
         var best: Pair<List<ReleaseTrack>, Double>? = null
         var bestRelease: ReleaseMatch? = null
+        var total = 0
         for (rel in candidates) {
             val tracks = runCatching { mb.releaseTracks(rel.id) }.getOrNull() ?: continue
             val pairs = group.indices.flatMap { f -> tracks.indices.map { t -> Triple(f, t, score(group[f], tracks[t])) } }.sortedByDescending { it.third }
@@ -134,14 +155,14 @@ class AutoTagger(
                 usedF += f; usedT += t; chosen[f] = tracks[t]; worst = minOf(worst, s)
             }
             if (chosen.any { it == null }) continue
-            if (worst >= 0.75 && rel.score >= 90) { best = chosen.map { it!! } to worst; bestRelease = rel; break }
-            if (lenient && worst >= 0.5 && (best == null || worst > best.second)) { best = chosen.map { it!! } to worst; bestRelease = rel }
+            if (worst >= 0.75 && rel.score >= 90) { best = chosen.map { it!! } to worst; bestRelease = rel; total = tracks.size; break }
+            if (lenient && worst >= 0.5 && (best == null || worst > best.second)) { best = chosen.map { it!! } to worst; bestRelease = rel; total = tracks.size }
         }
         val (tracks, worst) = best ?: return null
         val rel = bestRelease!!
         val certain = worst >= 0.75 && rel.score >= 90
         val note = (if (certain) "album match" else "likely album match (%.0f%%)".format(worst * 100)) + " · ${rel.title} ${rel.date.take(4)} ${rel.country}".trimEnd()
-        return group.mapIndexed { i, f -> Proposal(f.track, f.tags, tracks[i].tags, certain, note, target(f, tracks[i].tags)) }
+        return group.mapIndexed { i, f -> Proposal(f.track, f.tags, tracks[i].tags, certain, note, target(f, tracks[i].tags), total) }
     }
 
     private suspend fun matchOne(f: File, lenient: Boolean): Proposal {

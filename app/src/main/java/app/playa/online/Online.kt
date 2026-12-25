@@ -128,8 +128,9 @@ object Online {
     }
 
     /** Resolves a pasted link: a single track, or a whole playlist/album. */
-    fun openUrl(url: String, maxItems: Int = 1000): UrlResult {
+    fun openUrl(url0: String, maxItems: Int = 1000): UrlResult {
         init()
+        val url = expand(url0)
         val svc = NewPipe.getServiceByUrl(url)
         return when (svc.getLinkTypeByUrl(url)) {
             StreamingService.LinkType.STREAM -> {
@@ -138,6 +139,15 @@ object Online {
             }
             StreamingService.LinkType.PLAYLIST -> playlist(url, maxItems)
             else -> throw IllegalArgumentException("That link is not a track or playlist")
+        }
+    }
+
+    /** SoundCloud's share links (on.soundcloud.com/…) only point to the track's page: this is where they lead. */
+    private fun expand(url: String): String {
+        if (runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() != "on.soundcloud.com") return url
+        NetGate.client.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", NetGate.USER_AGENT).build()).execute().use { r ->
+            val to = r.request.url
+            return if (to.host == "soundcloud.com" || to.host.endsWith(".soundcloud.com")) "https://soundcloud.com" + to.encodedPath else url
         }
     }
 

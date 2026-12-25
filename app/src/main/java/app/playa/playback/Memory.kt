@@ -57,7 +57,7 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
 
     private fun maybeRecord() {
         val t = current ?: return
-        if (recorded) return
+        if (recorded || t.key.startsWith(app.playa.Requests.OPENED)) return
         val need = if (t.durationMs in 1 until 60_000) t.durationMs / 2 else 30_000
         if (lastPos < need) return
         recorded = true
@@ -66,7 +66,10 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
     }
 
     private fun save() {
-        val s = QueueStore.Saved(p.queueTracks, p.currentMediaItemIndex.coerceAtLeast(0), p.currentPosition, p.repeatMode, p.shuffleModeEnabled)
+        // Files opened from another app can't be read again later, so the saved queue goes without them.
+        val all = p.queueTracks; val at = p.currentMediaItemIndex.coerceAtLeast(0)
+        fun kept(t: Track) = !t.key.startsWith(app.playa.Requests.OPENED)
+        val s = QueueStore.Saved(all.filter(::kept), all.take(at).count(::kept), if (all.getOrNull(at)?.let(::kept) != false) p.currentPosition else 0, p.repeatMode, p.shuffleModeEnabled)
         scope.launch(Dispatchers.IO) { runCatching { store.save(s) } }
     }
 }

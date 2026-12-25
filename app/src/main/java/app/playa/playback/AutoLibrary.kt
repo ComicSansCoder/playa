@@ -49,14 +49,14 @@ class AutoLibrary(private val app: PlayaApp) {
             .setArtworkUri(art(t)).setIsBrowsable(false).setIsPlayable(true).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build()).build()
 
     private val offline get() = app.settings.offlineOnly.value
-    private fun usable(l: List<Track>) = l.map { if (it.isOnline) app.library.owned(it) ?: it else it }.filter { !offline || !it.isOnline }
+    private fun usable(l: List<Track>) = l.map { if (it.isOnline) app.library.owned(it) ?: it else it }.filter { !offline || app.cache.offline(it) }
 
     /** The tracks of a list id ("pl:12", "sh:3", "al:99", "starred", "most"). */
     private suspend fun tracksOf(list: String): List<Track> = usable(when {
         list.startsWith("pl:") -> list.removePrefix("pl:").toLongOrNull()?.let { dao.playlistTracksOnce(it) }.orEmpty()
         list.startsWith("sh:") -> list.removePrefix("sh:").toLongOrNull()?.let { dao.sharedTracksOnce(it) }.orEmpty()
         list.startsWith("al:") -> app.library.library.value.albums.firstOrNull { it.id.toString() == list.removePrefix("al:") }?.tracks.orEmpty()
-        list == "starred" -> { val stars = dao.starKeysOnce().toSet(); app.songs.value.filter { "t:${it.key}" in stars } }
+        list == "starred" -> app.starred.value
         list == "most" -> dao.mostPlayedOnce(50)
         else -> emptyList()
     })

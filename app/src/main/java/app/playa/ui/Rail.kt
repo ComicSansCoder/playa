@@ -51,6 +51,8 @@ fun <T> IndexedList(
     alwaysHeadings: Boolean = false,
     /** What the rail shows for a heading; headings with the same label share one rail stop (artists by letter). */
     railKey: (String) -> String = ::railLabel,
+    /** The fewest stops worth a rail. */
+    minStops: Int = 5,
     /** The list's scroll state, for a caller that reacts to scrolling. */
     state: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     row: @Composable (Int, T) -> Unit,
@@ -68,7 +70,7 @@ fun <T> IndexedList(
     var fingerY by remember { mutableFloatStateOf(0f) }
     // Rail stops: (label, first group with it).
     val stops = remember(groups) { groups.indices.groupBy { railKey(groups[it].first) }.map { (k, v) -> k to v.first() } }
-    val showRail = stops.size >= 5
+    val showRail = stops.size >= minStops
 
     fun jump(y: Float) {
         fingerY = y.coerceIn(0f, railHeight.toFloat())

@@ -45,6 +45,8 @@ object SearchState {
     var source by mutableStateOf(Source.YT_MUSIC)
     /** Set from Settings the first time Search opens. */
     var sourceChosen = false
+    /** Search for [query] as soon as Search opens (another app asked). */
+    var asked = false
     var query by mutableStateOf("")
     /** The words last searched online; while the box still says this, online results show. */
     var submitted by mutableStateOf<String?>(null)
@@ -128,6 +130,7 @@ fun SearchScreen(ui: PlayerUi) {
             } catch (e: Exception) { err = Online.explain(e); busy = false }
         }
     }
+    LaunchedEffect(s.asked) { if (s.asked) { s.asked = false; run() } }
     val online = submitted != null && submitted == query.trim()
 
     // Library matches are instant: titles, artists and albums of the music on the phone.

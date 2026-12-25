@@ -287,7 +287,7 @@ private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit
     // Both open the playlists. From there a stream can go into an online one or be downloaded.
     add((if (saved) "Add to playlist" else "Add to library") to { a.addToPlaylist = listOf(t) })
     val key = a.starKey(t)
-    if (saved || key in a.stars) add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(key) })
+    add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(t) })
     if (t.isOnline) add("Copy link" to { a.copyLink(t) })
     if (full) add("Track info" to { a.nav.stack.clear(); a.nav.push(Route.TrackInfo(t)) })
     if (local) add("Replace with stream" to { a.replaceWithStream(listOf(t)) })

@@ -153,7 +153,7 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** Where the Home tabs (with sort and ★) sit: "Top", under the title, or "Bottom", above the player. */
     val homeTabsAt = pref(kTabsAt, "Top")
     fun setHomeTabsAt(v: String) = set(kTabsAt, v)
-    /** Home feed order: "A–Z" (artists) or "Released" (years). */
+    /** Home feed order: "A–Z" (artists), "Released" (years) or "Played" (artists, the last heard first). */
     val homeSort = pref(kHomeSort, "A–Z")
     fun setHomeSort(v: String) = set(kHomeSort, v)
 
@@ -201,10 +201,12 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     private fun kFx(kind: String) = stringPreferencesKey("fx_$kind")
     private val kHolo = stringPreferencesKey("holo_motion")
     /** [kind] is "library", "online" or "auto". Styles: "Dithered" or "Gradient". */
-    fun artStyle(kind: String) = pref(kArt(kind), if (kind == "auto") "Gradient" else "Dithered")
+    fun artStyle(kind: String) = arts.getOrPut("style $kind") { pref(kArt(kind), if (kind == "auto") "Gradient" else "Dithered") }
+    /** One flow for each kind, however many pictures ask for it. */
+    private val arts = java.util.concurrent.ConcurrentHashMap<String, StateFlow<String>>()
     fun setArtStyle(kind: String, v: String) = set(kArt(kind), v)
     /** Effects: "None" or "Holographic". */
-    fun artEffect(kind: String) = pref(kFx(kind), if (kind == "online") "Holographic" else "None")
+    fun artEffect(kind: String) = arts.getOrPut("effect $kind") { pref(kFx(kind), if (kind == "online") "Holographic" else "None") }
     fun setArtEffect(kind: String, v: String) = set(kFx(kind), v)
     /** How the holographic sheen moves: "Tilt" (with the phone), "Static" or "Shimmer". */
     val holoMotion = pref(kHolo, "Tilt")
@@ -224,6 +226,10 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     /** Downloads and stream waveforms wait for Wi-Fi (an unmetered network). Off by default. */
     val wifiOnly = pref(kWifiOnly, false)
     fun setWifiOnly(v: Boolean) = set(kWifiOnly, v)
+    private val kCache = intPreferencesKey("cache_mb")
+    /** The most the cache of streams may take, in MB (0 = no cache). */
+    val cacheMb = pref(kCache, 1024)
+    fun setCacheMb(v: Int) = set(kCache, v.coerceIn(0, 1024 * 1024))
     /** Add to library: "Ask" (choose each time), "Playa" (download in the app) or "Seeker". */
     val addVia = prefs.map { (it[kAddVia] ?: "Ask").let { v -> if (v == "In-app") "Playa" else v } }
         .stateIn(scope, SharingStarted.Eagerly, (initial[kAddVia] ?: "Ask").let { v -> if (v == "In-app") "Playa" else v })

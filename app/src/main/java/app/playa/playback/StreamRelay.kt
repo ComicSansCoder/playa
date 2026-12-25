@@ -30,23 +30,29 @@ object StreamRelay {
     private const val RETRIES = 4
 
     /** [url] is replaced if the site stops honouring it and [renew] gives another for the same file. */
-    private class Stream(@Volatile var url: String, val at: Long, val renew: () -> String?) { @Volatile var total = -1L }
+    private class Stream(@Volatile var url: String, val at: Long, val renew: () -> String?, val tee: StreamCache.Tee?) { @Volatile var total = -1L }
     private val random = SecureRandom()
     private val streams = object : LinkedHashMap<String, Stream>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Stream>?) = size > 32
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Stream>?) = (size > 32).also { if (it) eldest?.value?.tee?.close() }
     }
     private val pool = ThreadPoolExecutor(0, 12, 30, TimeUnit.SECONDS, SynchronousQueue()) { r ->
         Thread(r, "stream-relay").apply { isDaemon = true }
     }
     private var server: ServerSocket? = null
 
-    /** A local address that plays [url] (an http(s) address already checked by the player). */
-    @Synchronized fun address(url: String, renew: () -> String? = { null }): String {
+    /**
+     * A local address that plays [url] (an http(s) address already checked by the player). What
+     * passes through goes to [tee] too, which caches the song once all of it has.
+     */
+    @Synchronized fun address(url: String, tee: StreamCache.Tee? = null, renew: () -> String? = { null }): String {
         val s = server ?: start()
         val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        synchronized(streams) { streams[token] = Stream(url, System.currentTimeMillis(), renew) }
+        synchronized(streams) { streams[token] = Stream(url, System.currentTimeMillis(), renew, tee) }
         return "http://127.0.0.1:${s.localPort}/$token"
     }
+
+    /** Another song is playing: the parts of earlier ones that never came whole are given up. */
+    fun forgetParts(playing: String?) = synchronized(streams) { streams.forEach { (token, s) -> if (playing?.endsWith("/$token") != true) s.tee?.close() } }
 
     private fun start(): ServerSocket {
         val s = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
@@ -146,7 +152,7 @@ object StreamRelay {
             sb.append("Content-Length: ${end - start + 1}\r\nContent-Type: $type\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n")
             out.write(sb.toString().toByteArray())
             if (head) { out.flush(); return }
-            pos += try { copy(r.body.byteStream(), out, end - pos + 1) } catch (e: UpstreamException) { e.copied }
+            pos += try { copy(r.body.byteStream(), out, end - pos + 1, s, pos) } catch (e: UpstreamException) { e.copied }
         }
         // The rest, a chunk at a time; a chunk the site drops part-way is asked for again from where it stopped.
         var failures = 0
@@ -156,7 +162,7 @@ object StreamRelay {
                 r0.use { r ->
                     if (r.code in 400..499) renewed(s)
                     if (r.code != 206 || r.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() != s.total) throw UpstreamException(0, IOException("site answered ${r.code}"))
-                    copy(r.body.byteStream(), out, minOf(CHUNK, end - pos + 1)).also { if (it == 0L) throw UpstreamException(0, IOException("no progress")) }
+                    copy(r.body.byteStream(), out, minOf(CHUNK, end - pos + 1), s, pos).also { if (it == 0L) throw UpstreamException(0, IOException("no progress")) }
                 }
             } catch (e: UpstreamException) { if (++failures > RETRIES) throw e; Thread.sleep(300L * failures); e.copied }
             pos += got
@@ -169,12 +175,13 @@ object StreamRelay {
     private class UpstreamException(val copied: Long, cause: Throwable) : IOException(cause)
 
     /** Copies up to [max] bytes. Failures reading the site are [UpstreamException]; failures writing to libVLC end the relay. */
-    private fun copy(input: InputStream, out: OutputStream, max: Long): Long {
+    private fun copy(input: InputStream, out: OutputStream, max: Long, s: Stream, at: Long): Long {
         val buf = ByteArray(32 * 1024)
         var n = 0L
         while (n < max) {
             val k = try { input.read(buf, 0, minOf(buf.size.toLong(), max - n).toInt()) } catch (e: IOException) { throw UpstreamException(n, e) }
             if (k < 0) break
+            s.tee?.write(at + n, buf, k, s.total)
             out.write(buf, 0, k); n += k
             out.flush()
         }

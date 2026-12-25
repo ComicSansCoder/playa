@@ -202,7 +202,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
     }
     LaunchedEffect(id) { a.dao.seenShared(id); if (!offline) check(false) }
 
-    val shown = if (offline) tracks.filter { a.isLocal(it) } else tracks
+    val shown = if (offline) tracks.filter { a.app.cache.offline(it) } else tracks
     val missing = l.missing.lines().filter { it.isNotBlank() }
     val partial = !l.keyed && l.service != "youtube" && l.listed >= 100
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()

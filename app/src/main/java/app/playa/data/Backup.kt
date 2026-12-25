@@ -1,5 +1,6 @@
 package app.playa.data
 
+import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -105,7 +106,9 @@ object Backup {
         val shared = JSONArray()
         dao.sharedListsOnce().forEach { l -> shared.put(JSONObject().put("name", l.name).put("url", l.url).put("service", l.service)) }
         return JSONObject().put("app", "Playa").put("version", 1).put("exportedAt", System.currentTimeMillis())
-            .put("playlists", lists).put("shared", shared).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") })).toString(2)
+            .put("playlists", lists).put("shared", shared).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") }))
+            // Starred streams that no playlist holds would otherwise come back as a star on nothing.
+            .put("starredTracks", JSONArray().also { a -> dao.starredStreams().first().forEach { a.put(trackJson(it)) } }).toString(2)
     }
 
     /**
@@ -147,6 +150,7 @@ object Backup {
             if (p.optBoolean("starred")) dao.star(listOf(Star("pl:$id")))
             added++
         }
+        o.optJSONArray("starredTracks")?.let { a -> dao.keepTracks((0 until a.length()).mapNotNull { trackOf(a.getJSONObject(it)) }) }
         o.optJSONArray("stars")?.let { s -> dao.star((0 until s.length()).map { Star(s.getString(it)) }) }
         // Shared playlists: their links, tidied the same way as when they're added; checked when opened.
         val have = dao.sharedListsOnce().map { it.url }.toMutableSet()

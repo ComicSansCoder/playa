@@ -271,13 +271,17 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
      * What libVLC is given for a stream: a plain file over http(s) goes through [StreamRelay]
      * (libVLC's own requests wait half a minute for YouTube); a playlist (HLS) as it is.
      */
-    private fun playable(page: String): String {
+    private fun playable(t: Track): String {
+        val page = t.uri
         val pick = Online.resolveAudio(page)
         val url = streamUrl(pick.url)
         // The site can stop honouring an address early (YouTube ties it to the network it was asked
         // from, so changing from Wi-Fi to mobile is enough): the relay then asks for a new one.
-        return if (pick.progressive) StreamRelay.address(url) { Online.resolveAudio(page).takeIf { it.progressive }?.let { streamUrl(it.url) } } else url
+        return if (pick.progressive) StreamRelay.address(url, cache?.tee(t)) { Online.resolveAudio(page).takeIf { it.progressive }?.let { streamUrl(it.url) } } else url
     }
+
+    /** Streams kept on the phone: they play like files, connection or not (set by the app). */
+    var cache: StreamCache? = null
 
     /** Finds the file on the phone for a stream you already own (set by the app). */
     var localFor: ((Track) -> Track?)? = null
@@ -494,11 +498,13 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     private fun prefetchNext() {
         val n = nextIndex(); if (n < 0) return
         val e = queue[n]
-        if (e.track.isOnline && app.playa.online.NetGate.offline) return
+        if (e.track.isOnline && app.playa.online.NetGate.offline && cache?.has(e.track) != true) return
         if (ready?.uid == e.uid || prefetchJob?.isActive == true) return
         prefetchJob = main.launch {
             runCatching {
-                val r = if (e.track.isOnline) Ready(e.uid, withContext(Dispatchers.IO) { playable(e.track.uri) }, null, System.currentTimeMillis())
+                val kept = if (e.track.isOnline) withContext(Dispatchers.IO) { cache?.open(e.track) } else null
+                val r = if (kept != null) Ready(e.uid, null, kept, System.currentTimeMillis())
+                    else if (e.track.isOnline) Ready(e.uid, withContext(Dispatchers.IO) { playable(e.track) }, null, System.currentTimeMillis())
                     else Ready(e.uid, null, withContext(Dispatchers.IO) { openLocal(e.track.uri) }, System.currentTimeMillis())
                 ready?.fd?.takeIf { it !== pfd }?.close()
                 ready = r
@@ -516,6 +522,8 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     private var loadAt = 0L
+    /** The playing stream plays from the cache. */
+    private var fromCache = false
 
     /** Where a long track was left, to start it there instead of from the top (set by the app). */
     var resumeAt: ((Track) -> Long)? = null
@@ -532,16 +540,21 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         loadJob = main.launch {
             try {
                 val early = takeReady(entry)
-                val media = if (entry.track.isOnline) {
+                fromCache = false
+                val kept = if (!entry.track.isOnline) null else early?.fd ?: if (early?.url != null) null else withContext(Dispatchers.IO) { cache?.open(entry.track) }
+                val media = if (entry.track.isOnline && kept == null) {
                     // libVLC does its own downloading, outside NetGate: check here.
                     app.playa.online.NetGate.check()
-                    val url = early?.url ?: withContext(Dispatchers.IO) { playable(entry.track.uri) }
+                    val url = early?.url ?: withContext(Dispatchers.IO) { playable(entry.track) }
+                    reaper.execute { StreamRelay.forgetParts(url) }
                     if (debug) android.util.Log.d("Playa", "stream address ${if (early != null) "ready" else "looked up"} after ${System.currentTimeMillis() - loadAt}ms")
                     Media(vlc, Uri.parse(url)).apply { addOption(":http-user-agent=${app.playa.online.NetGate.USER_AGENT}") }
                 } else {
                     // If a quicker tap replaces this load while the file opens, the file is closed again.
                     var opened: ParcelFileDescriptor? = null
-                    val fd = early?.fd ?: try { withContext(Dispatchers.IO) { openLocal(entry.track.uri).also { opened = it } } }
+                    fromCache = kept != null
+                    reaper.execute { StreamRelay.forgetParts(null) }
+                    val fd = kept ?: early?.fd ?: try { withContext(Dispatchers.IO) { openLocal(entry.track.uri).also { opened = it } } }
                         catch (c: CancellationException) { opened?.let { f -> reaper.execute { runCatching { f.close() } } }; throw c }
                     // From the top: a file opened ahead shares its place with whoever read it before.
                     runCatching { android.system.Os.lseek(fd.fileDescriptor, 0, android.system.OsConstants.SEEK_SET) }
@@ -576,6 +589,8 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
      */
     private fun again(why: String): Boolean {
         val e = queue.getOrNull(index) ?: return false
+        // A cached copy that won't play is thrown away, and the song streams instead.
+        if (fromCache) { fromCache = false; cache?.drop(e.track) }
         if (e.track.isOnline && app.playa.online.NetGate.offline) return false
         if (e.uid != triedUid) { triedUid = e.uid; tries = 0 }
         if (tries >= 2) return false
@@ -609,7 +624,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     fun offlineNow() {
         prefetchJob?.cancel()
         ready?.takeIf { it.url != null }?.let { ready = null }
-        if (currentTrack?.isOnline != true) return
+        if (currentTrack?.isOnline != true || fromCache) return
         playWhenReady = false
         // Back online, it carries on from here.
         val pos = positionMs()

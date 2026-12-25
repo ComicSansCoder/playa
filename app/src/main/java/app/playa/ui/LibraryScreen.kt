@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import app.playa.data.Heard
 import app.playa.data.Limits
 
 import android.Manifest
@@ -60,11 +61,11 @@ private fun sortName(s: String) = s.trim().lowercase().removePrefix("the ").trim
 /** The rail letter for an artist: accents dropped ("Ö" files under O), anything else under #. */
 private fun artistLetter(h: String) = java.text.Normalizer.normalize(sortName(h), java.text.Normalizer.Form.NFD)
     .firstOrNull()?.uppercaseChar()?.takeIf { it in 'A'..'Z' }?.toString() ?: "#"
-private val HOME_SORTS = listOf("A–Z", "Released")
+val HOME_SORTS = listOf("A–Z", "Released", "Played")
 
 /**
  * The library, as one feed: a line of what's waiting, the playlists in a sideways row (tap
- * PLAYLISTS to fold it), then the albums: by artist A–Z or by release year. Complete albums are
+ * PLAYLISTS to fold it), then the albums: by artist (A–Z, or the last heard first) or by release year. Complete albums are
  * squares that open in place to show their tracks; everything else follows as tracks, so every
  * file appears. ★ narrows it to starred playlists, then the starred albums and starred tracks,
  * without artist or year headings.
@@ -134,7 +135,11 @@ fun LibraryScreen(ui: PlayerUi) {
         if (!tabsBottom) shelf()
         Box(Modifier.weight(1f).nestedScroll(pull)) {
             // Files and saved streams arrive a moment apart at launch; the feed waits for both, so it doesn't jump.
-            if (songs.isNotEmpty() || lib.songs.isEmpty()) LibraryFeed(lib.albums, songs, starredOnly, if (homeSort == "Released") "Released" else "A–Z", ui, feedState)
+            val starred by a.app.starred.collectAsState()
+            val order = if (homeSort in HOME_SORTS) homeSort else "A–Z"
+            // Last heard: read before the feed is first drawn in that order, so it doesn't reshuffle in front of you.
+            val heard = if (order == "Played") a.app.lastHeard.collectAsState().value else NOT_HEARD
+            if ((songs.isNotEmpty() || lib.songs.isEmpty()) && heard != null) LibraryFeed(lib.albums, if (starredOnly) starred else songs, starredOnly, order, heard, ui, feedState)
         }
         if (tabsBottom) shelf()
     }
@@ -143,18 +148,43 @@ fun LibraryScreen(ui: PlayerUi) {
 /** YouTube's automatic channels are "Name - Topic": grouped under the name. */
 private val TOPIC = Regex("(?i)\\s*-\\s*topic$")
 
+private val NOT_HEARD = emptyList<Heard>()
+private const val DAY = 24 * 3600_000L
+
+/**
+ * When an artist was last heard: the latest listen to any of the tracks filed under them, or to
+ * anything by the same name that isn't in the library (0 = never).
+ */
+internal class LastHeard(heard: List<Heard>) {
+    private val byKey = heard.associate { it.key to it.at }
+    private val byArtist = HashMap<String, Long>().apply { heard.forEach { merge(id(it.artist), it.at) { a, b -> maxOf(a, b) } } }
+    private fun id(name: String) = name.replace(TOPIC, "").trim().lowercase()
+    fun at(artist: String, tracks: Sequence<Track>): Long = maxOf(byArtist[id(artist)] ?: 0L, tracks.maxOfOrNull { byKey[it.key] ?: 0L } ?: 0L)
+}
+
+/** The rail beside the "Played" order: how long ago, in steps. */
+internal fun agoLabel(at: Long, now: Long): String = when {
+    at <= 0 -> "–"
+    now - at < DAY -> "24h"
+    now - at < 7 * DAY -> "7d"
+    now - at < 30 * DAY -> "30d"
+    now - at < 90 * DAY -> "3m"
+    now - at < 365 * DAY -> "1y"
+    else -> "1y+"
+}
+
 private val PLAYLIST_SORTS = listOf("Played", "Modified", "A–Z")
 val SHARED_SORTS = listOf("Played", "Added", "A–Z")
 
 /** What a group of the feed holds before any album is opened. */
-private class FeedGroup(val albums: List<Album>, val loose: List<Track>)
+internal class FeedGroup(val albums: List<Album>, val loose: List<Track>, /** When its artist was last heard ("Played" order). */ val at: Long = 0)
 
 /** The ★ feed's headings: the starred albums one after another, then the starred tracks and streams. */
 private const val STARRED_TRACKS = "Starred tracks"
 private const val STARRED_ALBUMS = "Starred albums"
 private const val STARRED_ARTISTS = "Starred artists"
 
-private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolean, stars: Set<String>, sort: String): List<Pair<String, FeedGroup>> {
+internal fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolean, stars: Set<String>, sort: String, heard: List<Heard> = emptyList()): List<Pair<String, FeedGroup>> {
     val albumArtist = all.associate { it.id to it.artist }
     fun artistOf(t: Track) = if (t.isOnline) t.artist.replace(TOPIC, "").trim() else if (t.album != null) albumArtist[t.albumId] ?: t.artist else t.artist
     val looseOrder = compareBy<Track> { it.album == null }.thenBy { if (it.year > 0) it.year else 9999 }
@@ -165,7 +195,15 @@ private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolea
     if (starredOnly) {
         val tracks = songs.filter { "t:${it.key}" in stars }
         val albums = all.filter { "al:${it.id}" in stars }
-        val (t, al) = if (sort == "Released")
+        val (t, al) = if (sort == "Played") {
+            val last = LastHeard(heard)
+            val theirs = HashMap<String, MutableList<Track>>()
+            tracks.forEach { theirs.getOrPut(artistOf(it)) { mutableListOf() } += it }
+            albums.forEach { theirs.getOrPut(it.artist) { mutableListOf() } += it.tracks }
+            val whens = theirs.mapValues { (n, l) -> last.at(n, l.asSequence()) }
+            tracks.sortedWith(compareByDescending<Track> { whens[artistOf(it)] ?: 0L }.thenBy { sortName(artistOf(it)) }.then(looseOrder)) to
+                albums.sortedWith(compareByDescending<Album> { whens[it.artist] ?: 0L }.thenBy { sortName(it.artist) }.thenBy { year(it.year) }.thenBy { it.name.lowercase() })
+        } else if (sort == "Released")
             tracks.sortedWith(compareBy<Track> { year(it.year) }.thenBy { sortName(artistOf(it)) }.then(looseOrder)) to
                 albums.sortedWith(compareBy({ year(it.year) }, { sortName(it.artist) }, { it.name.lowercase() }))
         else tracks.sortedWith(compareBy<Track> { sortName(artistOf(it)) }.then(looseOrder)) to
@@ -191,8 +229,11 @@ private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolea
         fun slot(n: String) = byArtist.getOrPut(n) { mutableListOf<Album>() to mutableListOf() }
         albums.forEach { slot(it.artist).first += it }
         rest.forEach { slot(artistOf(it)).second += it }
-        byArtist.toList().sortedBy { sortName(it.first) }.map { (artist, p) ->
-            artist to FeedGroup(p.first.sortedWith(compareBy({ if (it.year > 0) it.year else 9999 }, { it.name.lowercase() })), p.second.sortedWith(looseOrder))
+        val last = if (sort == "Played") LastHeard(heard) else null
+        val whens = if (last == null) emptyMap() else byArtist.mapValues { (n, p) -> last.at(n, p.first.asSequence().flatMap { it.tracks } + p.second) }
+        // Artists never heard follow the heard ones, A–Z.
+        byArtist.toList().sortedWith(compareByDescending<Pair<String, *>> { whens[it.first] ?: 0L }.thenBy { sortName(it.first) }).map { (artist, p) ->
+            artist to FeedGroup(at = whens[artist] ?: 0L, albums = p.first.sortedWith(compareBy({ if (it.year > 0) it.year else 9999 }, { it.name.lowercase() })), loose = p.second.sortedWith(looseOrder))
         }
     }
 }
@@ -200,21 +241,26 @@ private fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolea
 @UnstableApi
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boolean, sort: String, ui: PlayerUi, state: androidx.compose.foundation.lazy.LazyListState) {
+private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boolean, sort: String, heard: List<Heard>, ui: PlayerUi, state: androidx.compose.foundation.lazy.LazyListState) {
     val a = LocalActions.current
     val stars = a.stars
     var open by rememberSaveable { mutableStateOf<Long?>(null) }
     // Grouping the whole library takes a while, so it's done off the main thread: a new sort or
     // star filter keeps the feed as it is until the new one is ready, instead of stalling taps and
     // scrolling. The first time it's done at once, so the feed shows as soon as Home does.
-    val inputs = arrayOf<Any>(all, songs, starredOnly, stars, sort)
+    val inputs = arrayOf<Any>(all, songs, starredOnly, stars, sort, heard)
     var made by remember { mutableStateOf(inputs) }
-    var base by remember { mutableStateOf(feedGroups(all, songs, starredOnly, stars, sort)) }
-    LaunchedEffect(all, songs, starredOnly, stars, sort) {
+    var base by remember { mutableStateOf(feedGroups(all, songs, starredOnly, stars, sort, heard)) }
+    LaunchedEffect(all, songs, starredOnly, stars, sort, heard) {
         // Already grouped from these (the first time): lists by identity, which is cheap.
         val same = made.indices.all { i -> made[i] === inputs[i] || (inputs[i] is String || inputs[i] is Boolean) && made[i] == inputs[i] }
         if (same) return@LaunchedEffect
-        base = withContext(Dispatchers.Default) { feedGroups(all, songs, starredOnly, stars, sort) }
+        val next = withContext(Dispatchers.Default) { feedGroups(all, songs, starredOnly, stars, sort, heard) }
+        // The list holds on to the row at its top, wherever that row goes. In a new order, or when an
+        // artist just played moves up while the top is showing, it stays at the top instead.
+        val top = made[4] != sort || (sort == "Played" && state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0)
+        base = next
+        if (top) state.requestScrollToItem(0)
         made = inputs
     }
     val groups = remember(base, open, starredOnly) {
@@ -257,7 +303,11 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             sort == "Released" -> null
             else -> ({ h -> a.nav.push(Route.ArtistPage(h)) })
         },
-        railKey = if (sort == "Released" || starredOnly) ::railLabel else ::artistLetter) { _, c ->
+        railKey = when {
+            sort == "Released" || starredOnly -> ::railLabel
+            sort == "Played" -> { val at = base.associate { it.first to it.second.at }; val now = System.currentTimeMillis(); { h -> agoLabel(at[h] ?: 0L, now) } }
+            else -> ::artistLetter
+        }, minStops = if (sort == "Played" && !starredOnly) 3 else 5) { _, c ->
         when (c) {
             is Cell.Squares -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 c.albums.forEach { al -> AlbumSquare(al, Modifier.weight(1f)) { toggle(al) } }
@@ -433,8 +483,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 }
             }
             fun count(n: Int) = if (n == 1) "1 track" else "$n tracks"
-            val songs by app.songs.collectAsState()
-            val starredCount = songs.count { "t:${it.key}" in a.stars }
+            val starredCount = app.starred.collectAsState().value.size
             val autos = buildList {
                 add(Triple("most", "Most played", most.size))
                 add(Triple("starred", "Starred tracks", starredCount))
@@ -449,7 +498,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                     when {
                         k == "most" -> a.dao.mostPlayedOnce(50).map(a::localOf)
                         k.startsWith("folder:") -> inFolder(app.library.library.value.songs, k.removePrefix("folder:"))
-                        else -> app.songs.value.filter { "t:${it.key}" in a.stars }
+                        else -> app.starred.value
                     }
                 }, listKey = "auto:$k"), Route.AutoPlaylist(k))
             }
@@ -634,47 +683,6 @@ fun startImport(a: Actions, text: String, name: String, done: (ImportResult) -> 
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) { a.snack(Online.explain(e)) }
         im.progress = null
-    }
-}
-
-private val LINK = Regex("""https?://\S+""")
-
-/**
- * A link shared to Playa from another app. A Spotify, Apple Music or YouTube playlist can be
- * synced (kept as it is on the site, in the Sync tab) or imported (a copy of your own, once).
- * Other links can be imported as a playlist.
- */
-@UnstableApi
-@Composable
-fun SharePopup(text: String, done: () -> Unit) {
-    val a = LocalActions.current
-    val offline by a.app.settings.offlineOnly.collectAsState()
-    val playlist = remember(text) { SharedSync.tidy(text) }
-    val link = remember(text) { LINK.find(text)?.value }
-    fun imported(r: ImportResult) = a.snack(if (r.playlists == 0) "Nothing found to import"
-        else "Imported ${r.tracks} tracks" + (if (r.skipped.isEmpty()) "" else " · ${r.skipped.size} not found") + (r.note?.let { " · $it" } ?: ""))
-    Popup(done) {
-        Text("SHARED TO PLAYA", style = Type.kicker)
-        Text(playlist?.let { SharedSync.serviceName(it.first) + " playlist" } ?: link ?: text.take(200), style = Type.body, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        when {
-            offline -> Text("Offline only is on: links can't be read.", style = Type.meta)
-            link == null -> Text("There's no link in it.", style = Type.meta)
-            else -> {
-                if (playlist != null) {
-                    Text("Sync keeps it as it is there: songs added or removed on the site follow when you open it. Import makes a copy of your own.", style = Type.meta)
-                    LinkText("Sync") {
-                        done()
-                        a.app.scope.launch {
-                            try { val id = a.app.shared.add(text); a.app.settings.setLastSection("Library"); a.nav.stack.clear(); a.nav.push(Route.SharedPage(id)) }
-                            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                            catch (e: Exception) { a.snack(e.message ?: "Couldn't add that playlist") }
-                        }
-                    }
-                }
-                LinkText("Import as a playlist") { done(); a.app.settings.setLastSection("Library"); a.nav.stack.clear(); startImport(a, text, "", ::imported) }
-            }
-        }
-        LinkText("Cancel", color = P.graphite) { done() }
     }
 }
 

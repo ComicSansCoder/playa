@@ -125,6 +125,8 @@ data class Play(@PrimaryKey(autoGenerate = true) val id: Long = 0, val trackKey:
 data class PlayCount(@Embedded val track: Track, val plays: Int, val ms: Long)
 data class ArtistCount(val artist: String, val plays: Int, val ms: Long)
 data class AlbumCount(val album: String, val artist: String, val artUri: String?, val albumId: Long, val plays: Int, val ms: Long)
+/** A track and a time: when it was last heard, or added. */
+data class Heard(val key: String, val artist: String, val at: Long)
 /** How many of some tracks a playlist holds. */
 data class ListCount(val playlistId: Long, val n: Int)
 data class HistoryRow(@Embedded val track: Track, val at: Long, val playId: Long = 0, val playMs: Long = 0)
@@ -232,8 +234,34 @@ interface MusicDao {
     @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey WHERE e.playlistId = :id ORDER BY e.position")
     suspend fun playlistTracksOnce(id: Long): List<Track>
 
+    /** Every starred stream, in a playlist or not. */
+    @Query("SELECT t.* FROM tracks t WHERE t.`key` LIKE 'web:%' AND ('t:' || t.`key`) IN (SELECT `key` FROM stars)")
+    fun starredStreams(): Flow<List<Track>>
     @Query("SELECT `key` FROM stars") fun starKeys(): Flow<List<String>>
     @Query("SELECT `key` FROM stars") suspend fun starKeysOnce(): List<String>
+    /** Stars tracks. A stream that isn't in the library has its details saved with its star, so it can be listed. */
+    @Transaction
+    suspend fun starTracks(tracks: List<Track>) {
+        keepTracks(tracks.filter { it.isOnline })
+        star(tracks.map { Star("t:${it.key}") })
+    }
+    /** Saves the details of tracks Playa doesn't know yet; ones it does stay as they are. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun keepTracks(tracks: List<Track>)
+    /** When each track was last heard, with its artist, for the library's "Played" order. */
+    @Query("SELECT t.`key` AS `key`, t.artist AS artist, MAX(p.at) AS at FROM plays p JOIN tracks t ON t.`key` = p.trackKey GROUP BY p.trackKey")
+    fun lastHeard(): Flow<List<Heard>>
+
+    // ---- For the cache of streams, the most wanted first ----
+    @Query("SELECT t.* FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE t.`key` LIKE 'web:%' GROUP BY p.trackKey ORDER BY COUNT(*) DESC, SUM(p.ms) DESC LIMIT :n")
+    suspend fun mostPlayedStreams(n: Int): List<Track>
+    @Query("SELECT t.* FROM plays p JOIN tracks t ON t.`key` = p.trackKey WHERE t.`key` LIKE 'web:%' GROUP BY p.trackKey ORDER BY MAX(p.at) DESC LIMIT :n")
+    suspend fun latestPlayedStreams(n: Int): List<Track>
+    @Query("SELECT t.* FROM stars s JOIN tracks t ON s.`key` = 't:' || t.`key` WHERE t.`key` LIKE 'web:%' ORDER BY s.at DESC LIMIT :n")
+    suspend fun latestStarredStreams(n: Int): List<Track>
+    /** Streams added to playlists before 1.6 have no date: the playlists changed last stand in for one. */
+    @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey JOIN playlists p ON p.id = e.playlistId WHERE t.`key` LIKE 'web:%' GROUP BY t.`key` ORDER BY t.addedAt DESC, MAX(p.modifiedAt) DESC, MAX(e.position) DESC LIMIT :n")
+    suspend fun latestAddedStreams(n: Int): List<Track>
+
     /** When [key] was heard, oldest first. */
     @Query("SELECT at FROM plays WHERE trackKey = :key ORDER BY at") suspend fun playTimes(key: String): List<Long>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun star(s: List<Star>)
@@ -246,11 +274,19 @@ interface MusicDao {
     /** Saves tracks' details; a stream renamed in Playa keeps its new name, whatever the site calls it. */
     @Transaction
     suspend fun upsertTracks(tracks: List<Track>) {
-        val renamed = HashMap<String, Rename>()
-        tracks.filter { it.isOnline }.map { it.key }.distinct().chunked(500).forEach { k -> renamesFor(k).forEach { renamed[it.key] = it } }
-        insertTracks(if (renamed.isEmpty()) tracks else tracks.map { t -> renamed[t.key]?.let { t.copy(title = it.title, artist = it.artist) } ?: t })
+        val renamed = HashMap<String, Rename>(); val added = HashMap<String, Long>()
+        tracks.filter { it.isOnline }.map { it.key }.distinct().chunked(500).forEach { k ->
+            renamesFor(k).forEach { renamed[it.key] = it }
+            addedTimes(k).forEach { added[it.key] = it.at }
+        }
+        insertTracks(tracks.map { t0 ->
+            // Only adding to a playlist sets a stream's date; playing it or finding it again doesn't lose it.
+            val t = if (t0.isOnline && t0.addedAt == 0L) added[t0.key]?.let { t0.copy(addedAt = it) } ?: t0 else t0
+            renamed[t.key]?.let { t.copy(title = it.title, artist = it.artist) } ?: t
+        })
     }
 
+    @Query("SELECT `key`, artist, addedAt AS at FROM tracks WHERE `key` IN (:keys) AND addedAt > 0") suspend fun addedTimes(keys: List<String>): List<Heard>
     @Query("SELECT * FROM renames WHERE `key` IN (:keys)") suspend fun renamesFor(keys: List<String>): List<Rename>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putRename(r: Rename)
     @Query("UPDATE tracks SET title = :title, artist = :artist WHERE `key` = :key") suspend fun retitle(key: String, title: String, artist: String)
@@ -282,11 +318,14 @@ interface MusicDao {
     @Transaction
     suspend fun createWith(name: String, tracks: List<Track>, online: Boolean = tracks.any { it.isOnline }, createdAt: Long = System.currentTimeMillis()): Long {
         val tracks = tracks.distinctBy { it.key }
-        upsertTracks(tracks)
+        upsertTracks(tracks.map(::addedNow))
         val id = insertPlaylist(Playlist(name = name, online = online, createdAt = createdAt, modifiedAt = System.currentTimeMillis()))
         insertEntries(tracks.mapIndexed { i, t -> PlaylistEntry(id, i, t.key) })
         return id
     }
+
+    /** A stream's date added is when it last went into a playlist (a file's comes from the file). */
+    fun addedNow(t: Track) = if (t.isOnline) t.copy(addedAt = System.currentTimeMillis()) else t
 
     @Query("SELECT trackKey FROM playlist_entries WHERE playlistId = :id") suspend fun entryKeys(id: Long): List<String>
 
@@ -296,7 +335,7 @@ interface MusicDao {
         val have = entryKeys(id).toHashSet()
         val fresh = tracks.distinctBy { it.key }.filter { it.key !in have }
         if (fresh.isNotEmpty()) {
-            upsertTracks(fresh)
+            upsertTracks(fresh.map(::addedNow))
             val start = nextPosition(id)
             insertEntries(fresh.mapIndexed { i, t -> PlaylistEntry(id, start + i, t.key) })
             touch(id)

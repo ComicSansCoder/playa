@@ -80,7 +80,8 @@ fun LinkPopup(text: String, done: () -> Unit) {
                 }
             }
             f is UrlResult.List -> {
-                Head(f.art ?: f.tracks.firstOrNull()?.artUri, f.name, if (f.tracks.size == 1) "1 track" else "${f.tracks.size} tracks")
+                Head(f.art ?: f.tracks.firstOrNull()?.artUri, f.name, if (f.tracks.size == 1) "1 track" else "${f.tracks.size} tracks",
+                    playlist = "/album/" !in link && "list=OLAK5uy" !in link)
                 if (f.tracks.isEmpty()) Text("Nothing in it can be played.", style = Type.meta)
                 else FlowRow {
                     LinkText("Play now") { done(); a.play(f.tracks, 0, exact = true) }
@@ -122,11 +123,11 @@ fun LinkPopup(text: String, done: () -> Unit) {
 }
 
 @Composable
-private fun Head(art: String?, title: String, sub: String) {
+private fun Head(art: String?, title: String, sub: String, playlist: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(art, 64.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text(title, style = Type.name, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(title, style = if (playlist) Type.list else Type.name, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(sub, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

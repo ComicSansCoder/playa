@@ -6,6 +6,10 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Your own interface font, for a build that stays with you: -Pplaya.fonts=<folder> (see README).
+val ownFonts = providers.gradleProperty("playa.fonts").orNull?.let { file(it) }
+    ?.also { if (!it.resolve("res/font").isDirectory) throw GradleException("No res/font in $it") }
+
 android {
     namespace = "app.playa"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -13,8 +17,10 @@ android {
         applicationId = "app.playa"
         minSdk = 34
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.6"
+        versionCode = 16
+        versionName = "1.6.1"
+        // Says so in Settings, and before anyone publishes it by mistake.
+        if (ownFonts != null) versionNameSuffix = "-private"
         // Today's phones are arm64. One ABI keeps the libVLC native libraries (and the APK) small.
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -32,6 +38,11 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+    sourceSets.named("main") {
+        val faces = if (ownFonts == null) "openFonts" else "ownFonts"
+        kotlin.directories += "src/$faces/java"
+        res.directories += ownFonts?.resolve("res")?.path ?: "src/openFonts/res"
     }
     buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests.isReturnDefaultValues = true; unitTests.all { it.systemProperty("playa.online", System.getProperty("playa.online") ?: "false"); it.testLogging { showStandardStreams = true } } }

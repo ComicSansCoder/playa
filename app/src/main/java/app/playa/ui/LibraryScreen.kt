@@ -714,7 +714,7 @@ private fun PlaylistSquare(t: ListTile, pinned: Boolean, modifier: Modifier,
                 }
             }
         }
-        Text(t.name, style = Type.nameSmall.copy(color = if ((picked?.first ?: 0) > 0) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        Text(t.name, style = Type.listSmall.copy(color = if ((picked?.first ?: 0) > 0) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
         Text(t.sub + if (t.dot) " ●" else "", style = Type.meta.copy(fontSize = 12.sp, color = if (t.dot) P.accent else P.graphite), maxLines = 1)
     }
 }
@@ -741,7 +741,7 @@ fun PageHeader(title: String, sub: String, tracks: List<Track>, art: Any? = null
             if (artContent != null) Box(Modifier.size(110.dp)) { artContent() } else if (art != null) Artwork(art, 110.dp)
             Column(Modifier.weight(1f).padding(start = if (art != null || artContent != null) 14.dp else 0.dp)) {
                 Row(verticalAlignment = Alignment.Top) {
-                    Text(title, style = Type.nameBig, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(title, style = Type.listBig, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     mark?.invoke()
                 }
                 Row {

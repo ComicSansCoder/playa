@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.ImeAction
@@ -136,17 +135,10 @@ fun Modifier.nightLight(): Modifier = composed {
     if (fx == null) this else graphicsLayer { renderEffect = fx }
 }
 
-@OptIn(ExperimentalTextApi::class)
-private fun serif(w: Int, italic: Boolean = false) = Font(
-    if (italic) R.font.source_serif_italic else R.font.source_serif, weight = FontWeight(w),
-    style = if (italic) FontStyle.Italic else FontStyle.Normal,
-    variationSettings = FontVariation.Settings(FontVariation.weight(w)),
-)
-
-/** Interface text. */
-val Serif = FontFamily(serif(400), serif(600), serif(700), serif(400, true))
-/** Names of things: files, songs, artists, albums, playlists. */
+/** Playlist names, and whatever is typed. */
 val Mono = FontFamily(Font(R.font.courier_prime))
+/** Interface text. */
+val Serif get() = Faces.interfaceText
 
 object Type {
     val masthead get() = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Bold, fontSize = 30.sp, letterSpacing = (-0.5).sp, color = P.ink)
@@ -156,9 +148,14 @@ object Type {
     val kicker get() = TextStyle(fontFamily = Serif, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 1.4.sp, color = P.ink)
     val meta get() = TextStyle(fontFamily = Serif, fontSize = 14.sp, lineHeight = 19.sp, color = P.graphite)
     val action get() = TextStyle(fontFamily = Serif, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = P.accent)
-    val name get() = TextStyle(fontFamily = Mono, fontSize = 16.sp, lineHeight = 20.sp, color = P.ink)
-    val nameSmall get() = TextStyle(fontFamily = Mono, fontSize = 13.sp, lineHeight = 17.sp, color = P.graphite)
-    val nameBig get() = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 27.sp, color = P.ink)
+    /** Names of things: files, songs, artists, albums. */
+    val name get() = TextStyle(fontFamily = Faces.names, fontSize = 16.sp, lineHeight = 20.sp, color = P.ink)
+    val nameSmall get() = TextStyle(fontFamily = Faces.names, fontSize = 13.sp, lineHeight = 17.sp, color = P.graphite)
+    val nameBig get() = TextStyle(fontFamily = Faces.names, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 27.sp, color = P.ink)
+    /** Names of playlists, and typing boxes: the typewriter face always. */
+    val list get() = name.copy(fontFamily = Mono)
+    val listSmall get() = nameSmall.copy(fontFamily = Mono)
+    val listBig get() = nameBig.copy(fontFamily = Mono)
 }
 
 /** Sharp corners everywhere: every Material shape is a rectangle. */
@@ -265,7 +262,7 @@ fun Field(
     secret: Boolean = false,
 ) {
     val fm = LocalFocusManager.current
-    val style = Type.name.copy(fontSize = 16.sp, lineHeight = 21.sp)
+    val style = Type.list.copy(fontSize = 16.sp, lineHeight = 21.sp)
     BasicTextField(
         value, { v -> if (multiline || '\n' !in v) onChange(v) else { onChange(v.replace("\n", "")); onSubmit?.invoke() ?: fm.clearFocus() } },
         modifier.fillMaxWidth(), textStyle = style, singleLine = !multiline, cursorBrush = SolidColor(P.accent),

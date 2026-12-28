@@ -112,7 +112,7 @@ private fun SharedSquare(l: SharedList, modifier: Modifier) {
             SharedArt(l, Modifier.fillMaxSize())
             if (selected) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.headline) }
         }
-        Text(l.name, style = Type.nameSmall.copy(color = P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        Text(l.name, style = Type.listSmall.copy(color = P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
         val (sub, hot) = when {
             l.id in busy && l.checkedAt == 0L -> "Reading…" to false
             l.id in busy -> "Checking…" to false

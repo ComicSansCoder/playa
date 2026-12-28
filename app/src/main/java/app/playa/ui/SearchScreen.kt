@@ -311,7 +311,7 @@ private fun History(items: List<String>, onPick: (String) -> Unit, onForget: (St
 /** The search box: typewriter face, square border, and a ✕ inside on the right to clear it. */
 @Composable
 private fun SearchBox(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier, onSubmit: () -> Unit) {
-    val style = Type.name.copy(fontSize = 16.sp, lineHeight = 21.sp)
+    val style = Type.list.copy(fontSize = 16.sp, lineHeight = 21.sp)
     BasicTextField(
         value, { onChange(it.replace("\n", "")) }, modifier, textStyle = style, singleLine = true, cursorBrush = SolidColor(P.accent),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Search),

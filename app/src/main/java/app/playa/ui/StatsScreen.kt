@@ -121,7 +121,7 @@ fun StatsScreen(ui: PlayerUi) {
                     Text(z.format(TIME), style = Type.meta, modifier = Modifier.width(52.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Deleted playlist", style = Type.nameSmall, maxLines = 1)
-                        Text(e.playlist.name, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(e.playlist.name, style = Type.list, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(if (e.keys.size == 1) "1 track" else "${e.keys.size} tracks", style = Type.meta)
                     }
                     LinkText("Undo", color = P.accent) { a.restorePlaylist(e) }

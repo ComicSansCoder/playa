@@ -100,6 +100,13 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   Android asks once per batch before files are changed. Naming pattern is in Settings.
   Tags: MP3, M4A, FLAC, OGG/Opus, WAV, AIFF, WMA. WebM can only be renamed.
 
+## Your own font
+Fonts you may use but not share stay out of the project: put them in a folder of your own as
+`res/font/interface_500.ttf`, `interface_600.ttf`, `interface_700.ttf` and `interface_italic_500.ttf`,
+with `res/values/faces.xml` naming the widgets' font (as in `app/src/openFonts`), and build with
+`-Pplaya.fonts=/that/folder`. Playlist names and typing keep Courier Prime. Such a build calls itself
+"-private": don't publish it.
+
 ## Licence
 Playa is free software under the GNU General Public License v3.0 (see `LICENSE`), because it
 includes NewPipeExtractor (GPL 3.0). It also uses libVLC (LGPL 2.1+) and jaudiotagger (LGPL); the

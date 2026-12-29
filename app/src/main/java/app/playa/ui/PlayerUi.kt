@@ -1,6 +1,9 @@
 package app.playa.ui
 
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import app.playa.data.Track
@@ -22,7 +25,7 @@ class PlayerUi(val p: VlcPlayer) : Player.Listener {
     var error by mutableStateOf<String?>(null)
     val fraction get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 
-    init { p.addListener(this); sync() }
+    init { sync() }
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.contains(Player.EVENT_PLAYER_ERROR)) error = player.playerError?.message
@@ -46,7 +49,11 @@ class PlayerUi(val p: VlcPlayer) : Player.Listener {
 @Composable
 fun rememberPlayerUi(p: VlcPlayer): PlayerUi {
     val ui = remember(p) { PlayerUi(p) }
-    DisposableEffect(ui) { onDispose { p.removeListener(ui) } }
-    LaunchedEffect(ui.playing) { while (ui.playing) { ui.sync(); delay(250) } }
+    DisposableEffect(ui) { p.addListener(ui); ui.sync(); onDispose { p.removeListener(ui) } }
+    // Only while Playa is on screen: music with the phone in a pocket doesn't wake the screen's code four times a second.
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(ui, ui.playing, owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) { ui.sync(); while (ui.playing) { delay(250); ui.sync() } }
+    }
     return ui
 }

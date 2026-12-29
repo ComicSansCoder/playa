@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,8 +22,8 @@ import app.playa.download.Download
 fun DownloadsScreen(ui: PlayerUi) {
     val a = LocalActions.current
     val dl = a.app.downloads
-    val list by dl.list.collectAsState()
-    val lib by a.app.library.library.collectAsState()
+    val list by dl.list.collectAsStateWithLifecycle()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
     val active = list.filter { it.state in app.playa.download.Downloads.ACTIVE }
     val finished = list.filter { it.state == "done" || it.state == "failed" }.sortedByDescending { it.at }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()

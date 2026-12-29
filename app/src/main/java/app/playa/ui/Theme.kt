@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -331,7 +332,9 @@ fun Popup(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
                 Modifier.padding(20.dp).fillMaxWidth()
                     .graphicsLayer { val s = 0.92f + 0.08f * shown.value; scaleX = s; scaleY = s }
                     .background(P.card).border(0.5.dp, P.hairline)
-                    .clickable(remember { MutableInteractionSource() }, null) {}.padding(18.dp),
+                    .clickable(remember { MutableInteractionSource() }, null) {}
+                    // Large text or a small screen: the buttons at the end can still be reached.
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(18.dp),
                 content = content,
             )
         }

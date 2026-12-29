@@ -35,8 +35,11 @@ class SleepTimer(private val p: VlcPlayer, private val scope: CoroutineScope) {
                 job = scope.launch {
                     delay((end - System.currentTimeMillis() - FADE).coerceAtLeast(0))
                     val start = p.volume.takeIf { it > 0 } ?: 100
-                    for (i in 1..20) { p.volume = start * (20 - i) / 20; delay(FADE / 20) }
-                    p.pause(); p.volume = start
+                    // Turned off (or set again) part-way through the fade: the volume comes back.
+                    try {
+                        for (i in 1..20) { p.volume = start * (20 - i) / 20; delay(FADE / 20) }
+                        p.pause()
+                    } finally { p.volume = start }
                     _at.value = null
                 }
             }

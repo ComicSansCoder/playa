@@ -5,11 +5,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
+import app.playa.online.Online
 import app.playa.tagger.Proposal
 import app.playa.tagger.taggingLine
 import kotlinx.coroutines.Job
@@ -41,17 +43,23 @@ private object Bulk {
 fun BulkTagScreen() {
     val a = LocalActions.current
     val app = a.app
-    val offline by app.settings.offlineOnly.collectAsState()
+    val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
     val b = Bulk
     var covers by remember { mutableStateOf(true) }
 
+    /** On the app's scope; if it fails, says so instead of leaving the page busy for ever. */
+    fun work(f: suspend () -> Unit) = app.scope.launch {
+        try { f() } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) { b.log = listOf("Stopped: " + Online.explain(e)); b.stage = "done" }
+    }
+
     fun find() {
         b.job?.cancel()
-        b.job = app.scope.launch {
+        b.job = work {
             b.stage = "reading"; b.proposals = emptyList(); b.ticked.clear(); b.log = emptyList()
             val songs = app.library.library.value.songs
             val untagged = app.autoTagger.untagged(songs) { d, n -> b.progress = "Reading tags: $d of $n files" }
-            if (untagged.isEmpty()) { b.stage = "done"; b.log = listOf("Every file already has MusicBrainz tags."); return@launch }
+            if (untagged.isEmpty()) { b.stage = "done"; b.log = listOf("Every file already has MusicBrainz tags."); return@work }
             b.stage = "matching"
             b.proposals = app.autoTagger.propose(untagged, lenient = true) { msg -> b.progress = msg }
                 .sortedWith(compareBy({ it.tags == null }, { it.target ?: it.track.title }))
@@ -62,7 +70,7 @@ fun BulkTagScreen() {
 
     fun save() {
         val todo = b.proposals.filter { b.ticked[it.track.key] == true && it.tags != null }
-        b.job = app.scope.launch {
+        b.job = work {
             b.stage = "saving"
             // A few at a time.
             val gate = kotlinx.coroutines.sync.Semaphore(4)

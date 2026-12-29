@@ -115,7 +115,8 @@ class AutoTagger(
         val tags = p.tags ?: return "?  ${p.track.title}: no match"
         val art = if (!cover) null else mb.cover(tags)
         return try {
-            val path = withContext(Dispatchers.IO) {
+            // Once begun it is finished: stopped between moving the file and telling the playlists, they'd lose the song.
+            val path = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 val out = writer.write(Uri.parse(p.track.uri), tags.copy(genre = tags.genre.ifBlank { p.old.genre }), art, script(), folder())
                 // A moved file has a new address: playlists, history and stars follow it.
                 out.moved?.let { n -> dao.rekey(p.track.key, p.track.copy(key = "local:$n", uri = n.toString(), artUri = n.toString())) }
@@ -123,6 +124,7 @@ class AutoTagger(
                 out.path
             }
             "✓  ${tags.artist} – ${tags.title} → $path"
+        } catch (e: CancellationException) { throw e
         } catch (e: Exception) { "✗  ${p.track.title}: ${e.message ?: e.javaClass.simpleName}" }
     }
 

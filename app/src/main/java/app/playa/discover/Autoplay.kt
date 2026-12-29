@@ -50,7 +50,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 @UnstableApi
 class Autoplay(private val app: PlayaApp) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.e("Playa", "autoplay failed", e) })
     private val player get() = app.player
     private val dao get() = app.db.dao()
 

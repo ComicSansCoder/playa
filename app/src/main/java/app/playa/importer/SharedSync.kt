@@ -68,13 +68,15 @@ class SharedSync(
      * Adds the playlist at [link] (or finds it, if it's already here) and starts its first check.
      * Returns its id at once; the songs arrive when the check is done.
      */
-    suspend fun add(link: String): Long {
+    suspend fun add(link: String): Long = adding.withLock {
         val (service, url) = tidy(link) ?: error("That isn't a Spotify, Apple Music or YouTube playlist link")
-        dao.sharedListsOnce().firstOrNull { it.url == url }?.let { return it.id }
+        dao.sharedListsOnce().firstOrNull { it.url == url }?.let { return@withLock it.id }
         val id = dao.insertShared(SharedList(url = url, service = service, name = serviceName(service) + " playlist"))
         scope.launch { runCatching { sync(id) } }
-        return id
+        id
     }
+    /** One at a time: a link tapped twice is one playlist. */
+    private val adding = Mutex()
 
     /**
      * Imports a Spotify playlist as one of your own playlists, once (it doesn't follow the site).
@@ -113,6 +115,7 @@ class SharedSync(
                 val list = dao.sharedList(id) ?: return@withLock null
                 try {
                     val remote = withContext(Dispatchers.IO) { sites.read(list.service, list.url) }
+                    SharedSites.doubt(remote.songs?.size ?: remote.tracks.orEmpty().size, remote.total, dao.sharedKeys(id).size)?.let { throw java.io.IOException(it) }
                     val (tracks, labels, missing, failed) = if (remote.tracks != null) Found(remote.tracks.map { library.owned(it) ?: it }, null, emptyList(), 0)
                         else find(list.service, remote.songs.orEmpty(), retryMisses)
                     val note = listOfNotNull(remote.note, failed.takeIf { it > 0 }?.let {

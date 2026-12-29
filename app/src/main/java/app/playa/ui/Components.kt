@@ -19,6 +19,7 @@ import androidx.compose.material.icons.sharp.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -657,8 +658,8 @@ fun TrackRow(
     val pick = Pick("t:${inPlaylist ?: ""}:$index:${t.key}", t.title, { listOf(t) }, inPlaylist = inPlaylist, position = stored, starKey = starKey, stream = !local, outside = !saved && inPlaylist == null)
     val selected = a.selection.has(pick.id)
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
-    val short by a.app.settings.swipeShort.collectAsState()
-    val long by a.app.settings.swipeLong.collectAsState()
+    val short by a.app.settings.swipeShort.collectAsStateWithLifecycle()
+    val long by a.app.settings.swipeLong.collectAsStateWithLifecycle()
     fun act(name: String) = if (name == "Add to queue") SwipeAction("Add to queue") { a.enqueue(listOf(t), exact) } else SwipeAction("Play next") { a.playNext(listOf(t), exact) }
     val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next))
     else listOfNotNull(act(short), long.takeIf { it != "None" && it != short }?.let(::act))

@@ -66,7 +66,7 @@ object StreamRelay {
         return s
     }
 
-    private fun serve(sock: Socket) = sock.use {
+    private fun serve(sock: Socket) = sock.use<Socket, Unit> {
         try {
             sock.soTimeout = 15_000
             val head = readHead(sock.getInputStream()) ?: return
@@ -81,6 +81,9 @@ object StreamRelay {
             relay(stream, out, m?.groupValues?.get(1)?.toLong() ?: 0L, m?.groupValues?.get(2)?.toLongOrNull(), ranged = m != null, head = req[0] == "HEAD")
         } catch (e: Exception) {
             // libVLC went away (a skip, a stop) or the site failed: the connection just ends.
+        } catch (e: Error) {
+            // Out of stack or memory in this one request (an odd page in the extractor): the song fails, not the app.
+            android.util.Log.e("Playa", "stream relay", e)
         }
     }
 
@@ -128,7 +131,7 @@ object StreamRelay {
     }
 
     private fun renewed(s: Stream): Boolean {
-        val u = try { s.renew() } catch (e: Exception) { null } ?: return false
+        val u = try { s.renew() } catch (e: Exception) { null } catch (e: StackOverflowError) { null } ?: return false
         s.url = u; return true
     }
 

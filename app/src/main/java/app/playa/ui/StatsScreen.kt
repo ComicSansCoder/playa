@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,19 +43,19 @@ fun StatsScreen(ui: PlayerUi) {
     var span by rememberSaveable { mutableStateOf("Week") }
     val now = remember { System.currentTimeMillis() }
     val since = when (span) { "Week" -> now - 7 * 86_400_000L; "Month" -> now - 30 * 86_400_000L; else -> 0L }
-    val week by dao.listenedMs(now - 7 * 86_400_000L).collectAsState(0L)
-    val all by dao.listenedMs(0).collectAsState(0L)
-    val plays by dao.playCount(since).collectAsState(0)
+    val week by remember(now) { dao.listenedMs(now - 7 * 86_400_000L) }.collectAsStateWithLifecycle(0L)
+    val all by remember { dao.listenedMs(0) }.collectAsStateWithLifecycle(0L)
+    val plays by remember(since) { dao.playCount(since) }.collectAsStateWithLifecycle(0)
     // More rows than are shown: the same song as a file and as a stream (or an artist spelled two
     // ways, or as their "- Topic" channel) are counted together, then the top ones kept.
-    val rawTracks by dao.topTracks(since, 200).collectAsState(emptyList())
-    val rawArtists by dao.topArtists(since, 200).collectAsState(emptyList())
+    val rawTracks by remember(since) { dao.topTracks(since, 200) }.collectAsStateWithLifecycle(emptyList())
+    val rawArtists by remember(since) { dao.topArtists(since, 200) }.collectAsStateWithLifecycle(emptyList())
     val topTracks = remember(rawTracks) { mergeTracks(rawTracks, a::localOf).take(10) }
     val topArtists = remember(rawArtists) { mergeArtists(rawArtists).take(8) }
-    val topAlbums by dao.topAlbums(since, 8).collectAsState(emptyList())
-    val lib by a.app.library.library.collectAsState()
-    val history by dao.history(100).collectAsState(emptyList())
-    val deleted by a.app.trash.items.collectAsState()
+    val topAlbums by remember(since) { dao.topAlbums(since, 8) }.collectAsStateWithLifecycle(emptyList())
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
+    val history by remember { dao.history(100) }.collectAsStateWithLifecycle(emptyList())
+    val deleted by a.app.trash.items.collectAsStateWithLifecycle()
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().snakeRail(listState).padding(horizontal = 18.dp), state = listState) {

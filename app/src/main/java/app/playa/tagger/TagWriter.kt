@@ -156,7 +156,23 @@ class TagWriter(private val ctx: Context) {
      * Writes the tagged copy [tmp] back over [uri]. Tags usually fit in the space a file keeps for
      * them, and then only the changed parts are written: a few kilobytes of a 40 MB FLAC.
      */
-    private fun putBack(uri: Uri, tmp: File) {
+    private fun putBack(uri: Uri, tmp0: File) = rescue.keeping(uri.toString(), tmp0) { copy -> overwrite(uri, copy) }
+
+    /** The whole tagged song is kept in Playa's own storage until it's safely in place (see [Rescue]). */
+    private val rescue = Rescue(File(ctx.filesDir, "rescue"))
+
+    /**
+     * Finishes saves that were cut short (Playa was killed, the phone was full) from the copies kept.
+     * Returns how many songs were put right. Called once, at launch.
+     */
+    fun recover(): Int = rescue.recover { address, copy ->
+        val uri = Uri.parse(address)
+        val now = ctx.contentResolver.query(uri, arrayOf(Document.COLUMN_SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else null }
+        // Gone, or longer than what was being written: someone else has dealt with it since.
+        if (now == null || now > copy.length()) false else { overwrite(uri, copy); true }
+    }
+
+    private fun overwrite(uri: Uri, tmp: File) {
         val done = runCatching {
             ctx.contentResolver.openFileDescriptor(uri, "rw")!!.use { pfd ->
                 java.io.FileInputStream(pfd.fileDescriptor).channel.use { old -> java.io.FileOutputStream(pfd.fileDescriptor).channel.use { out -> tmp.inputStream().channel.use { new ->
@@ -179,7 +195,13 @@ class TagWriter(private val ctx: Context) {
                 } } }
             }
         }.getOrDefault(false)
-        if (!done) ctx.contentResolver.openOutputStream(uri, "wt")!!.use { out -> tmp.inputStream().use { it.copyTo(out, PART) } }
+        if (done) return
+        // From here until the last byte is written, the copy is the only whole one: on disk first.
+        java.io.RandomAccessFile(tmp, "rw").use { it.fd.sync() }
+        (ctx.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("Can't write to this file")).use { out ->
+            tmp.inputStream().use { it.copyTo(out, PART) }
+            out.flush(); (out as? java.io.FileOutputStream)?.let { runCatching { it.fd.sync() } }
+        }
     }
 
     /**
@@ -233,10 +255,15 @@ class TagWriter(private val ctx: Context) {
         // Only the capitals differ: the phone's storage takes that for the same name, already in use,
         // and would add " (1)". So it goes by way of another name.
         if (name != newName && name.equals(newName, ignoreCase = true))
-            current = DocumentsContract.renameDocument(cr, current, "playa-$newName") ?: current
-        if (name != newName) current = DocumentsContract.renameDocument(cr, current, newName) ?: current
+            current = rename(current, "playa-$newName")
+        if (name != newName) current = rename(current, newName)
         return current.takeIf { it != doc }
     }
+
+    /** Renames, or leaves the name if that fails: by now the file may have moved, and its new address must reach the caller. */
+    private fun rename(doc: Uri, name: String): Uri =
+        runCatching { DocumentsContract.renameDocument(ctx.contentResolver, doc, name) }
+            .onFailure { android.util.Log.w("Playa", "rename failed", it) }.getOrNull() ?: doc
 
     private fun child(tree: Uri, parent: Uri, name: String): Uri? {
         // On the phone's own storage a folder's id is its path, so it's asked for directly:
@@ -296,7 +323,8 @@ class TagWriter(private val ctx: Context) {
 
     private fun copyToCache(uri: Uri, ext: String): File {
         val f = File.createTempFile("tag", ".$ext", ctx.cacheDir)
-        ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it, PART) } }
+        try { (ctx.contentResolver.openInputStream(uri) ?: throw java.io.IOException("Can't read this file")).use { i -> f.outputStream().use { i.copyTo(it, PART) } } }
+        catch (e: Throwable) { f.delete(); throw e }
         return f
     }
 
@@ -308,7 +336,7 @@ class TagWriter(private val ctx: Context) {
         val movedFrom = java.util.concurrent.ConcurrentHashMap<String, String>()
         /** Where [script] puts a file under the folder named [rootName]: (folder path ending in "/", file name with extension). */
         fun plan(script: String, t: TagSet, rootName: String, ext: String): Pair<String, String> {
-            val path = PicardScript.render(script, t).ifBlank { t.title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().ifBlank { "track" } }
+            val path = PicardScript.render(script, t).ifBlank { PicardScript.fit(t.title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim()).ifBlank { "track" } }
             val dir = path.substringBeforeLast('/', "")
             val root = if (rootName.isBlank()) "" else rootName.trimEnd('/') + "/"
             return (if (dir.isEmpty()) root else "$root$dir/") to "${path.substringAfterLast('/')}.$ext"

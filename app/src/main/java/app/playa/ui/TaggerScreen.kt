@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,9 +52,9 @@ fun TaggerScreen(tracks: List<Track>) {
     val app = a.app
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val offline by app.settings.offlineOnly.collectAsState()
-    val script by app.settings.namingScript.collectAsState()
-    val folder by app.settings.libraryFolder.collectAsState()
+    val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
+    val script by app.settings.namingScript.collectAsStateWithLifecycle()
+    val folder by app.settings.libraryFolder.collectAsStateWithLifecycle()
     val albumMode = tracks.size > 1
 
     var rows by remember { mutableStateOf<List<FileRow>?>(null) }
@@ -95,10 +96,13 @@ fun TaggerScreen(tracks: List<Track>) {
     }
 
     LaunchedEffect(Unit) {
-        val loaded = withContext(Dispatchers.IO) { 
+        // A file that's gone, or can't be read, is left out; the others can still be tagged.
+        val loaded = withContext(Dispatchers.IO) {
             val gate = Semaphore(4)
-            tracks.map { t -> async { gate.withPermit { FileRow(t, app.tagWriter.read(Uri.parse(t.uri))) } } }.awaitAll()
+            tracks.map { t -> async { gate.withPermit { runCatching { FileRow(t, app.tagWriter.read(Uri.parse(t.uri))) }.getOrNull() } } }.awaitAll().filterNotNull()
         }
+        if (loaded.size < tracks.size) err = if (loaded.isEmpty()) "Couldn't read ${if (tracks.size == 1) "this file" else "these files"}. Moved or deleted?" else "${tracks.size - loaded.size} of ${tracks.size} files couldn't be read"
+        if (loaded.isEmpty()) { busy = null; return@LaunchedEffect }
         rows = loaded
         val first = loaded.first().info.tags
         qTitle = first.title
@@ -146,7 +150,7 @@ fun TaggerScreen(tracks: List<Track>) {
                     try {
                         // Nearly always here already; a slow archive doesn't hold the tags up for long.
                         val cover = if (covers && row.tags.mbReleaseId != null) withTimeoutOrNull(15_000) { app.musicBrainz.cover(row.tags) } else null
-                        val out = withContext(Dispatchers.IO) {
+                        val out = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                             app.tagWriter.write(Uri.parse(row.track.uri), row.tags, cover, by, folder).also { w ->
                                 // A renamed or moved file has a new address: playlists and history follow it.
                                 w.moved?.let { n -> app.db.dao().rekey(row.track.key, row.track.copy(key = "local:$n", uri = n.toString(), artUri = n.toString())) }

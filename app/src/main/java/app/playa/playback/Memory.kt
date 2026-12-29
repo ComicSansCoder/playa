@@ -70,6 +70,7 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
         val all = p.queueTracks; val at = p.currentMediaItemIndex.coerceAtLeast(0)
         fun kept(t: Track) = !t.key.startsWith(app.playa.Requests.OPENED)
         val s = QueueStore.Saved(all.filter(::kept), all.take(at).count(::kept), if (all.getOrNull(at)?.let(::kept) != false) p.currentPosition else 0, p.repeatMode, p.shuffleModeEnabled)
-        scope.launch(Dispatchers.IO) { runCatching { store.save(s) } }
+        val order = store.order()
+        scope.launch(Dispatchers.IO) { runCatching { store.save(s, order) }.onFailure { android.util.Log.w("Playa", "queue not saved", it) } }
     }
 }

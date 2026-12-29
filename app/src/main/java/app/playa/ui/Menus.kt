@@ -35,7 +35,8 @@ fun GreyMenu(open: Boolean, onDismiss: () -> Unit, items: List<Pair<String, () -
 @Composable
 fun selectionItems(): List<Pair<String, () -> Unit>> {
     val a = LocalActions.current
-    val scope = rememberCoroutineScope()
+    // The app's scope: this menu goes as soon as nothing is selected, and would take its work with it.
+    val scope = a.app.scope
     val picks = a.selection.picks.values.toList()
     fun run(f: suspend (List<Track>) -> Unit): () -> Unit = {
         scope.launch { val t = picks.flatMap { it.tracks() }; a.selection.clear(); f(t) }

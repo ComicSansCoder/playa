@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +56,7 @@ private fun mark(service: String) = when (service) { "spotify" -> "SPOTIFY"; "ap
 @Composable
 fun SharedArt(list: SharedList, modifier: Modifier = Modifier, showMark: Boolean = true) {
     val a = LocalActions.current
-    val busy by a.app.shared.busy.collectAsState()
+    val busy by a.app.shared.busy.collectAsStateWithLifecycle()
     val file = a.app.shared.artFile(list.id)
     // Read again when a check may have drawn a new picture.
     val bmp by produceState<ImageBitmap?>(null, list.id, list.art, list.checkedAt) {
@@ -76,14 +77,14 @@ fun SharedArt(list: SharedList, modifier: Modifier = Modifier, showMark: Boolean
 @Composable
 fun SharedRow() {
     val a = LocalActions.current
-    val lists by a.dao.sharedLists().collectAsState(null)
+    val lists by remember { a.dao.sharedLists() }.collectAsStateWithLifecycle(null)
     val all = lists ?: return
     if (all.isEmpty()) {
         Text("Import a playlist from Spotify, Apple Music or YouTube Music. It stays as it is there: songs added or removed on the site follow here when you open it. Playlists in Sync aren't part of your library.",
             style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
         return
     }
-    val sort by a.app.settings.sharedSort.collectAsState()
+    val sort by a.app.settings.sharedSort.collectAsStateWithLifecycle()
     val sorted = remember(all, sort) {
         when (sort) {
             "Added" -> all.sortedByDescending { it.createdAt }
@@ -102,7 +103,7 @@ fun SharedRow() {
 private fun SharedSquare(l: SharedList, modifier: Modifier) {
     val a = LocalActions.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val busy by a.app.shared.busy.collectAsState()
+    val busy by a.app.shared.busy.collectAsStateWithLifecycle()
     val pick = Pick("sh:${l.id}", l.name, { a.dao.sharedTracksOnce(l.id) }, listKey = "sh:${l.id}")
     val selected = a.selection.has(pick.id)
     Column(modifier.tapOrHold(
@@ -173,11 +174,11 @@ private fun ago(at: Long): String {
 @Composable
 fun SharedPage(id: Long, ui: PlayerUi) {
     val a = LocalActions.current
-    val list by a.dao.sharedListFlow(id).collectAsState(null)
+    val list by remember(id) { a.dao.sharedListFlow(id) }.collectAsStateWithLifecycle(null)
     val l = list ?: return
-    val tracks by a.dao.sharedTracks(id).collectAsState(emptyList())
-    val busy by a.app.shared.busy.collectAsState()
-    val offline by a.app.settings.offlineOnly.collectAsState()
+    val tracks by remember(id) { a.dao.sharedTracks(id) }.collectAsStateWithLifecycle(emptyList())
+    val busy by a.app.shared.busy.collectAsStateWithLifecycle()
+    val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var removing by remember { mutableStateOf(false) }
     var showMissing by rememberSaveable(id) { mutableStateOf(false) }
@@ -213,7 +214,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                 artContent = { SharedArt(l, Modifier.fillMaxSize()) }) {
                 Text(if (checking) (if (l.checkedAt == 0L) "Reading the playlist…" else "Checking for changes…") else run { now; ago(l.checkedAt) },
                     style = Type.meta.copy(color = if (checking) P.accent else P.graphite), modifier = Modifier.weight(1f).padding(vertical = 10.dp))
-                val autoDl = "sh:$id" in a.app.settings.autoDownload.collectAsState().value
+                val autoDl = "sh:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
                 MoreButton(listOfNotNull(
                     ("Check now" to { check(true) }).takeIf { !checking },
                     (if (autoDl) "Stop downloading new tracks" else "Download new tracks") to {
@@ -279,7 +280,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
 fun SharedKeys() {
     val a = LocalActions.current
     val secrets = a.app.secrets
-    val names by secrets.names.collectAsState()
+    val names by secrets.names.collectAsStateWithLifecycle()
     var cid by remember { mutableStateOf("") }
     var sec by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }

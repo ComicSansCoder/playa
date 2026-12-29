@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
@@ -81,11 +82,12 @@ fun SortControls(sort: String, down: Boolean, options: List<String>, onSort: (St
 @Composable
 fun PlaylistPage(id: Long, ui: PlayerUi) {
     val a = LocalActions.current
-    val lists by a.dao.playlists().collectAsState(emptyList())
+    val lists by remember { a.dao.playlists() }.collectAsStateWithLifecycle(emptyList())
     DisposableEffect(id) { a.pagePlaylist = id; onDispose { if (a.pagePlaylist == id) a.pagePlaylist = null } }
     val summary = lists.firstOrNull { it.id == id } ?: return
-    val stored by a.dao.playlistTracks(id).collectAsState(emptyList())
-    val scope = rememberCoroutineScope()
+    val stored by remember(id) { a.dao.playlistTracks(id) }.collectAsStateWithLifecycle(emptyList())
+    // The app's scope: a new order or name is saved even if the page is left at once.
+    val scope = a.app.scope
     val haptic = LocalHapticFeedback.current
     var renaming by remember { mutableStateOf(false) }
     var sort by rememberSaveable(id) { mutableStateOf("Custom") }
@@ -94,9 +96,11 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     var editing by rememberSaveable(id) { mutableStateOf(false) }
     // While editing, the order lives here and is written back when a drag ends.
     val order = remember(id) { mutableStateListOf<Track>() }
-    LaunchedEffect(stored) { order.clear(); order.addAll(stored) }
-    val offline by a.app.settings.offlineOnly.collectAsState()
-    val pinned by a.app.settings.pinned.collectAsState()
+    var dragging by remember { mutableIntStateOf(-1) }
+    // Not under a finger that's dragging: the row it holds would no longer be where it was.
+    LaunchedEffect(stored) { if (dragging < 0) { order.clear(); order.addAll(stored) } }
+    val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
+    val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
     // Offline only, a cached stream shows like a file; the rest are hidden.
     val localCount = order.count { if (offline) a.app.cache.offline(it) else a.isLocal(it) }
     val streamCount = order.size - localCount
@@ -112,7 +116,6 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     // Edit: rename it, and (in its own order) drag tracks; the new name is kept when Done is tapped.
     var nameEdit by remember(id, editing) { mutableStateOf(summary.name) }
     fun finishEdit() { editing = false; val n = nameEdit.trim(); if (n.isNotEmpty() && n != summary.name) scope.launch { a.dao.rename(id, n) } }
-    var dragging by remember { mutableIntStateOf(-1) }
     var offset by remember { mutableFloatStateOf(0f) }
     var rowH by remember { mutableIntStateOf(1) }
 
@@ -125,7 +128,7 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                 SortControls(sort, down, PLAYLIST_TRACK_SORTS, { sort = it; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }) { down = !down }
                 Spacer(Modifier.weight(1f))
                 LinkText(if (editing) "Done" else "Edit", color = if (editing) P.accent else P.graphite) { if (editing) finishEdit() else editing = true }
-                val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsState().value
+                val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
                 MoreButton(listOfNotNull(
                     (if (autoDl) "Stop downloading new tracks" else "Download new tracks") to {
                         a.app.settings.setAutoDownload("pl:$id", !autoDl)
@@ -153,8 +156,14 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                     Box(Modifier.size(width = 44.dp, height = 46.dp).pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = { dragging = index; offset = 0f; haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
-                            onDragEnd = { dragging = -1; offset = 0f; val keys = order.map { it.key }; scope.launch { a.dao.replaceEntries(id, keys) } },
-                            onDragCancel = { dragging = -1; offset = 0f },
+                            onDragEnd = {
+                                dragging = -1; offset = 0f
+                                // Whatever came or went meanwhile (a download taking a stream's place) counts too.
+                                val now = stored.map { it.key }; val here = now.toHashSet(); val mine = order.map { it.key }.filter { it in here }
+                                val keys = mine + (now - mine.toSet())
+                                scope.launch { a.dao.replaceEntries(id, keys) }
+                            },
+                            onDragCancel = { dragging = -1; offset = 0f; order.clear(); order.addAll(stored) },
                         ) { c, d ->
                             c.consume(); offset += d.y
                             while (offset > rowH / 2f && dragging < order.size - 1) { order.add(dragging + 1, order.removeAt(dragging)); dragging++; offset -= rowH; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
@@ -179,9 +188,9 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
 @Composable
 fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
     val a = LocalActions.current
-    val lib by a.app.library.library.collectAsState()
-    val most by a.dao.mostPlayed(50).collectAsState(emptyList())
-    val starred by a.app.starred.collectAsState()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
+    val most by remember { a.dao.mostPlayed(50) }.collectAsStateWithLifecycle(emptyList())
+    val starred by a.app.starred.collectAsStateWithLifecycle()
     val weekAgo = remember { System.currentTimeMillis() - 7L * 24 * 3600_000 }
     val folder = kind.removePrefix("folder:").takeIf { kind.startsWith("folder:") }
     val tracks = when {
@@ -204,7 +213,7 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
                 artContent = { PlaylistArt("auto:$kind", name, "auto", Modifier.fillMaxSize()) }) {
                 SortControls(sort, down, listOf(if (kind == "new") "Added" else "Custom") + PLAYLIST_TRACK_SORTS.drop(2), { sort = it }) { down = !down }
                 Spacer(Modifier.weight(1f))
-                val pinned by a.app.settings.pinned.collectAsState()
+                val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
                 MoreButton(listOfNotNull(
                     (if ("auto:$kind" in pinned) "Unpin" else "Pin to the front") to { a.app.settings.setPinned("auto:$kind", "auto:$kind" !in pinned) },
                     "New art" to { a.app.settings.newArt("auto:$kind") },

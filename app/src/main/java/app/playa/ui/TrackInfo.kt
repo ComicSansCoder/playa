@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -84,8 +85,8 @@ object TrackLookup {
 @Composable
 fun TrackInfoPage(t: Track, ui: PlayerUi) {
     val a = LocalActions.current
-    val offline by a.app.settings.offlineOnly.collectAsState()
-    val lib by a.app.library.library.collectAsState()
+    val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
     val (artist, title) = Names.shown(t)
     val local = a.localOf(t)
     var info by remember(t.key) { mutableStateOf<RecordingInfo?>(null) }

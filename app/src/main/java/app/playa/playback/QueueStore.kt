@@ -12,7 +12,13 @@ class QueueStore(ctx: Context) {
 
     data class Saved(val tracks: List<Track>, val index: Int, val positionMs: Long, val repeat: Int, val shuffle: Boolean)
 
-    fun save(s: Saved) {
+    private val orders = java.util.concurrent.atomic.AtomicLong()
+    private var written = 0L
+    /** Taken when the queue is looked at, so a save that was overtaken by a newer one is dropped. */
+    fun order(): Long = orders.incrementAndGet()
+
+    @Synchronized fun save(s: Saved, order: Long = order()) {
+        if (order < written) return
         val arr = JSONArray()
         s.tracks.forEach { t ->
             arr.put(JSONObject().put("k", t.key).put("u", t.uri).put("t", t.title).put("a", t.artist).put("al", t.album ?: "")
@@ -20,7 +26,7 @@ class QueueStore(ctx: Context) {
         }
         val o = JSONObject().put("tracks", arr).put("index", s.index).put("pos", s.positionMs).put("repeat", s.repeat).put("shuffle", s.shuffle)
         val tmp = File(file.path + ".tmp")
-        tmp.writeText(o.toString()); tmp.renameTo(file)
+        tmp.writeText(o.toString()); if (tmp.renameTo(file)) written = order
     }
 
     fun load(): Saved? = runCatching {

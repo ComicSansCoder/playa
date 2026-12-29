@@ -32,6 +32,7 @@ import androidx.compose.material.icons.sharp.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,30 +94,30 @@ private val SECTIONS = listOf("Library", "Downloads", "Files", "History & Stats"
 @Composable
 private fun Root(app: PlayaApp) {
     val ui = rememberPlayerUi(app.player)
-    val nav = remember { Nav() }
+    val nav = androidx.lifecycle.viewmodel.compose.viewModel<NavModel>().nav
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var message by remember { mutableStateOf<String?>(null) }
     // An Undo button on the message, for things that can be put back (queue and playlist removals).
     var undo by remember { mutableStateOf<(() -> Unit)?>(null) }
     val actions = remember { Actions(app, nav, { message = it; undo = null }, { m, u -> message = m; undo = u }) }
-    val stars by app.db.dao().starKeys().collectAsState(emptyList())
+    val stars by remember { app.db.dao().starKeys() }.collectAsStateWithLifecycle(emptyList())
     LaunchedEffect(stars) { actions.stars = stars.toSet() }
     // Autoplay's suggestions aren't "in the queue" for the accent elsewhere until they play.
-    val suggested by app.autoplay.added.collectAsState()
+    val suggested by app.autoplay.added.collectAsStateWithLifecycle()
     LaunchedEffect(ui.queue, suggested) { actions.queueKeys = ui.queue.mapTo(HashSet()) { it.key } - suggested }
     LaunchedEffect(ui.track?.key) { actions.playingKey = ui.track?.key }
-    val libStreams by app.settings.libraryStreams.collectAsState()
-    val offlineNow by app.settings.offlineOnly.collectAsState()
+    val libStreams by app.settings.libraryStreams.collectAsStateWithLifecycle()
+    val offlineNow by app.settings.offlineOnly.collectAsStateWithLifecycle()
     LaunchedEffect(libStreams, offlineNow) { actions.streamsInLibrary = libStreams && !offlineNow }
-    val songs by app.songs.collectAsState()
+    val songs by app.songs.collectAsStateWithLifecycle()
     LaunchedEffect(songs) { actions.savedStreams = songs.filter { it.isOnline }.mapTo(HashSet()) { it.key } }
-    val offline by app.settings.offlineOnly.collectAsState()
-    val tagged by app.autoTagged.collectAsState()
-    val notice by app.notice.collectAsState()
+    val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
+    val tagged by app.autoTagged.collectAsStateWithLifecycle()
+    val notice by app.notice.collectAsStateWithLifecycle()
     LaunchedEffect(notice) { notice?.let { message = it; app.notice.value = null } }
     LaunchedEffect(tagged) { if (tagged > 0) { message = "Tagged $tagged new ${if (tagged == 1) "file" else "files"} with MusicBrainz (see Settings)"; app.autoTagged.value = 0 } }
     // Opens where it was left.
-    val section by app.settings.lastSection.collectAsState()
+    val section by app.settings.lastSection.collectAsStateWithLifecycle()
     val searching = nav.top == Route.Search
     val sheetScope = rememberCoroutineScope()
     val sheet = remember { Sheet(sheetScope) }
@@ -169,17 +170,17 @@ private fun Root(app: PlayaApp) {
     LaunchedEffect(ui.track == null) { if (ui.track == null && sheet.isOpen) sheet.pos.snapTo(1f) }
     // Moving to another page or section folds Quick settings away.
     LaunchedEffect(section, nav.top) { quick = false }
-    val accent by app.settings.accent.collectAsState()
-    val fadeS by app.settings.sheenFade.collectAsState()
-    val edgeSpeed by app.settings.edgeSpeed.collectAsState()
+    val accent by app.settings.accent.collectAsStateWithLifecycle()
+    val fadeS by app.settings.sheenFade.collectAsStateWithLifecycle()
+    val edgeSpeed by app.settings.edgeSpeed.collectAsStateWithLifecycle()
     LaunchedEffect(fadeS, edgeSpeed) { Idle.QUIET_MS = fadeS * 1000L; EdgeScroll.SPEED_DP = when (edgeSpeed) { "Slow" -> 500f; "Fast" -> 1500f; else -> 900f } }
     // Light, dark, and the night light (which is always dark), checked again every minute for the routine.
-    val themeSetting by app.settings.theme.collectAsState()
-    val nightMode by app.settings.nightLight.collectAsState()
-    val nightK by app.settings.nightKelvin.collectAsState()
-    val nightFrom by app.settings.nightFrom.collectAsState()
-    val nightTo by app.settings.nightTo.collectAsState()
-    val nightSnooze by app.settings.nightSnooze.collectAsState()
+    val themeSetting by app.settings.theme.collectAsStateWithLifecycle()
+    val nightMode by app.settings.nightLight.collectAsStateWithLifecycle()
+    val nightK by app.settings.nightKelvin.collectAsStateWithLifecycle()
+    val nightFrom by app.settings.nightFrom.collectAsStateWithLifecycle()
+    val nightTo by app.settings.nightTo.collectAsStateWithLifecycle()
+    val nightSnooze by app.settings.nightSnooze.collectAsStateWithLifecycle()
     var nightNow by remember { mutableStateOf(app.settings.nightOn()) }
     LaunchedEffect(nightMode, nightFrom, nightTo, nightSnooze) { while (true) { nightNow = app.settings.nightOn(); delay(30_000) } }
     LaunchedEffect(nightNow, nightK) { Night.kelvin = if (nightNow) nightK else 0 }
@@ -198,7 +199,6 @@ private fun Root(app: PlayaApp) {
     // Deleting asks here first; files in chosen folders have no trash, so it can't be undone.
     var deleting by remember { mutableStateOf<List<app.playa.data.Track>?>(null) }
     LaunchedEffect(actions.trashRequest) { actions.trashRequest?.let { deleting = it; actions.trashRequest = null } }
-    val deleteScope = rememberCoroutineScope()
 
     // Adding to playlists opens the PLAYLISTS row: on Home it's the row itself, elsewhere it's docked above the player.
     LaunchedEffect(actions.addToPlaylist) { if (actions.addToPlaylist != null) sheet.hide() }
@@ -226,7 +226,7 @@ private fun Root(app: PlayaApp) {
                                 Text("${actions.selection.picks.size}", style = Type.masthead.copy(fontSize = 24.sp), maxLines = 1, modifier = Modifier.weight(1f))
                                 // The actions chosen in Settings as buttons; everything else under ⋮ (tap, or hold and slide).
                                 val all = selectionItems()
-                                val quick by app.settings.quickActions.collectAsState()
+                                val quick by app.settings.quickActions.collectAsStateWithLifecycle()
                                 val shown = quick.mapNotNull { q -> all.firstOrNull { it.first == q || (q == "Star" && it.first == "Unstar") || (q == "Add to playlist" && it.first == "Add to library") || (q == "Add to library" && it.first == "Add to playlist") } }.distinctBy { it.first }
                                 shown.forEach { (label, run) -> LinkText(QUICK_LABELS[label] ?: label, color = P.ink) { run() } }
                                 MoreButton(all.filterNot { it in shown })
@@ -264,7 +264,7 @@ private fun Root(app: PlayaApp) {
                             if (initialState.first is Route || targetState.first is Route) Motion.sharedX(targetState.second >= initialState.second, slide)
                             else Motion.fadeThrough()
                         }, contentKey = { it.first }, label = "page") { (k, _) ->
-                          pages.SaveableStateProvider(k.toString()) {
+                          pages.SaveableStateProvider(pageKey(k)) {
                             when (k) {
                                 is Route.AlbumPage -> AlbumPage(k.id, ui)
                                 is Route.PlaylistPage -> PlaylistPage(k.id, ui)
@@ -290,7 +290,7 @@ private fun Root(app: PlayaApp) {
                             QuickPanel { quick = false }
                         }
                         // With the tabs at the bottom (or the playlists open there, adding to them), messages show at the top.
-                        val tabsAt by app.settings.homeTabsAt.collectAsState()
+                        val tabsAt by app.settings.homeTabsAt.collectAsStateWithLifecycle()
                         if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(if (tabsAt == "Bottom" || actions.addToPlaylist != null) Alignment.TopCenter else Alignment.BottomCenter)) { message = null; undo = null }
                         SectionMenuPanel(menu, if (searching) null else section, Modifier.padding(start = 12.dp))
                     }
@@ -317,7 +317,7 @@ private fun Root(app: PlayaApp) {
                 }
                 (Incoming.ask as? Ask.Link)?.let { l -> LinkPopup(l.text) { Incoming.ask = null } }
                 // The welcome tour: on a first launch, or when asked for again in Settings.
-                if (!app.settings.introSeen.collectAsState().value) Intro { app.settings.setIntroSeen(true) }
+                if (!app.settings.introSeen.collectAsStateWithLifecycle().value) Intro { app.settings.setIntroSeen(true) }
                 RenamePopup()
                 StreamSwapPopup()
                 actions.confirming?.let { (text, yes, then) ->
@@ -337,12 +337,12 @@ private fun Root(app: PlayaApp) {
                         Row {
                             LinkText("Delete") {
                                 deleting = null
-                                deleteScope.launch {
+                                app.scope.launch {
                                     val failed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                         list.count { t -> runCatching { app.tagWriter.delete(android.net.Uri.parse(t.uri)) }.getOrDefault(false) != true }
                                     }
                                     message = if (failed == 0) "Deleted" else "$failed couldn't be deleted"
-                                    app.library.rescan()
+                                    app.library.refresh()
                                 }
                             }
                             LinkText("Cancel", color = P.graphite) { deleting = null }

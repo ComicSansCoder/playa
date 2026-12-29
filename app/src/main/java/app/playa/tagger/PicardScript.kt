@@ -21,14 +21,38 @@ object PicardScript {
     /** Evaluates [script] into "folders/name" (no extension), cleaned for use as a path. */
     fun render(script: String, t: TagSet): String {
         val v = vars(t).mapValues { it.value.replace('/', '_') }
-        val out = Parser(script.replace("\r", "").replace("\n", ""), v).run()
+        val out = Parser(script.take(MAX_SCRIPT).replace("\r", "").replace("\n", ""), v, 0).run()
         return out.split('/').map(::cleanSegment).filter { it.isNotEmpty() }.joinToString("/")
     }
 
     private fun cleanSegment(s: String) =
-        s.replace(Regex("[\\\\:*?\"<>|\\p{Cntrl}]"), "_").trim().trimEnd('.').take(150)
+        fit(s.replace(Regex("[\\\\:*?\"<>|\\p{Cntrl}]"), "_").trim())
 
-    private class Parser(val s: String, val vars: Map<String, String>) {
+    private const val MAX_SCRIPT = 20_000
+    /** Functions inside functions: far past any real script, well short of running out of stack. */
+    private const val MAX_DEPTH = 60
+    /** Storage takes names of up to 255 bytes; this leaves room for the extension and "playa-" (see TagWriter). */
+    private const val MAX_BYTES = 200
+
+    /**
+     * [name] as a file or folder may be called: at most 150 characters and [MAX_BYTES] bytes (Japanese
+     * takes 3 a character, an emoji 4), never cut through a character, and not starting with a dot:
+     * those are hidden, and the library skips them. Can be empty.
+     */
+    fun fit(name: String): String {
+        val n = if (name.startsWith(".") && name.any { it != '.' }) "_" + name.drop(1) else name
+        var bytes = 0; var i = 0
+        while (i < n.length && i < 150) {
+            val cp = n.codePointAt(i); val len = Character.charCount(cp)
+            bytes += when { cp < 0x80 -> 1; cp < 0x800 -> 2; cp < 0x10000 -> 3; else -> 4 }
+            if (bytes > MAX_BYTES || i + len > 150) break
+            i += len
+        }
+        return n.take(i).filterIndexed { k, c -> !c.isSurrogate() || (c.isHighSurrogate() && n.getOrNull(k + 1)?.isLowSurrogate() == true) || (c.isLowSurrogate() && k > 0 && n[k - 1].isHighSurrogate()) }
+            .trimEnd('.', ' ')
+    }
+
+    private class Parser(val s: String, val vars: Map<String, String>, val depth: Int) {
         var i = 0
 
         fun run(): String = seq(stopAt = emptySet())
@@ -69,7 +93,9 @@ object PicardScript {
                 if (s[i] == ',') { i++; continue }
                 if (s[i] == ')') { i++; break }
             }
-            val args = raw.map { r -> { Parser(s.substring(r.first, r.last + 1), vars).run() } }
+            if (depth >= MAX_DEPTH) return ""
+            // Each worked out once at most, however often the function looks at it.
+            val args = raw.map { r -> val text = lazy(LazyThreadSafetyMode.NONE) { Parser(s.substring(r.first, r.last + 1), vars, depth + 1).run() }; { text.value } }
             return fn(name.lowercase(), args)
         }
 

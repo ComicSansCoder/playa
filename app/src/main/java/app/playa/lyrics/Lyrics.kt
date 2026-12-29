@@ -33,7 +33,7 @@ data class Lyrics(val lines: List<Line>, val plain: String?, val instrumental: B
  * a week. Nothing is looked up in offline-only mode. Streams' names are tidied first: YouTube's
  * "Artist - Topic" channels and titles like "Artist - Song (Official Video)".
  */
-class LyricsFinder(private val ctx: Context, private val tags: TagWriter) {
+class LyricsFinder(private val ctx: Context, private val tags: TagWriter, private val site: String = "https://lrclib.net") {
     private val dir = File(ctx.cacheDir, "lyrics").apply { mkdirs() }
 
     suspend fun find(t: Track): Lyrics? = withContext(Dispatchers.IO) {
@@ -55,7 +55,14 @@ class LyricsFinder(private val ctx: Context, private val tags: TagWriter) {
 
     private fun get(url: String): String? {
         val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Playa/0.3 (personal music player)").build()
-        return NetGate.client.newCall(req).execute().use { if (it.isSuccessful) it.body.string() else null }
+        return NetGate.client.newCall(req).execute().use {
+            when {
+                it.isSuccessful -> app.playa.data.Limits.text(it.body.byteStream(), app.playa.data.Limits.WEB_PAGE, "LRCLIB's answer")
+                it.code == 404 -> null
+                // The site is having trouble: not the same as "no lyrics", which is remembered for a week.
+                else -> throw java.io.IOException("LRCLIB answered ${it.code}")
+            }
+        }
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -66,10 +73,10 @@ class LyricsFinder(private val ctx: Context, private val tags: TagWriter) {
         val secs = t.durationMs / 1000
         if (artist.isNotBlank() && secs > 0) {
             val q = "artist_name=${enc(artist)}&track_name=${enc(t.title)}" + (t.album?.let { "&album_name=${enc(it)}" } ?: "") + "&duration=$secs"
-            get("https://lrclib.net/api/get?$q")?.let { return JSONObject(it) }
+            get("$site/api/get?$q")?.let { return JSONObject(it) }
         }
         val q = "track_name=${enc(t.title)}" + if (artist.isNotBlank()) "&artist_name=${enc(artist)}" else ""
-        val arr = JSONArray(get("https://lrclib.net/api/search?$q") ?: return null)
+        val arr = JSONArray(get("$site/api/search?$q") ?: return null)
         val all = (0 until arr.length()).map { arr.getJSONObject(it) }
         // Same length within 4 seconds, preferring timed lyrics.
         return all.filter { secs <= 0 || abs(it.optDouble("duration", 0.0) - secs) <= 4 }

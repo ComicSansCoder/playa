@@ -3,6 +3,7 @@ package app.playa.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -31,7 +32,7 @@ private val LINK = Regex("""https?://\S+""")
 fun LinkPopup(text: String, done: () -> Unit) {
     val a = LocalActions.current
     val ctx = LocalContext.current
-    val offline by a.app.settings.offlineOnly.collectAsState()
+    val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
     val playlist = remember(text) { SharedSync.tidy(text) }
     val link = remember(text) { LINK.find(text)?.value }
     // Spotify and Apple Music can't be played from directly; their playlists are synced or imported.

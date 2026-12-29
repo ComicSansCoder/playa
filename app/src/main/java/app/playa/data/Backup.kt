@@ -46,8 +46,9 @@ object Backup {
     suspend fun importAll(dao: MusicDao, settings: Settings, text: String, password: String?, withSettings: Boolean, relink: (Track) -> Track): Restored {
         val outer = JSONObject(text)
         val json = if (outer.optBoolean("sealed")) open(outer, password ?: throw NeedsPassword()) else text
-        val (added, skipped) = import(dao, json, relink)
         val o = JSONObject(json)
+        val ids = HashMap<String, String>()
+        val (added, skipped) = import(dao, o, relink, ids)
         var plays = 0
         o.optJSONArray("playedTracks")?.let { a -> dao.upsertTracks((0 until a.length()).mapNotNull { trackOf(a.getJSONObject(it)) }.map(relink)) }
         o.optJSONArray("plays")?.let { a ->
@@ -60,7 +61,7 @@ object Backup {
         }
         o.optJSONArray("renames")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("key").startsWith("web:") }
             .forEach { dao.putRename(Rename(it.getString("key"), it.optString("title").take(500), it.optString("artist").take(500))) } }
-        val n = if (withSettings) o.optJSONObject("settings")?.let { settings.importJson(it) } ?: 0 else 0
+        val n = if (withSettings) o.optJSONObject("settings")?.let { settings.importJson(it, ids.takeIf { o.optBoolean("ids") }) } ?: 0 else 0
         return Restored(added, skipped, plays, n)
     }
 
@@ -100,13 +101,13 @@ object Backup {
                     .put("durationMs", t.durationMs).put("artUri", t.artUri ?: "").put("folder", t.folder ?: "").put("albumId", t.albumId)
                     .put("year", t.year).put("trackNo", t.trackNo).put("discNo", t.discNo))
             }
-            lists.put(JSONObject().put("name", p.name).put("createdAt", p.createdAt).put("online", p.online).put("starred", "pl:${p.id}" in stars).put("tracks", tracks))
+            lists.put(JSONObject().put("id", p.id).put("name", p.name).put("createdAt", p.createdAt).put("online", p.online).put("starred", "pl:${p.id}" in stars).put("tracks", tracks))
         }
         // Shared playlists are kept as their links: they're read again from the site.
         val shared = JSONArray()
-        dao.sharedListsOnce().forEach { l -> shared.put(JSONObject().put("name", l.name).put("url", l.url).put("service", l.service)) }
+        dao.sharedListsOnce().forEach { l -> shared.put(JSONObject().put("id", l.id).put("name", l.name).put("url", l.url).put("service", l.service)) }
         return JSONObject().put("app", "Playa").put("version", 1).put("exportedAt", System.currentTimeMillis())
-            .put("playlists", lists).put("shared", shared).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") }))
+            .put("ids", true).put("playlists", lists).put("shared", shared).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") }))
             // Starred streams that no playlist holds would otherwise come back as a star on nothing.
             .put("starredTracks", JSONArray().also { a -> dao.starredStreams().first().forEach { a.put(trackJson(it)) } }).toString(2)
     }
@@ -126,10 +127,12 @@ object Backup {
         else -> false
     }
 
-    suspend fun import(dao: MusicDao, json: String, relink: (Track) -> Track): Pair<Int, Int> {
-        val o = JSONObject(json)
+    suspend fun import(dao: MusicDao, json: String, relink: (Track) -> Track): Pair<Int, Int> = import(dao, JSONObject(json), relink, HashMap())
+
+    /** [ids] is filled with what each list is called here ("pl:40") for what it was in the backup ("pl:12"). */
+    private suspend fun import(dao: MusicDao, o: JSONObject, relink: (Track) -> Track, ids: MutableMap<String, String>): Pair<Int, Int> {
         require(o.optString("app") == "Playa") { "That isn't a Playa backup" }
-        val existing = dao.allPlaylists().associate { p -> p.name to dao.playlistTracksOnce(p.id).map { it.key } }
+        val existing = dao.allPlaylists().associate { p -> p.name to (p.id to dao.playlistTracksOnce(p.id).map { it.key }) }
         var added = 0; var skipped = 0
         val lists = o.optJSONArray("playlists") ?: JSONArray()
         for (i in 0 until lists.length()) {
@@ -145,21 +148,27 @@ object Backup {
                     t.optInt("year"), 0, t.optInt("trackNo"), t.optInt("discNo")))
             }
             val name = p.getString("name")
-            if (existing[name] == tracks.map { it.key }) { skipped++; continue }
+            val was = p.optLong("id", -1)
+            val same = existing[name]?.takeIf { it.second == tracks.map { t -> t.key } }
+            if (same != null) { ids["pl:$was"] = "pl:${same.first}"; skipped++; continue }
             val id = dao.createWith(name, tracks, online = p.optBoolean("online", tracks.any { it.isOnline }), createdAt = p.optLong("createdAt", System.currentTimeMillis()))
+            ids["pl:$was"] = "pl:$id"
             if (p.optBoolean("starred")) dao.star(listOf(Star("pl:$id")))
             added++
         }
         o.optJSONArray("starredTracks")?.let { a -> dao.keepTracks((0 until a.length()).mapNotNull { trackOf(a.getJSONObject(it)) }) }
         o.optJSONArray("stars")?.let { s -> dao.star((0 until s.length()).map { Star(s.getString(it)) }) }
         // Shared playlists: their links, tidied the same way as when they're added; checked when opened.
-        val have = dao.sharedListsOnce().map { it.url }.toMutableSet()
+        val have = dao.sharedListsOnce().associateTo(HashMap()) { it.url to it.id }
         o.optJSONArray("shared")?.let { s ->
             for (i in 0 until s.length()) {
                 val e = s.optJSONObject(i) ?: continue
                 val (service, url) = app.playa.importer.SharedSync.tidy(e.optString("url")) ?: continue
-                if (!have.add(url)) { skipped++; continue }
-                dao.insertShared(SharedList(url = url, service = service, name = e.optString("name").take(200).ifBlank { app.playa.importer.SharedSync.serviceName(service) + " playlist" }))
+                val was = "sh:${e.optLong("id", -1)}"
+                val here = have[url]
+                if (here != null) { ids[was] = "sh:$here"; skipped++; continue }
+                val id = dao.insertShared(SharedList(url = url, service = service, name = e.optString("name").take(200).ifBlank { app.playa.importer.SharedSync.serviceName(service) + " playlist" }))
+                have[url] = id; ids[was] = "sh:$id"
                 added++
             }
         }

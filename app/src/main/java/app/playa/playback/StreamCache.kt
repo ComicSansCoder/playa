@@ -243,7 +243,10 @@ class StreamCache(private val app: PlayaApp, private val scope: CoroutineScope) 
                             if (size > limit / 4 || CachePlan.evict(entries(), wanted, limit, size, rank) == null) return false
                         } else if (size != total) return false
                         val buf = ByteArray(64 * 1024)
+                        val before = pos
                         r.body.byteStream().use { i -> while (true) { val n = i.read(buf); if (n < 0) break; if (pos + n > total) return false; out.write(buf, 0, n); pos += n } }
+                        // An answer with nothing in it would be asked for again for ever.
+                        if (pos == before && pos < total) return false
                     }
                 }
             }

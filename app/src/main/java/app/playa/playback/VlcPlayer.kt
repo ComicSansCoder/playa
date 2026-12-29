@@ -324,7 +324,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     fun enqueue(tracks: List<Track>, exact: Boolean = false) {
         if (mediaItemCount == 0) return playTracks(tracks, exact = exact)
-        addMediaItems(own(tracks).map { it.toItem() })
+        addMediaItems(own(tracks, exact).map { it.toItem() })
     }
 
     /** Puts back [tracks] at [at] (undoing a removal from the queue). */
@@ -463,7 +463,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         unshuffled?.removeAll(removed.toHashSet())
         when {
             queue.isEmpty() -> { handleStop(); index = 0 }
-            removingCurrent -> { index = from.coerceAtMost(queue.size - 1); if (playWhenReady) load(index, 0) else handleStop() }
+            removingCurrent -> { index = from.coerceAtMost(queue.size - 1); if (playWhenReady) load(index, 0) else { handleStop(); state = STATE_READY; pendingSeekMs = 0; lengthMs = 0 } }
             index >= to -> index -= (to - from)
         }
         return done()

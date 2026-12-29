@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,10 +77,10 @@ val HOME_SORTS = listOf("A–Z", "Released", "Played")
 fun LibraryScreen(ui: PlayerUi) {
     val a = LocalActions.current
     val s = a.app.settings
-    val lib by a.app.library.library.collectAsState()
-    val starredOnly by s.starredOnly.collectAsState()
-    val playlistSort by s.playlistSort.collectAsState()
-    val homeSort by s.homeSort.collectAsState()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
+    val starredOnly by s.starredOnly.collectAsStateWithLifecycle()
+    val playlistSort by s.playlistSort.collectAsStateWithLifecycle()
+    val homeSort by s.homeSort.collectAsStateWithLifecycle()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val addFolder = rememberAddFolder()
     fun tick() = haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
@@ -91,9 +92,9 @@ fun LibraryScreen(ui: PlayerUi) {
         // PLAYLISTS and SYNC: tabs above the feed, so they stay while it scrolls. The open one's
         // row folds away as the feed is scrolled down; pulling down at the top of the feed (or a
         // tap on a tab) brings the last one back. SYNC isn't offered offline or with ★ on.
-        val homeTab by s.homeTab.collectAsState()
-        val tabsBottom = s.homeTabsAt.collectAsState().value == "Bottom"
-        val offline by s.offlineOnly.collectAsState()
+        val homeTab by s.homeTab.collectAsStateWithLifecycle()
+        val tabsBottom = s.homeTabsAt.collectAsStateWithLifecycle().value == "Bottom"
+        val offline by s.offlineOnly.collectAsStateWithLifecycle()
         val syncShown = !offline && !starredOnly
         val tab = if (homeTab == "Shared" && syncShown) "Shared" else "Playlists"
         var expanded by rememberSaveable { mutableStateOf(s.playlistsOpen.value) }
@@ -131,14 +132,14 @@ fun LibraryScreen(ui: PlayerUi) {
             }
             return@Column
         }
-        val songs by a.app.songs.collectAsState()
+        val songs by a.app.songs.collectAsStateWithLifecycle()
         if (!tabsBottom) shelf()
         Box(Modifier.weight(1f).nestedScroll(pull)) {
             // Files and saved streams arrive a moment apart at launch; the feed waits for both, so it doesn't jump.
-            val starred by a.app.starred.collectAsState()
+            val starred by a.app.starred.collectAsStateWithLifecycle()
             val order = if (homeSort in HOME_SORTS) homeSort else "A–Z"
             // Last heard: read before the feed is first drawn in that order, so it doesn't reshuffle in front of you.
-            val heard = if (order == "Played") a.app.lastHeard.collectAsState().value else NOT_HEARD
+            val heard = if (order == "Played") a.app.lastHeard.collectAsStateWithLifecycle().value else NOT_HEARD
             if ((songs.isNotEmpty() || lib.songs.isEmpty()) && heard != null) LibraryFeed(lib.albums, if (starredOnly) starred else songs, starredOnly, order, heard, ui, feedState)
         }
         if (tabsBottom) shelf()
@@ -416,12 +417,12 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     val app = a.app
     // Null until the database answers, so the row isn't drawn with only the automatic lists and
     // then left scrolled sideways when the playlists arrive in front of them.
-    val loaded by a.dao.playlists().collectAsState(null)
+    val loaded by remember { a.dao.playlists() }.collectAsStateWithLifecycle(null)
     val all = loaded ?: emptyList()
     val pickTracks = remember(picking) { picking?.map(a::localOf)?.distinctBy { it.key } }
     val pickKeys = remember(pickTracks) { pickTracks?.map { it.key } }
     val needsOnline = pickTracks?.any { it.isOnline } == true
-    val holding by remember(pickKeys) { if (pickKeys != null) a.dao.holding(pickKeys) else kotlinx.coroutines.flow.flowOf(emptyList()) }.collectAsState(emptyList())
+    val holding by remember(pickKeys) { if (pickKeys != null) a.dao.holding(pickKeys) else kotlinx.coroutines.flow.flowOf(emptyList()) }.collectAsStateWithLifecycle(emptyList())
     val held = remember(holding) { holding.associate { it.playlistId to it.n } }
     val lists = if (starredOnly && pickTracks == null) all.filter { "pl:${it.id}" in a.stars } else all
     val scope = rememberCoroutineScope()
@@ -433,12 +434,12 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     val shelfOpen = pickTracks != null || expanded && tab == "Playlists"
     val sharedOpen = pickTracks == null && expanded && tab == "Shared"
     var importing by remember { mutableStateOf(false) }
-    val sharedLists by a.dao.sharedLists().collectAsState(emptyList())
+    val sharedLists by remember { a.dao.sharedLists() }.collectAsStateWithLifecycle(emptyList())
     val sharedNew = sharedLists.any { it.fresh > 0 }
-    val pinned by app.settings.pinned.collectAsState()
-    val folders by app.settings.folderPlaylists.collectAsState()
-    val lib by app.library.library.collectAsState()
-    val most by a.dao.mostPlayed(50).collectAsState(emptyList())
+    val pinned by app.settings.pinned.collectAsStateWithLifecycle()
+    val folders by app.settings.folderPlaylists.collectAsStateWithLifecycle()
+    val lib by app.library.library.collectAsStateWithLifecycle()
+    val most by remember { a.dao.mostPlayed(50) }.collectAsStateWithLifecycle(emptyList())
     // The tabs sit above the feed, or (Settings) at the bottom above the player.
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -453,7 +454,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                     "◇ Online playlist" to { creating = true },
                 ))
             // One sort button for what's showing: the open tab's lists, or the library when both are folded.
-            val sharedSort by app.settings.sharedSort.collectAsState()
+            val sharedSort by app.settings.sharedSort.collectAsStateWithLifecycle()
             val (sorts, current, setSort) = when {
                 shelfOpen -> Triple(PLAYLIST_SORTS, sort, app.settings::setPlaylistSort)
                 sharedOpen -> Triple(SHARED_SORTS, sharedSort, app.settings::setSharedSort)
@@ -483,13 +484,13 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 }
             }
             fun count(n: Int) = if (n == 1) "1 track" else "$n tracks"
-            val starredCount = app.starred.collectAsState().value.size
+            val starredCount = app.starred.collectAsStateWithLifecycle().value.size
             val autos = buildList {
                 add(Triple("most", "Most played", most.size))
                 add(Triple("starred", "Starred tracks", starredCount))
                 folders.sorted().forEach { f -> add(Triple("folder:$f", f.substringAfterLast('/'), inFolder(lib.songs, f).size)) }
             }.filter { !starredOnly || it.first == "starred" }
-            val offline by app.settings.offlineOnly.collectAsState()
+            val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
             val tiles = sorted.map { p ->
                 ListTile("pl:${p.id}", p.name, if (offline) count(p.count - p.streams) else trackStreamCount(p.count - p.streams, p.streams), if (p.online) "online" else "library", !p.online,
                     Pick("pl:${p.id}", p.name, { a.dao.playlistTracksOnce(p.id) }, playlistId = p.id, starKey = "pl:${p.id}", listKey = "pl:${p.id}"), Route.PlaylistPage(p.id))
@@ -503,9 +504,9 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 }, listKey = "auto:$k"), Route.AutoPlaylist(k))
             }
             // New releases and the discovery mix (online things: hidden offline and with ★ on).
-            val releases by app.releases.list.collectAsState()
-            val weeks by app.settings.releaseWeeks.collectAsState()
-            val seen by app.settings.releaseSeen.collectAsState()
+            val releases by app.releases.list.collectAsStateWithLifecycle()
+            val weeks by app.settings.releaseWeeks.collectAsStateWithLifecycle()
+            val seen by app.settings.releaseSeen.collectAsStateWithLifecycle()
             val extra = if (offline || starredOnly) emptyList() else {
                 val recent = remember(releases, weeks) { app.releases.recent(weeks) }
                 val unseen = recent.count { it.id !in seen.split(',') }
@@ -532,7 +533,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                         PlaylistSquare(t, t.key in pinned, Modifier.width(112.dp), picked = n to pickKeys.size, enabled = allowed) {
                             if (!allowed) return@PlaylistSquare a.snack("Streams go only into online playlists")
                             haptic.performHapticFeedback(if (full) androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOff else androidx.compose.ui.hapticfeedback.HapticFeedbackType.ToggleOn)
-                            scope.launch {
+                            app.scope.launch {
                                 if (full) { a.dao.removeKeys(id, pickKeys); a.snack("Removed from ${t.name}") }
                                 else a.snack(addedMessage(pickTracks.size, a.dao.append(id, pickTracks), t.name))
                             }
@@ -551,7 +552,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     if (importing) SharedImportPopup { importing = false }
     creating?.let { online ->
         NamePopup(if (online) "NEW ONLINE PLAYLIST" else "NEW LIBRARY PLAYLIST", app.settings.playlistPrefix.value) { n -> creating = null
-            if (n != null) scope.launch {
+            if (n != null) app.scope.launch {
                 val name = app.settings.prefixed(n)
                 a.dao.createWith(name, pickTracks ?: emptyList(), online = online)
                 if (pickTracks != null) a.snack("Added to $name")
@@ -573,7 +574,7 @@ private fun PickingBar(tracks: List<Track>, done: () -> Unit) {
         }
         if (streams.isNotEmpty()) {
             // Both, or only the one chosen in Settings.
-            val via by a.app.settings.addVia.collectAsState()
+            val via by a.app.settings.addVia.collectAsStateWithLifecycle()
             if (via != "Seeker") LinkText("Playa") { done(); a.downloadInApp(streams) }
             if (via != "Playa" && via != "In-app") LinkText("Seeker") { done(); a.soulseek(streams) }
         }
@@ -592,8 +593,8 @@ fun PickShelf() {
     val s = a.app.settings
     val picking = a.addToPlaylist ?: return
     Column(Modifier.fillMaxWidth().background(P.paper)) {
-        HomeShelf(s.playlistSort.collectAsState().value, s.homeSort.collectAsState().value, false, "Playlists", true,
-            syncShown = !s.offlineOnly.collectAsState().value, bottom = true, picking = picking) { }
+        HomeShelf(s.playlistSort.collectAsStateWithLifecycle().value, s.homeSort.collectAsStateWithLifecycle().value, false, "Playlists", true,
+            syncShown = !s.offlineOnly.collectAsStateWithLifecycle().value, bottom = true, picking = picking) { }
     }
 }
 
@@ -626,17 +627,20 @@ fun ImportLinks(leading: @Composable () -> Unit = {}, inline: Boolean = false) {
         im.progress = "Importing"
         app.scope.launch {
             try { im.result = withContext(Dispatchers.IO) { app.newPipeImport.import(uri, includeBookmarked = true) } }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { a.snack(e.message ?: "Import failed") }
-            im.progress = null
+            finally { im.progress = null }
         }
     }
     val txt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val name = runCatching {
+        app.scope.launch {
+        val name = withContext(Dispatchers.IO) { runCatching {
             ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.getOrNull()?.substringBeforeLast('.') ?: "Imported"
-        val text = runCatching { ctx.contentResolver.openInputStream(uri)!!.use { Limits.text(it, Limits.TEXT_FILE, "That file") } }.getOrNull() ?: return@rememberLauncherForActivityResult
-        importText(text, name)
+        }.getOrNull() }?.substringBeforeLast('.') ?: "Imported"
+        val text = withContext(Dispatchers.IO) { runCatching { (ctx.contentResolver.openInputStream(uri) ?: error("no answer")).use { Limits.text(it, Limits.TEXT_FILE, "That file") } } }
+        text.onSuccess { importText(it, name) }.onFailure { a.snack("Couldn't read that file: ${it.message}") }
+        }
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -681,8 +685,8 @@ fun startImport(a: Actions, text: String, name: String, done: (ImportResult) -> 
             else if (spotify != null) app.shared.importPlaylist(spotify, name, app.settings::prefixed) { d, n -> im.progress = "Finding songs  $d / $n" }
             else app.newPipeImport.importLinks(text, name.ifBlank { "Imported" }) { d, n -> im.progress = "Looking up links  $d / $n" })
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
-        } catch (e: Exception) { a.snack(Online.explain(e)) }
-        im.progress = null
+        } catch (e: Exception) { a.snack(Online.explain(e))
+        } finally { im.progress = null }
     }
 }
 
@@ -776,7 +780,7 @@ fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Libr
 @Composable
 fun AlbumPage(id: Long, ui: PlayerUi) {
     val a = LocalActions.current
-    val lib by a.app.library.library.collectAsState()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
     val al = lib.albums.firstOrNull { it.id == id } ?: return
     // Full release date and genre come from the first file's own tags.
     var tags by remember(id) { mutableStateOf<app.playa.tagger.TagSet?>(null) }

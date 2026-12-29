@@ -13,6 +13,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.sharp.Settings
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.room.withTransaction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,13 +53,13 @@ private fun Section(title: String, summary: String, content: @Composable ColumnS
 fun SettingsScreen() {
     val a = LocalActions.current
     val s = a.app.settings
-    val accent by s.accent.collectAsState()
-    val script by s.namingScript.collectAsState()
-    val folder by s.libraryFolder.collectAsState()
-    val contact by s.mbContact.collectAsState()
+    val accent by s.accent.collectAsStateWithLifecycle()
+    val script by s.namingScript.collectAsStateWithLifecycle()
+    val folder by s.libraryFolder.collectAsStateWithLifecycle()
+    val contact by s.mbContact.collectAsStateWithLifecycle()
     var scriptEdit by remember(script) { mutableStateOf(script) }
     var contactEdit by remember(contact) { mutableStateOf(contact) }
-    val folders by s.musicFolders.collectAsState()
+    val folders by s.musicFolders.collectAsStateWithLifecycle()
     val addFolder = rememberAddFolder()
     var resetting by remember { mutableStateOf(false) }
 
@@ -66,7 +68,7 @@ fun SettingsScreen() {
         Rule()
 
         Section("Playback", "Autoplay, ReplayGain, equaliser, sleep timer, long tracks, swipes") {
-            Toggle("Autoplay", s.autoplay.collectAsState().value) { s.setAutoplay(it) }
+            Toggle("Autoplay", s.autoplay.collectAsStateWithLifecycle().value) { s.setAutoplay(it) }
             Choice("Autoplay leans", s.autoplayLean, listOf("Familiar", "Balanced", "Discover")) { s.setAutoplayLean(it) }
             Choice("Autoplay order", s.autoplayOrder, listOf("Playa", "YouTube Music")) { s.setAutoplayOrder(it) }
             Choice("ReplayGain", s.replayGain, listOf("Off", "Track", "Album")) { s.setReplayGain(it) }
@@ -76,14 +78,14 @@ fun SettingsScreen() {
                 MenuLikeButton(eqState()) { eqOpen = true }
             }
             if (eqOpen) EqualizerPopup { eqOpen = false }
-            Toggle("Pause when other apps play", s.pauseForOthers.collectAsState().value) { s.setPauseForOthers(it) }
-            Toggle("Sleep timer in Now Playing", s.sleepTimer.collectAsState().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
-            Toggle("Resume long tracks", s.resumeLong.collectAsState().value) { s.setResumeLong(it) }
-            if (s.resumeLong.collectAsState().value)
-                WheelSetting("Long means at least", s.resumeMinutes.collectAsState().value, (5..120 step 5).toList(), { "$it min" }) { s.setResumeMinutes(it) }
+            Toggle("Pause when other apps play", s.pauseForOthers.collectAsStateWithLifecycle().value) { s.setPauseForOthers(it) }
+            Toggle("Sleep timer in Now Playing", s.sleepTimer.collectAsStateWithLifecycle().value) { on -> s.setSleepTimer(on); if (!on) a.app.sleep.set(null) }
+            Toggle("Resume long tracks", s.resumeLong.collectAsStateWithLifecycle().value) { s.setResumeLong(it) }
+            if (s.resumeLong.collectAsStateWithLifecycle().value)
+                WheelSetting("Long means at least", s.resumeMinutes.collectAsStateWithLifecycle().value, (5..120 step 5).toList(), { "$it min" }) { s.setResumeMinutes(it) }
             Choice("Short swipe right", s.swipeShort, listOf("Play next", "Add to queue")) { s.setSwipeShort(it) }
             Choice("Long swipe right", s.swipeLong, listOf("Add to queue", "Play next", "None")) { s.setSwipeLong(it) }
-            Toggle("Search plays only the tapped result", s.searchPlaysSingle.collectAsState().value) { s.setSearchPlaysSingle(it) }
+            Toggle("Search plays only the tapped result", s.searchPlaysSingle.collectAsStateWithLifecycle().value) { s.setSearchPlaysSingle(it) }
         }
 
         Section("Library & Home", "Folders, streams, order, tabs, selecting, new releases") {
@@ -107,20 +109,20 @@ fun SettingsScreen() {
                 LinkText("Add folder") { addFolder() }
                 RescanLink()
             }
-            Toggle("Streams in library", s.libraryStreams.collectAsState().value) { s.setLibraryStreams(it) }
+            Toggle("Streams in library", s.libraryStreams.collectAsStateWithLifecycle().value) { s.setLibraryStreams(it) }
             Choice("Order", s.homeSort, HOME_SORTS) { s.setHomeSort(it) }
             Choice("Tabs", s.homeTabsAt, listOf("Top", "Bottom")) { s.setHomeTabsAt(it) }
-            Toggle("Playlists row open", s.playlistsOpen.collectAsState().value) { s.setPlaylistsOpen(it) }
+            Toggle("Playlists row open", s.playlistsOpen.collectAsStateWithLifecycle().value) { s.setPlaylistsOpen(it) }
             Choice("Edge scroll", s.railSide, listOf("Right", "Left")) { s.setRailSide(it) }
             Choice("Hold-and-drag scrolling", s.edgeSpeed, listOf("Slow", "Normal", "Fast")) { s.setEdgeSpeed(it) }
-            val prefix by s.playlistPrefix.collectAsState()
+            val prefix by s.playlistPrefix.collectAsStateWithLifecycle()
             var prefixEdit by remember(prefix) { mutableStateOf(prefix) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Field(prefixEdit, { prefixEdit = it }, "Playlist name prefix", Modifier.weight(1f), onSubmit = { s.setPlaylistPrefix(prefixEdit) })
                 LinkText("Save", enabled = prefixEdit != prefix) { s.setPlaylistPrefix(prefixEdit) }
             }
             Text("Selection buttons (up to three)", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
-            val quick by s.quickActions.collectAsState()
+            val quick by s.quickActions.collectAsStateWithLifecycle()
             androidx.compose.foundation.layout.FlowRow {
                 QUICK_CHOICES.forEach { c ->
                     val on = c in quick
@@ -130,20 +132,20 @@ fun SettingsScreen() {
                             .padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
-            WheelSetting("New releases from the last", s.releaseWeeks.collectAsState().value, (1..4).toList(), { if (it == 1) "1 week" else "$it weeks" }) { s.setReleaseWeeks(it) }
-            Toggle("New release notifications", s.releaseNotify.collectAsState().value) { s.setReleaseNotify(it) }
+            WheelSetting("New releases from the last", s.releaseWeeks.collectAsStateWithLifecycle().value, (1..4).toList(), { if (it == 1) "1 week" else "$it weeks" }) { s.setReleaseWeeks(it) }
+            Toggle("New release notifications", s.releaseNotify.collectAsStateWithLifecycle().value) { s.setReleaseNotify(it) }
             LinkText("Check for new releases", color = P.graphite) { a.app.releases.check(force = true); a.snack("Checking…") }
         }
 
         Section("Look", "Theme, night light, accent, art, sheen") {
             Choice("Theme", s.theme, listOf("Dark", "Light", "System")) { s.setTheme(it) }
             Choice("Night light", s.nightLight, listOf("Off", "On", "Routine")) { s.setNightLight(it) }
-            val night by s.nightLight.collectAsState()
+            val night by s.nightLight.collectAsStateWithLifecycle()
             if (night == "Routine") {
-                WheelSetting("From", s.nightFrom.collectAsState().value, (0 until 24 * 60 step 15).toList(), ::clock) { s.setNightFrom(it) }
-                WheelSetting("Until", s.nightTo.collectAsState().value, (0 until 24 * 60 step 15).toList(), ::clock) { s.setNightTo(it) }
+                WheelSetting("From", s.nightFrom.collectAsStateWithLifecycle().value, (0 until 24 * 60 step 15).toList(), ::clock) { s.setNightFrom(it) }
+                WheelSetting("Until", s.nightTo.collectAsStateWithLifecycle().value, (0 until 24 * 60 step 15).toList(), ::clock) { s.setNightTo(it) }
             }
-            if (night != "Off") WheelSetting("Warmth", s.nightKelvin.collectAsState().value, (1000..3400 step 100).toList(), { "%,d K".format(it) }) { s.setNightKelvin(it) }
+            if (night != "Off") WheelSetting("Warmth", s.nightKelvin.collectAsStateWithLifecycle().value, (1000..3400 step 100).toList(), { "%,d K".format(it) }) { s.setNightKelvin(it) }
             Text("Accent", style = Type.meta, modifier = Modifier.padding(top = 6.dp))
             Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 (if (P.light) ACCENTS_LIGHT else ACCENTS).forEach { (k, c) ->
@@ -161,17 +163,17 @@ fun SettingsScreen() {
             }
             Choice("Sheen colours", s.holoColours, listOf("Random", "Cover")) { s.setHoloColours(it) }
             Choice("Sheen moves", s.holoMotion, listOf("Tilt", "Static", "Shimmer")) { s.setHoloMotion(it) }
-            WheelSetting("Sheen fades after", s.sheenFade.collectAsState().value, listOf(2, 3, 5, 8, 10, 15, 20, 30, 45, 60, 90, 120), { "$it s" }) { s.setSheenFade(it) }
-            Toggle("Waveforms for streams", s.streamWaveforms.collectAsState().value) { s.setStreamWaveforms(it) }
+            WheelSetting("Sheen fades after", s.sheenFade.collectAsStateWithLifecycle().value, listOf(2, 3, 5, 8, 10, 15, 20, 30, 45, 60, 90, 120), { "$it s" }) { s.setSheenFade(it) }
+            Toggle("Waveforms for streams", s.streamWaveforms.collectAsStateWithLifecycle().value) { s.setStreamWaveforms(it) }
         }
 
         Section("Online", "Offline, search, downloads, Sync keys, import") {
-            Toggle("Offline only", s.offlineOnly.collectAsState().value) { s.setOffline(it) }
+            Toggle("Offline only", s.offlineOnly.collectAsStateWithLifecycle().value) { s.setOffline(it) }
             OpenLinksRow()
             Choice("Search starts on", s.searchSource, app.playa.online.Source.entries.map { it.label }) { s.setSearchSource(it) }
             Choice("Download with", s.addVia, listOf("Ask", "Playa", "Seeker")) { s.setAddVia(it) }
             Choice("Format", s.downloadFormat, listOf("M4A", "Best")) { s.setDownloadFormat(it) }
-            Toggle("Wi-Fi only", s.wifiOnly.collectAsState().value) { s.setWifiOnly(it) }
+            Toggle("Wi-Fi only", s.wifiOnly.collectAsStateWithLifecycle().value) { s.setWifiOnly(it) }
             CacheRow()
             Text("Sync keys", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
             SharedKeys()
@@ -182,8 +184,8 @@ fun SettingsScreen() {
         }
 
         Section("Tagging", "MusicBrainz") {
-            val autoTag by s.autoTag.collectAsState()
-            val log by s.autoTagLog.collectAsState()
+            val autoTag by s.autoTag.collectAsStateWithLifecycle()
+            val log by s.autoTagLog.collectAsStateWithLifecycle()
             LinkText("Tag untagged files") { a.nav.push(Route.BulkTag) }
             Toggle("Tag new files on start", autoTag) { s.setAutoTag(it) }
             if (log.isNotBlank()) {
@@ -202,7 +204,7 @@ fun SettingsScreen() {
             HistoryLinks()
         }
 
-        val newer by a.app.extractor.newer.collectAsState()
+        val newer by a.app.extractor.newer.collectAsStateWithLifecycle()
         Section("Advanced", if (newer != null) "Extractor $newer is out" else "Naming script, MusicBrainz, defaults") {
             LinkText("Show the intro", color = P.graphite) { s.setIntroSeen(false) }
             Text("Naming script (Picard)", style = Type.meta)
@@ -248,11 +250,11 @@ fun SettingsScreen() {
 fun QuickRow() {
     val a = LocalActions.current
     val s = a.app.settings
-    val offline by s.offlineOnly.collectAsState()
-    val streams by s.libraryStreams.collectAsState()
-    val theme by s.theme.collectAsState()
-    val night by s.nightLight.collectAsState()
-    val snooze by s.nightSnooze.collectAsState()
+    val offline by s.offlineOnly.collectAsStateWithLifecycle()
+    val streams by s.libraryStreams.collectAsStateWithLifecycle()
+    val theme by s.theme.collectAsStateWithLifecycle()
+    val night by s.nightLight.collectAsStateWithLifecycle()
+    val snooze by s.nightSnooze.collectAsStateWithLifecycle()
     val nightNow = Night.kelvin > 0
     var eq by remember { mutableStateOf(false) }
     var sleep by remember { mutableStateOf(false) }
@@ -274,8 +276,8 @@ fun QuickRow() {
         }
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QuickTile("Import", "Links, files", false, Modifier.weight(1f)) { importing = true }
-            QuickTile("Equaliser", eqState(), s.eqOn.collectAsState().value, Modifier.weight(1f)) { eq = true }
-            val at by a.app.sleep.at.collectAsState()
+            QuickTile("Equaliser", eqState(), s.eqOn.collectAsStateWithLifecycle().value, Modifier.weight(1f)) { eq = true }
+            val at by a.app.sleep.at.collectAsStateWithLifecycle()
             QuickTile("Sleep", if (at != null) "On" else "Off", at != null, Modifier.weight(1f)) { sleep = true }
         }
     }
@@ -293,7 +295,7 @@ fun QuickRow() {
 @Composable
 fun eqState(): String {
     val s = LocalActions.current.app.settings
-    val on by s.eqOn.collectAsState(); val b by s.eqBands.collectAsState(); val pr by s.eqPresets.collectAsState()
+    val on by s.eqOn.collectAsStateWithLifecycle(); val b by s.eqBands.collectAsStateWithLifecycle(); val pr by s.eqPresets.collectAsStateWithLifecycle()
     if (!on) return "Off"
     val n = LocalActions.current.app.player.equalizerBands.size
     val bands = Settings.EqText.bands(b, n)
@@ -339,7 +341,7 @@ fun QuickPanel(modifier: Modifier = Modifier, onClose: () -> Unit) {
 @Composable
 private fun KeyField(service: String, name: String, hint: String, works: (String) -> Boolean) {
     val a = LocalActions.current
-    val names by a.app.secrets.names.collectAsState()
+    val names by a.app.secrets.names.collectAsStateWithLifecycle()
     var value by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     Text(service, style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 6.dp))
@@ -367,7 +369,7 @@ val QUICK_CHOICES = listOf("Play", "Shuffle", "Play next", "Add to queue", "Add 
 /** An Int setting shown as "2 weeks". */
 @Composable
 private fun kotlinx.coroutines.flow.StateFlow<Int>.asLabel(): kotlinx.coroutines.flow.StateFlow<String> {
-    val v by collectAsState()
+    val v by collectAsStateWithLifecycle()
     return remember(v) { kotlinx.coroutines.flow.MutableStateFlow(if (v == 1) "1 week" else "$v weeks") }
 }
 
@@ -376,12 +378,15 @@ private fun kotlinx.coroutines.flow.StateFlow<Int>.asLabel(): kotlinx.coroutines
 @Composable
 fun RescanLink(modifier: Modifier = Modifier) {
     val a = LocalActions.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     LinkText(if (busy) "Rescanning…" else "Rescan library", modifier, enabled = !busy) {
         busy = true
-        scope.launch { val n = a.app.library.rescan(); busy = false
-            a.snack(if (n == 0) "Library is up to date" else "Read $n new or changed ${if (n == 1) "file" else "files"}") }
+        a.app.scope.launch {
+            try { val n = a.app.library.rescan(); a.snack(if (n == 0) "Library is up to date" else "Read $n new or changed ${if (n == 1) "file" else "files"}") }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { a.snack("Couldn't rescan: ${e.message ?: e.javaClass.simpleName}") }
+            finally { busy = false }
+        }
     }
 }
 
@@ -399,7 +404,7 @@ private fun Choice(label: String, flow: kotlinx.coroutines.flow.StateFlow<String
 
 @Composable
 private fun ChoiceButton(flow: kotlinx.coroutines.flow.StateFlow<String>, options: List<String>, width: androidx.compose.ui.unit.Dp? = null, shortLabel: (String) -> String = { it }, onSelect: (String) -> Unit) {
-    val v by flow.collectAsState()
+    val v by flow.collectAsStateWithLifecycle()
     MenuButton(shortLabel(v) + " ▾", options.map { o -> o to { onSelect(o) } }, color = P.ink, active = v, width = width)
 }
 
@@ -408,7 +413,6 @@ private fun ChoiceButton(flow: kotlinx.coroutines.flow.StateFlow<String>, option
 private fun BackupLinks() {
     val a = LocalActions.current
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val s = a.app.settings
     // Backing up: a password (or none), then where to save.
     var asking by remember { mutableStateOf(false) }
@@ -418,27 +422,26 @@ private fun BackupLinks() {
     var locked by remember { mutableStateOf<String?>(null) }
     var unlock by remember { mutableStateOf("") }
     var withSettings by remember { mutableStateOf(true) }
-    val songs = a.app.library.library.value.songs
-    fun relink(t: app.playa.data.Track) =
-        // A file that moved since the backup is found again by title, artist and length.
-        if (t.isOnline || songs.any { it.key == t.key }) t
-        else songs.firstOrNull { it.title.equals(t.title, true) && it.artist.equals(t.artist, true) && (t.durationMs == 0L || kotlin.math.abs(it.durationMs - t.durationMs) < 2500) } ?: t
 
-    fun restore(text: String, pass: String?) = scope.launch {
-        runCatching { app.playa.data.Backup.importAll(a.dao, s, text, pass, withSettings, ::relink) }
-            .onSuccess { r -> locked = null; unlock = ""
-                a.snack("Restored ${r.playlists} ${if (r.playlists == 1) "playlist" else "playlists"}" + (if (r.skipped > 0) " (${r.skipped} already here)" else "") +
-                    (if (r.plays > 0) ", ${r.plays} listens" else "") + (if (r.settings > 0) ", settings" else "")) }
-            .onFailure { e -> when (e) {
-                is app.playa.data.Backup.NeedsPassword -> locked = text
-                is app.playa.data.Backup.WrongPassword -> a.snack("Wrong password")
-                else -> a.snack("Couldn't restore: ${e.message}")
-            } }
+    // On the app's scope and all or nothing: leaving Settings, or a file that's broken half way, never leaves half a restore.
+    fun restore(text: String, pass: String?) = a.app.scope.launch {
+        try {
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val relink = app.playa.data.Relink(a.app.library.library.value.songs)
+                a.app.db.withTransaction { app.playa.data.Backup.importAll(a.dao, s, text, pass, withSettings, relink::find) }
+            }
+            locked = null; unlock = ""
+            a.snack("Restored ${r.playlists} ${if (r.playlists == 1) "playlist" else "playlists"}" + (if (r.skipped > 0) " (${r.skipped} already here)" else "") +
+                (if (r.plays > 0) ", ${r.plays} listens" else "") + (if (r.settings > 0) ", settings" else ""))
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: app.playa.data.Backup.NeedsPassword) { locked = text
+        } catch (e: app.playa.data.Backup.WrongPassword) { a.snack("Wrong password")
+        } catch (e: Exception) { a.snack("Couldn't restore, nothing was changed: ${e.message}") }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val pass = password.takeIf { it.isNotEmpty() }; password = ""; again = ""
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+        a.app.scope.launch {
             runCatching {
                 val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { app.playa.data.Backup.exportAll(a.dao, s, pass) }
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } }
@@ -447,7 +450,7 @@ private fun BackupLinks() {
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+        a.app.scope.launch {
             val text = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { app.playa.data.Limits.text(it, app.playa.data.Limits.TEXT_FILE, "That file") } } }
                 .getOrElse { a.snack("Couldn't read it: ${it.message}"); return@launch }
             restore(text, null)
@@ -487,9 +490,8 @@ private fun BackupLinks() {
 @Composable
 private fun HistoryLinks() {
     val a = LocalActions.current
-    val scope = rememberCoroutineScope()
     var ask by remember { mutableStateOf<String?>(null) }
-    val searches by a.app.settings.searchHistory.collectAsState()
+    val searches by a.app.settings.searchHistory.collectAsStateWithLifecycle()
     Row {
         LinkText("Clear searches", enabled = searches.isNotEmpty()) { ask = "search" }
         LinkText("Clear listens") { ask = "plays" }
@@ -501,7 +503,7 @@ private fun HistoryLinks() {
             LinkText("Clear") {
                 ask = null
                 if (what == "search") { a.app.settings.clearSearchHistory(); a.snack("Cleared") }
-                else scope.launch { a.dao.clearPlays(); a.snack("Cleared") }
+                else a.app.scope.launch { a.dao.clearPlays(); a.snack("Cleared") }
             }
         }
     }
@@ -535,8 +537,8 @@ private val CACHE_SIZES = listOf(0, 256, 512, 1024, 2048, 3072, 4096, 6144, 8192
 private fun CacheRow() {
     val a = LocalActions.current
     val s = a.app.settings
-    val mb by s.cacheMb.collectAsState()
-    val now by a.app.cache.state.collectAsState()
+    val mb by s.cacheMb.collectAsStateWithLifecycle()
+    val now by a.app.cache.state.collectAsStateWithLifecycle()
     fun size(m: Int) = when { m == 0 -> "Off"; m < 1024 -> "$m MB"; else -> "${m / 1024} GB" }
     WheelSetting("Cache for streams", mb, if (mb in CACHE_SIZES) CACHE_SIZES else (CACHE_SIZES + mb).sorted(), ::size) { s.setCacheMb(it) }
     if (mb > 0) {

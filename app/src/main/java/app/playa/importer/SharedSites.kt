@@ -94,7 +94,7 @@ class SharedSites(private val key: (String) -> String?) {
         var next: String? = "https://api.spotify.com/v1/playlists/$id/tracks?limit=100&fields=next,items(track(id,name,duration_ms,artists(name),album(name)))"
         while (next != null && songs.size < MAX_SONGS) {
             val page = JSONObject(get(next, auth, "Spotify"))
-            val items = page.optJSONArray("items") ?: JSONArray()
+            val items = page.optJSONArray("items") ?: error("Spotify's answer had no songs in it")
             for (i in 0 until items.length()) {
                 val t = items.optJSONObject(i)?.optJSONObject("track") ?: continue
                 val name = t.optString("name").takeIf { it.isNotBlank() } ?: continue
@@ -151,6 +151,18 @@ class SharedSites(private val key: (String) -> String?) {
     }
 
     companion object {
+        /**
+         * Why [found] of [listed] songs (the site says there are [total]) can't be the playlist as it is
+         * now, when Playa's copy has [had]; null if it can. A site that's having a bad day answers with an
+         * empty page, and following that would empty the copy too.
+         */
+        fun doubt(listed: Int, total: Int, had: Int): String? = when {
+            listed > 0 -> null
+            total > 0 -> "The site says there are $total songs but listed none, so nothing was changed"
+            had > 0 -> "The site listed no songs, so Playa kept the $had it had"
+            else -> null
+        }
+
         private const val MAX_SONGS = 5000
         private val APPLE_ID = Regex("""music\.apple\.com/([a-z]{2})/playlist/(?:[^/?#\s]+/)?(pl\.[A-Za-z0-9-]+)""")
 
@@ -159,7 +171,7 @@ class SharedSites(private val key: (String) -> String?) {
 
         /** The songs in Spotify's embed data (its "entity"). */
         fun parseSpotifyEmbed(e: JSONObject): List<Song> {
-            val list = e.optJSONArray("trackList") ?: return emptyList()
+            val list = e.optJSONArray("trackList") ?: error("Spotify changed its page; Playa can't read it any more")
             return (0 until list.length()).mapNotNull { i ->
                 val t = list.optJSONObject(i) ?: return@mapNotNull null
                 val title = t.optString("title").takeIf { it.isNotBlank() } ?: return@mapNotNull null

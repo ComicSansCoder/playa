@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -43,12 +44,12 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 @Composable
 fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Modifier) {
     val s = LocalActions.current.app.settings
-    val style by s.artStyle(kind).collectAsState()
-    val effect by s.artEffect(kind).collectAsState()
-    val motion by s.holoMotion.collectAsState()
-    val colours by s.holoColours.collectAsState()
-    val bumps by s.artSeeds.collectAsState()
-    val offline by s.offlineOnly.collectAsState()
+    val style by s.artStyle(kind).collectAsStateWithLifecycle()
+    val effect by s.artEffect(kind).collectAsStateWithLifecycle()
+    val motion by s.holoMotion.collectAsStateWithLifecycle()
+    val colours by s.holoColours.collectAsStateWithLifecycle()
+    val bumps by s.artSeeds.collectAsStateWithLifecycle()
+    val offline by s.offlineOnly.collectAsStateWithLifecycle()
     val seed = artSeed(key, name, bumps)
     val holo = effect == "Holographic" && !(offline && kind == "online")
     val grad = style == "Gradient"

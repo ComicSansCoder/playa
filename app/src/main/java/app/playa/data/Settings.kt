@@ -1,6 +1,8 @@
 package app.playa.data
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
@@ -9,10 +11,18 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
-private val Context.store by preferencesDataStore("settings")
+// A file that can't be read (cut short by a crash or a full disk) starts over; without this every launch would crash.
+internal val STARTS_OVER = ReplaceFileCorruptionHandler { android.util.Log.e("Playa", "settings unreadable, starting over", it); emptyPreferences() }
+private val Context.store by preferencesDataStore("settings", corruptionHandler = STARTS_OVER)
 
-class Settings(private val ctx: Context, private val scope: CoroutineScope) {
-    private val initial = runBlocking { ctx.store.data.first() }
+class Settings(private val store: DataStore<Preferences>, private val scope: CoroutineScope) {
+    constructor(ctx: Context, scope: CoroutineScope) : this(ctx.store, scope)
+
+    /** What's on disk, less anything of the wrong type (an old restore could leave that behind). */
+    private val initial = runBlocking {
+        try { store.data.first() } catch (e: java.io.IOException) { android.util.Log.e("Playa", "settings can't be read", e); emptyPreferences() }
+    }.toMutablePreferences().also(::mend).toPreferences()
+    private fun mend(p: MutablePreferences) = p.asMap().forEach { (k, v) -> if (SettingsSchema.clean(k.name, v) == null) p.remove(k) }
     /**
      * The settings as the app sees them. A change shows here at once and is written to disk after,
      * so a tap answers in the same frame instead of waiting for the file to be saved. Playa is the
@@ -23,12 +33,13 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
     private val writes = kotlinx.coroutines.channels.Channel<(MutablePreferences) -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
 
     init {
+        writes.trySend(::mend)
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             for (first in writes) {
                 // Changes made while the last write was saving go to disk together.
                 val batch = mutableListOf(first)
                 while (true) batch += writes.tryReceive().getOrNull() ?: break
-                runCatching { ctx.store.edit { p -> batch.forEach { it(p) } } }
+                runCatching { store.edit { p -> batch.forEach { it(p) } } }
                     .onFailure { android.util.Log.w("Playa", "Couldn't save settings", it) }
             }
         }
@@ -41,12 +52,13 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
 
     private fun <T> pref(key: Preferences.Key<T>, default: T): StateFlow<T> =
         prefs.map { it[key] ?: default }.stateIn(scope, SharingStarted.Eagerly, initial[key] ?: default)
-    private fun <T> set(key: Preferences.Key<T>, v: T) = change { it[key] = v }
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> set(key: Preferences.Key<T>, v: T) { val w = (if (v is String) SettingsSchema.whole(v) else v) as T; change { it[key] = w } }
     /**
      * Changes a value from what it is at the moment of the change, not from what a screen last read:
      * two quick changes (removing two searches) each keep the other's.
      */
-    private fun <T> update(key: Preferences.Key<T>, f: (T?) -> T) = change { it[key] = f(it[key]) }
+    private fun <T> update(key: Preferences.Key<T>, f: (T?) -> T) = change { p -> p[key] = f(p[key]).let { @Suppress("UNCHECKED_CAST") ((if (it is String) SettingsSchema.whole(it) else it) as T) } }
 
     private val kOffline = booleanPreferencesKey("offline_only")
     private val kScript = stringPreferencesKey("naming_script")
@@ -352,25 +364,19 @@ class Settings(private val ctx: Context, private val scope: CoroutineScope) {
         return o
     }
 
-    /** Puts back settings from [exportJson]: only keys Playa knows the type of, the rest are skipped. Returns how many. */
-    fun importJson(o: org.json.JSONObject): Int {
-        var n = 0
-        val ops = mutableListOf<(MutablePreferences) -> Unit>()
-        o.keys().forEach { k ->
-            if (k in local || k.length > 60) return@forEach
-            val e = o.optJSONObject(k) ?: return@forEach
-            when {
-                e.has("b") -> { val v = e.getBoolean("b"); ops += { it[booleanPreferencesKey(k)] = v } }
-                e.has("i") -> { val v = e.getInt("i"); ops += { it[intPreferencesKey(k)] = v } }
-                e.has("l") -> { val v = e.getLong("l"); ops += { it[longPreferencesKey(k)] = v } }
-                e.has("s") -> { val v = e.getString("s").take(20_000); ops += { it[stringPreferencesKey(k)] = v } }
-                e.has("set") -> { val a = e.getJSONArray("set"); val v = (0 until a.length()).map { a.getString(it) }.toSet(); ops += { it[stringSetPreferencesKey(k)] = v } }
-                else -> return@forEach
-            }
-            n++
-        }
-        change { p -> ops.forEach { it(p) } }
-        return n
+    /**
+     * Puts back settings from [exportJson]: only keys Playa knows, of the type and within the limits
+     * it uses; the rest are skipped. [ids] gives a restored playlist's id here for its id in the
+     * backup ("pl:12"); null if the backup doesn't say, and then what goes by id is left as it is.
+     * Returns how many were put back.
+     */
+    fun importJson(o: org.json.JSONObject, ids: Map<String, String>? = null): Int {
+        val good = o.keys().asSequence().filter { it !in local }.mapNotNull { k ->
+            val v = o.optJSONObject(k)?.let { SettingsSchema.read(k, it) } ?: return@mapNotNull null
+            SettingsSchema.relinked(k, v, ids)?.let { k to it }
+        }.toList()
+        change { p -> good.forEach { (k, v) -> SettingsSchema.put(p, k, v) } }
+        return good.size
     }
 
     /** Every setting back to how Playa comes (the music folders, history and logs stay). */

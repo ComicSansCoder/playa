@@ -3,10 +3,13 @@ package app.playa.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -52,7 +55,7 @@ private val PAGES = listOf(
 @Composable
 fun Intro(done: () -> Unit) {
     val a = LocalActions.current
-    val folders by a.app.settings.musicFolders.collectAsState()
+    val folders by a.app.settings.musicFolders.collectAsStateWithLifecycle()
     val addFolder = rememberAddFolder()
     val pager = rememberPagerState { PAGES.size }
     val scope = rememberCoroutineScope()
@@ -60,7 +63,9 @@ fun Intro(done: () -> Unit) {
     Box(Modifier.fillMaxSize().background(P.ground).systemBarsPadding()) {
         HorizontalPager(pager, Modifier.fillMaxSize()) { i ->
             val p = PAGES[i]
-            Column(Modifier.fillMaxSize().padding(horizontal = 32.dp), verticalArrangement = Arrangement.Center) {
+            // In the middle if it fits; if the text is large, it scrolls, clear of the buttons below.
+            BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 72.dp)) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = 32.dp), verticalArrangement = Arrangement.Center) {
                 Text(p.sign, style = Type.masthead.copy(fontSize = 56.sp, color = P.accent))
                 Spacer(Modifier.height(18.dp))
                 Text(p.title, style = Type.headline)
@@ -71,6 +76,7 @@ fun Intro(done: () -> Unit) {
                     if (folders.isEmpty()) LinkText("Choose your music folder") { addFolder() }
                     else Text("✓ Music folder chosen", style = Type.meta.copy(color = P.accent))
                 }
+            }
             }
         }
         Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -79,7 +80,7 @@ fun <T> IndexedList(
     }
 
     // The rail sits on the edge chosen in Settings (right unless changed).
-    val left = LocalActions.current.app.settings.railSide.collectAsState().value == "Left"
+    val left = LocalActions.current.app.settings.railSide.collectAsStateWithLifecycle().value == "Left"
     val rail: @Composable () -> Unit = {
         Box(Modifier.width(26.dp).fillMaxHeight()) {
             Column(Modifier.fillMaxSize().padding(vertical = 6.dp).onSizeChanged { railHeight = it.height.coerceAtLeast(1) }

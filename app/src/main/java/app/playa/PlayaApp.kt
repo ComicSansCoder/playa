@@ -122,6 +122,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
                     if (events.containsAny(androidx.media3.common.Player.EVENT_TIMELINE_CHANGED, androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION)) cache.queueChanged()
                 }
             })
+            app.playa.playback.Awake(this, it)
             it.allowLocal = { u -> library.allowed(u) || requests.allowed(u) }
             val interruptions = app.playa.playback.Interruptions(this, it).also { i -> i.start() }
             settings.pauseForOthers.onEach { on -> interruptions.setFocus(on) }.launchIn(scope)
@@ -227,6 +228,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         starred   // read from the start: Android Auto and the widget may ask for it before any screen does
         // Every launch looks for new files (and tags them, if that's on).
         library.refresh()
+        // Saves cut short last time are finished first thing; the library then reads those files again.
+        scope.launch(Dispatchers.IO) { if (tagWriter.recover() > 0) library.refresh() }
         lyrics = app.playa.lyrics.LyricsFinder(this, tagWriter)
         // Stream waveforms cost a download each: with Wi-Fi only on, only on Wi-Fi.
         waveforms = app.playa.playback.Waveforms(this, cache::open) { settings.streamWaveforms.value && (!settings.wifiOnly.value || network.unmetered.value) }

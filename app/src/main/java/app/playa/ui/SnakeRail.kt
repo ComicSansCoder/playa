@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -51,7 +52,7 @@ private fun LazyListState.progress(): Float {
  */
 @Composable
 fun Modifier.snakeRail(state: LazyListState): Modifier {
-    val left = LocalActions.current.app.settings.railSide.collectAsState().value == "Left"
+    val left = LocalActions.current.app.settings.railSide.collectAsStateWithLifecycle().value == "Left"
     val accent = P.accent
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()

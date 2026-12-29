@@ -59,7 +59,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     /** Called with each file whose address changed (old key, new key), to re-link playlists and history. */
     var onRekey: (suspend (List<Pair<String, String>>) -> Unit)? = null
 
-    fun refresh() { job?.cancel(); job = scope.launch(Dispatchers.IO) { guard("scan") { scan() } } }
+    @Synchronized fun refresh() { job?.cancel(); job = scope.launch(Dispatchers.IO) { guard("scan") { scan() } } }
 
     /** Rescans now and returns how many files were new. */
     suspend fun rescan(): Int = withContext(Dispatchers.IO) { job?.cancelAndJoin(); scan() }
@@ -100,17 +100,24 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     private var metas: Map<String, Meta> = emptyMap()
 
     private suspend fun scan(): Int {
-        var moves = emptyList<Pair<String, String>>()
-        val n = turn.withLock { scanNow { moves = it } }
+        val n = turn.withLock { scanNow() }
         // What follows can take minutes (tagging new files), so it doesn't hold up [touched]. It reads
         // and moves files that can vanish meanwhile (a download finishing in another app): a failure
-        // is logged, never the end of the app.
+        // is logged, never the end of the app. It isn't part of the scan's job either: files count as
+        // new only once, so if the next scan stopped the tagging, the rest would never be tagged.
         val new = fresh
-        if (moves.isNotEmpty()) guard("relink") { onRekey?.invoke(moves) }
-        guard("relink old") { relinkOld() }
-        if (new.isNotEmpty()) guard("auto-tag") { onFresh?.invoke(new) }
-        guard("after scan") { onScanned?.invoke() }
+        if (new.isNotEmpty()) scope.launch(Dispatchers.IO) { tagging.withLock { guard("auto-tag") { onFresh?.invoke(new) } } }
+        settle()
         return n
+    }
+
+    /** One batch of new files at a time. */
+    private val tagging = kotlinx.coroutines.sync.Mutex()
+    private var settling: Job? = null
+    /** The checks after a scan; a later scan's replace an earlier one's. */
+    @Synchronized private fun settle() {
+        settling?.cancel()
+        settling = scope.launch(Dispatchers.IO) { guard("relink old") { relinkOld() }; guard("after scan") { onScanned?.invoke() } }
     }
 
     /**
@@ -135,7 +142,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                 true
             }.getOrDefault(false)
         }
-        if (done) guard("after change") { onScanned?.invoke() } else refresh()
+        if (done) settle() else refresh()
     }
 
     /** A file as a scan would list it; null if it's not in plain storage, or can't be read. */
@@ -166,16 +173,19 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
         if (files.isNotEmpty()) { firstSeen = loadSeen().toMap(); publish(files, cache, null) }
     }
 
-    private suspend fun scanNow(moved: (List<Pair<String, String>>) -> Unit): Int {
+    private suspend fun scanNow(): Int {
         val trees = folders().map(Uri::parse).filter { t -> ctx.contentResolver.persistedUriPermissions.any { it.uri == t && it.isReadPermission } }
         if (trees.isEmpty()) { _lib.value = Library(loaded = true, noFolders = true); fresh = emptyList(); return 0 }
         val cache = loadCache()
         if (!_lib.value.loaded) fromCache(trees, cache)
-        val files = trees.flatMap { tree -> list(tree) }.distinctBy { it.uri }.sortedBy { it.uri }
+        // False if a folder couldn't be read (the card was out, the storage service was busy). What's missing
+        // then may well still be there: nothing is forgotten, and nothing counts as moved.
+        var whole = true
+        val files = trees.flatMap { tree -> list(tree) { whole = false } }.distinctBy { it.uri }.sortedBy { it.uri }
         // Files moved or renamed (in Playa's file manager, or elsewhere) keep their size and time:
         // their tags carry over without reading, and playlists, history and stars follow them.
         val present = files.mapTo(HashSet()) { it.uri }
-        val gone = cache.filterKeys { it !in present }.entries.groupBy { it.value.size to it.value.modified }
+        val gone = (if (whole) cache.filterKeys { it !in present } else emptyMap()).entries.groupBy { it.value.size to it.value.modified }
         val moves = mutableListOf<Pair<String, String>>()
         for (f in files) if (f.uri !in cache) {
             val old = gone[f.size to f.modified]?.singleOrNull() ?: continue
@@ -196,14 +206,17 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                 else -> now
             }
         }
-        seen.keys.retainAll(present)
+        if (whole) seen.keys.retainAll(present)
         firstSeen = seen.toMap()
-        saveSeen(seen)
         val stale = files.filter { f -> cache[f.uri]?.let { it.modified != f.modified || it.size != f.size } ?: true }
         // Files never seen before (not just changed). None count on the very first scan.
         val firstScan = cache.isEmpty()
         val newUris = if (firstScan) emptySet() else stale.filter { it.uri !in cache }.map { it.uri }.toSet()
         publish(files, cache, if (stale.isEmpty()) null else 0 to stale.size)
+        // Before the new addresses are saved: once they are, no later scan would see these files as moved.
+        if (moves.isNotEmpty()) withContext(NonCancellable) { guard("relink") { onRekey?.invoke(moves) } }
+        saveSeen(seen)
+        fun kept() = if (whole) cache.filterKeys { it in present } else cache
 
         // Read tags of new or changed files, a few at a time, showing progress as they come in.
         if (stale.isNotEmpty()) {
@@ -216,11 +229,11 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                     publish(files, cache, done to stale.size)
                 }
             }
-            saveCache(cache.filterKeys { k -> k in present })
+            saveCache(kept())
         }
         publish(files, cache, null)
         fresh = _lib.value.songs.filter { it.uri in newUris }
-        if (moves.isNotEmpty()) { saveCache(cache.filterKeys { it in present }); moved(moves) }
+        if (moves.isNotEmpty()) saveCache(kept())
         return stale.size
     }
 
@@ -229,7 +242,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     }
 
     /** Every audio file under [tree], with the folder path shown to the user. */
-    private suspend fun list(tree: Uri): List<Entry> {
+    private suspend fun list(tree: Uri, unread: () -> Unit): List<Entry> {
         val out = java.util.Collections.synchronizedList(mutableListOf<Entry>())
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         // Folders still to walk, (document id, folder path), a level at a time and several at once.
@@ -239,7 +252,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
         while (level.isNotEmpty()) {
             val todo = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
             coroutineScope { level.forEach { (id, path) -> launch(Dispatchers.IO) { gate.withPermit { runCatching {
-                ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), cols, null, null, null)?.use { c ->
+                ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), cols, null, null, null).let { it ?: throw java.io.IOException("no answer") }.use { c ->
                     while (c.moveToNext()) {
                         val docId = c.getString(0); val name = c.getString(1) ?: continue; val mime = c.getString(2) ?: ""
                         if (name.startsWith(".")) continue
@@ -249,7 +262,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
                             out += Entry(DocumentsContract.buildDocumentUriUsingTree(tree, docId).toString(), name, c.getLong(3), c.getLong(4), path)
                     }
                 }
-            } } } } }
+            }.onFailure { android.util.Log.w("Playa", "couldn't list a folder", it); unread() } } } } }
             level = todo.toList()
         }
         return out

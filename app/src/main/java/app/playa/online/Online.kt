@@ -33,7 +33,7 @@ private object GateDownloader : Downloader() {
         }
         NetGate.client.newCall(b.build()).execute().use { r ->
             if (r.code == 429) throw ReCaptchaException("Rate limited, try again later", request.url())
-            return Response(r.code, r.message, r.headers.toMultimap(), r.body.string(), r.request.url.toString())
+            return Response(r.code, r.message, r.headers.toMultimap(), app.playa.data.Limits.text(r.body.byteStream(), app.playa.data.Limits.WEB_PAGE, "The site's page"), r.request.url.toString())
         }
     }
 }
@@ -157,8 +157,11 @@ object Online {
         val info = PlaylistInfo.getInfo(svc, url)
         val items = info.relatedItems.toMutableList()
         var next: Page? = info.nextPage
-        while (Page.isValid(next) && items.size < maxItems) {
+        var empty = 0
+        // A site that keeps saying "more" and gives nothing isn't asked for ever.
+        while (Page.isValid(next) && items.size < maxItems && empty < 3) {
             val page = PlaylistInfo.getMoreItems(svc, url, next)
+            if (page.items.isEmpty()) empty++ else empty = 0
             items += page.items
             next = page.nextPage
         }
@@ -200,7 +203,8 @@ object Online {
      * the extractor built into this version of Playa stops understanding them; that's worth saying
      * clearly, since only an update fixes it.
      */
-    fun explain(e: Throwable): String {
+    fun explain(e: Throwable): String = explain(e, 0)
+    private fun explain(e: Throwable, depth: Int): String {
         return when (e) {
             is OfflineException -> "Offline only is on, so nothing online can load."
             is ReCaptchaException -> "The site wants a captcha or is limiting requests. Wait a while and try again."
@@ -219,7 +223,7 @@ object Online {
             is org.schabi.newpipe.extractor.exceptions.ExtractionException ->
                 "The site changed its pages. Playa's extractor ($EXTRACTOR) is out of date" +
                     (newerExtractor()?.let { "; $it is out" } ?: "") + "."
-            else -> e.cause?.takeIf { it !== e }?.let(::explain) ?: (e.message ?: e.javaClass.simpleName)
+            else -> e.cause?.takeIf { it !== e && depth < 8 }?.let { explain(it, depth + 1) } ?: (e.message ?: e.javaClass.simpleName)
         }
     }
 

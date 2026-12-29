@@ -16,6 +16,7 @@ import androidx.compose.material.icons.sharp.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,9 +57,9 @@ fun FilesScreen() {
     val cr = app.contentResolver
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val folders by app.settings.musicFolders.collectAsState()
-    val script by app.settings.namingScript.collectAsState()
-    val libraryFolder by app.settings.libraryFolder.collectAsState()
+    val folders by app.settings.musicFolders.collectAsStateWithLifecycle()
+    val script by app.settings.namingScript.collectAsStateWithLifecycle()
+    val libraryFolder by app.settings.libraryFolder.collectAsStateWithLifecycle()
     val st = FilesState
     val here = st.path.lastOrNull()
     var items by remember { mutableStateOf<List<Doc>>(emptyList()) }
@@ -89,8 +90,9 @@ fun FilesScreen() {
 
     fun run(label: String, work: suspend () -> String) {
         busy = label
-        scope.launch {
-            val msg = try { withContext(Dispatchers.IO) { work() } } catch (e: Exception) { "Couldn't: ${e.message ?: e.javaClass.simpleName}" }
+        // On the app's scope: leaving the page doesn't stop a move or a delete half way.
+        app.scope.launch {
+            val msg = try { withContext(Dispatchers.IO) { work() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { "Couldn't: ${e.message ?: e.javaClass.simpleName}" }
             busy = null; changed(msg)
         }
     }
@@ -123,8 +125,10 @@ fun FilesScreen() {
                             val pick = selected.toList()
                             busy = "Reading tags"
                             scope.launch {
-                                scriptPlan = withContext(Dispatchers.IO) { audioIn(pick).map { d -> d to runCatching { app.tagWriter.scriptTarget(d.uri, script, libraryFolder) }.getOrElse { "can't read: ${it.message}" } } }
-                                busy = null
+                                try { scriptPlan = withContext(Dispatchers.IO) { audioIn(pick).map { d -> d to runCatching { app.tagWriter.scriptTarget(d.uri, script, libraryFolder) }.getOrElse { "can't read: ${it.message}" } } } }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { a.snack("Couldn't: ${e.message ?: e.javaClass.simpleName}") }
+                                finally { busy = null }
                             }
                         },
                         // A folder as an automatic playlist: everything in it, kept up to date.

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.sharp.QueueMusic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -308,7 +309,7 @@ private fun librarySign(a: Actions, t: Track) = if (t.key in a.savedStreams && !
 @Composable
 fun SleepPopup(onClose: () -> Unit) {
     val a = LocalActions.current
-    val at by a.app.sleep.at.collectAsState()
+    val at by a.app.sleep.at.collectAsStateWithLifecycle()
     var pick by remember { mutableIntStateOf(a.app.sleep.lastMinutes) }
     Popup(onClose) {
         Text("SLEEP", style = Type.kicker)
@@ -332,7 +333,7 @@ private fun MinuteWheel(value: Int, onChange: (Int) -> Unit, modifier: Modifier 
 @Composable
 private fun sleepLeft(): String {
     val a = LocalActions.current
-    val at by a.app.sleep.at.collectAsState()
+    val at by a.app.sleep.at.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(at) { while (at != null) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
     return when (val t = at) {
@@ -382,7 +383,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
         }
     }
     var scrub by remember { mutableStateOf<Float?>(null) }
-    val sleepOn by a.app.settings.sleepTimer.collectAsState()
+    val sleepOn by a.app.settings.sleepTimer.collectAsStateWithLifecycle()
     var sleepAsk by remember { mutableStateOf(false) }
     if (sleepAsk) SleepPopup { sleepAsk = false }
     // Dragging is handled by the fixed screen behind the sheet (see the root), so the finger's
@@ -465,9 +466,9 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
 @Composable
 private fun AutoplayLine() {
     val a = LocalActions.current
-    val on by a.app.settings.autoplay.collectAsState()
-    val busy by a.app.autoplay.busy.collectAsState()
-    val note by a.app.autoplay.note.collectAsState()
+    val on by a.app.settings.autoplay.collectAsStateWithLifecycle()
+    val busy by a.app.autoplay.busy.collectAsStateWithLifecycle()
+    val note by a.app.autoplay.note.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
     val c = if (on) P.accent else P.hairline
     Column(Modifier.fillMaxWidth().tap {
@@ -533,7 +534,7 @@ private fun QueueList(ui: PlayerUi) {
             settle()
         }
     }
-    val suggested by a.app.autoplay.added.collectAsState()
+    val suggested by a.app.autoplay.added.collectAsStateWithLifecycle()
     // Where the suggestions start: the run of autoplay's tracks at the end, after the one playing.
     val split = run { var s = rows.size; while (s - 1 > current && rows[s - 1].second.key in suggested) s--; s }
     val queueRow: @Composable (Int, Track, Boolean) -> Unit = { i, t, auto ->

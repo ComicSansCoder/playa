@@ -21,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -62,7 +63,7 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         // Forget finished downloads whose file has since been deleted.
         scope.launch(Dispatchers.IO) {
             val gone = _list.value.filter { it.state == "done" && it.file != null && !exists(Uri.parse(it.file)) }.map { it.id }.toSet()
-            if (gone.isNotEmpty()) { _list.value = _list.value.filterNot { it.id in gone }; save() }
+            if (gone.isNotEmpty()) { _list.update { l -> l.filterNot { it.id in gone } }; save() }
         }
         // Downloads that were waiting or under way when Playa closed carry on.
         _list.value.filter { it.state in ACTIVE }.forEach { queue.trySend(it.id) }
@@ -86,13 +87,16 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
     fun add(tracks: List<Track>): Int {
         val busy = _list.value.filter { it.state in ACTIVE }.map { it.track.key }.toSet()
         val fresh = tracks.filter { it.isOnline && it.key !in busy }
-        fresh.forEach { t -> val d = Download(ids.incrementAndGet(), t); update(d); queue.trySend(d.id) }
-        return fresh.size
+        val new = fresh.distinctBy { it.key }.map { Download(ids.incrementAndGet(), it) }
+        if (new.isEmpty()) return 0
+        _list.update { it + new }; save()
+        new.forEach { queue.trySend(it.id) }
+        return new.size
     }
 
     fun cancel(id: Long) {
         synchronized(jobs) { jobs[id] }?.cancel()
-        _list.value = _list.value.filterNot { it.id == id && it.state != "done" }
+        _list.update { l -> l.filterNot { it.id == id && it.state != "done" } }
         part(id).delete(); partMeta(id).delete()
         save()
     }
@@ -105,12 +109,12 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
     /** Forgets finished and failed downloads (the files stay). */
     fun clearFinished() {
         _list.value.filter { it.state == "failed" }.forEach { part(it.id).delete(); partMeta(it.id).delete() }
-        _list.value = _list.value.filter { it.state in ACTIVE }; save()
+        _list.update { l -> l.filter { it.state in ACTIVE } }; save()
     }
 
     private fun update(d: Download) {
-        val l = _list.value
-        _list.value = if (l.any { it.id == d.id }) l.map { if (it.id == d.id) d else it } else l + d
+        // Only a download still listed: one that was cancelled a moment ago doesn't come back.
+        _list.update { l -> l.map { if (it.id == d.id) d else it } }
         if (d.state != "running" || d.done == 0L) save()
     }
 
@@ -150,7 +154,8 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
                         if (total > Limits.DOWNLOAD) error("This track is too big to save")
                         val n = r.body.byteStream().use { Limits.copy(it, java.nio.channels.Channels.newOutputStream(out.channel), Limits.DOWNLOAD - pos, "This track") }
                         pos += n
-                        if (r.code == 200 || n == 0L) total = pos   // the whole file came at once (or nothing more)
+                        if (n == 0L) { if (pos == 0L || pos < total) error("The site stopped sending; retry to carry on"); total = pos }
+                        if (r.code == 200) { if (total > 0 && pos < total) error("The connection dropped; retry to start again"); total = pos }   // the whole file came at once
                     }
                     d = d.copy(done = pos, total = total); update(d)
                 }
@@ -171,7 +176,7 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
             onSaved()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // The partial file stays, so Retry continues from where this stopped.
             d = d.copy(state = "failed", error = Online.explain(e)); update(d)
         } finally { if (finished) { tmp.delete(); partMeta(d.id).delete() } }
@@ -214,7 +219,7 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         ctx.contentResolver.query(u, arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { it.moveToFirst() } == true
     }.getOrDefault(true)
 
-    private fun safe(s: String) = s.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").trim().take(150)
+    private fun safe(s: String) = s.replace(Regex("""[\\/:*?"<>|\u0000-\u001f]"""), "_").trim().let(app.playa.tagger.PicardScript::fit).ifBlank { "track" }
 
     /** Copies [tmp] into "Playa downloads" in the library folder (made if needed). */
     private fun saveToFolder(tmp: File, name: String, mime: String): Uri {
@@ -226,7 +231,9 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         val dir = child(treeUri, root, FOLDER) ?: DocumentsContract.createDocument(cr, root, Document.MIME_TYPE_DIR, FOLDER)
             ?: error("Couldn't make the $FOLDER folder")
         val doc = DocumentsContract.createDocument(cr, dir, mime, name) ?: error("Couldn't create the file")
-        cr.openOutputStream(doc, "w")!!.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+        // A full phone, or the folder going away: half a song isn't left behind.
+        try { (cr.openOutputStream(doc, "w") ?: error("Couldn't write the file")).use { out -> tmp.inputStream().use { it.copyTo(out) } } }
+        catch (e: Throwable) { runCatching { DocumentsContract.deleteDocument(cr, doc) }; throw e }
         return doc
     }
 
@@ -240,7 +247,10 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
 
     /** The track's picture as a square JPEG (video thumbnails are cropped to their middle). */
     private fun cover(url: String): ByteArray? = runCatching {
-        val bytes = NetGate.client.newCall(Request.Builder().url(url).header("User-Agent", NetGate.USER_AGENT).build()).execute().use { it.body.bytes() }
+        val bytes = NetGate.client.newCall(Request.Builder().url(url).header("User-Agent", NetGate.USER_AGENT).build()).execute().use { r ->
+            if (!r.isSuccessful) return null
+            ByteArrayOutputStream().also { Limits.copy(r.body.byteStream(), it, 16L shl 20, "The cover") }.toByteArray()
+        }
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         val side = minOf(bmp.width, bmp.height)
         val sq = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
@@ -265,8 +275,8 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
                 .put("ms", d.track.durationMs).put("art", d.track.artUri ?: "").put("album", d.track.album ?: "")
                 .put("state", if (d.state in ACTIVE) "queued" else d.state).put("error", d.error ?: "").put("file", d.file ?: "").put("name", d.name ?: "").put("at", d.at))
         }
-        logFile.writeText(a.toString())
-    } }
+        val tmp = File(logFile.path + ".tmp"); tmp.writeText(a.toString()); tmp.renameTo(logFile)
+    }.onFailure { android.util.Log.w("Playa", "downloads list not saved", it) } }
 
     companion object {
         const val FOLDER = "Playa downloads"

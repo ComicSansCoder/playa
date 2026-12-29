@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -38,9 +39,9 @@ fun EqualizerPopup(onClose: () -> Unit) {
     val s = a.app.settings
     val freqs = remember { a.app.player.equalizerBands }
     val n = freqs.size
-    val on by s.eqOn.collectAsState()
-    val saved by s.eqBands.collectAsState()
-    val presetText by s.eqPresets.collectAsState()
+    val on by s.eqOn.collectAsStateWithLifecycle()
+    val saved by s.eqBands.collectAsStateWithLifecycle()
+    val presetText by s.eqPresets.collectAsStateWithLifecycle()
     val presets = remember(presetText, n) { Settings.EqText.presets(presetText, n) }
     val bands = remember(saved, n) { mutableStateListOf(*Settings.EqText.bands(saved, n).toTypedArray()) }
     var naming by remember { mutableStateOf<String?>(null) }   // "new", or the preset being renamed
@@ -84,7 +85,7 @@ fun EqualizerPopup(onClose: () -> Unit) {
             LinkText("Done", color = P.graphite) { onClose() }
         }
         Text("ReplayGain", style = Type.meta, modifier = Modifier.padding(top = 6.dp))
-        Switcher(listOf("Off", "Track", "Album"), s.replayGain.collectAsState().value) { s.setReplayGain(it) }
+        Switcher(listOf("Off", "Track", "Album"), s.replayGain.collectAsStateWithLifecycle().value) { s.setReplayGain(it) }
     }
     naming?.let { was ->
         NamePopup(if (was == "new") "SAVE PRESET" else "RENAME PRESET", if (was == "new") "" else was) { name0 ->

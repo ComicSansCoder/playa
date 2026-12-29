@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -81,10 +82,10 @@ fun NameRow(names: List<Pair<String, String?>>) {
 @Composable
 fun ArtistPage(name: String, ui: PlayerUi) {
     val a = LocalActions.current
-    val lib by a.app.library.library.collectAsState()
-    val offline by a.app.settings.offlineOnly.collectAsState()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
+    val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
     // Files, and the streams saved in your playlists.
-    val songs by a.app.songs.collectAsState()
+    val songs by a.app.songs.collectAsStateWithLifecycle()
     val tracks = remember(songs, name) {
         val n = name.lowercase()
         songs.filter { it.artist.lowercase() == n || it.artist.lowercase().contains(n) && n.length > 2 }
@@ -93,7 +94,7 @@ fun ArtistPage(name: String, ui: PlayerUi) {
     val albums = remember(lib.albums, name) { lib.albums.filter { it.artist.equals(name, true) }.sortedByDescending { it.year } }
     val loose = remember(tracks, albums) { val inAlbums = albums.flatMap { it.tracks }.mapTo(HashSet()) { it.key }; tracks.filter { it.key !in inAlbums } }
     // What's known already shows at once; the rest fills in as it arrives.
-    val look by remember(name) { a.app.artists.page(name) }.collectAsState()
+    val look by remember(name) { a.app.artists.page(name) }.collectAsStateWithLifecycle()
     val info = look.info
     val loading = look.busy
     val err = look.error?.let { Online.explain(it) }
@@ -162,9 +163,9 @@ fun ArtistPage(name: String, ui: PlayerUi) {
 fun ReleasesPage(ui: PlayerUi) {
     val a = LocalActions.current
     val r = a.app.releases
-    val all by r.list.collectAsState()
-    val weeks by a.app.settings.releaseWeeks.collectAsState()
-    val checking by r.checking.collectAsState()
+    val all by r.list.collectAsStateWithLifecycle()
+    val weeks by a.app.settings.releaseWeeks.collectAsStateWithLifecycle()
+    val checking by r.checking.collectAsStateWithLifecycle()
     val seenAtOpen = remember { a.app.settings.releaseSeen.value.split(',').toSet() }
     LaunchedEffect(all) { r.markSeen() }
     val list = remember(all, weeks) { r.recent(weeks) }

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.sharp.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -70,17 +71,17 @@ object SearchState {
 fun SearchScreen(ui: PlayerUi) {
     val a = LocalActions.current
     val settings = a.app.settings
-    val offlineOnly by settings.offlineOnly.collectAsState()
-    val history by settings.searchHistory.collectAsState()
-    val lib by a.app.library.library.collectAsState()
+    val offlineOnly by settings.offlineOnly.collectAsStateWithLifecycle()
+    val history by settings.searchHistory.collectAsStateWithLifecycle()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
     // The library's songs: files, and saved streams when Settings list them in the library.
-    val songs by a.app.songs.collectAsState()
+    val songs by a.app.songs.collectAsStateWithLifecycle()
     val s = SearchState
     var query by s::query
     var submitted by s::submitted
     var results by s::results
     var albums by s::albums
-    val single by settings.searchPlaysSingle.collectAsState()
+    val single by settings.searchPlaysSingle.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val box = remember { FocusRequester() }

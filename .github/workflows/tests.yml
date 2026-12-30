@@ -1,12 +1,13 @@
-# Runs Playa's own tests on every push and pull request. Nothing is signed or published here.
-name: Tests
+# Runs Playa's own tests and builds the app, as it's released (shrunk by R8), on every push and pull
+# request. Nothing is signed or published here: the key isn't on GitHub.
+name: Tests and build
 on:
   push:
   pull_request:
 permissions:
   contents: read
 jobs:
-  tests:
+  playa:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -18,6 +19,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - name: Test
         run: ./gradlew testDebugUnitTest --stacktrace
+      - name: Build
+        run: ./gradlew packageRelease --stacktrace
       - name: Keep the reports of a failure
         if: failure()
         uses: actions/upload-artifact@v4

@@ -222,7 +222,7 @@ class StreamCache(private val app: PlayaApp, private val scope: CoroutineScope) 
 
     /** Downloads all of [t], a megabyte at a time (YouTube slows one long request down). False if it can't be kept. */
     private suspend fun fetch(t: Track, rank: Int): Boolean {
-        val pick = withContext(Dispatchers.IO) { Online.resolveAudio(t.uri) }
+        val pick = withContext(Dispatchers.IO) { Online.resolveAudio(t) }
         if (!pick.progressive) return false
         val part = File.createTempFile("get", PART, dir)
         try {

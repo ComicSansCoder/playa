@@ -177,7 +177,7 @@ object Online {
         // A file: find the same song on YouTube Music (same title and artist), not just the first result.
         val seed = if (t.isOnline) t.uri
             else search(listOf(t.artist.takeUnless { it == "Unknown artist" }, t.title).filterNotNull().joinToString(" "), Source.YT_MUSIC)
-                .firstOrNull { Owned.match(it, mapOf(Owned.norm(t.title) to listOf(t))) != null }?.uri
+                .firstOrNull { Owned.match(it, Owned.index(listOf(t))) != null }?.uri
                 ?: throw IllegalStateException("Couldn't find this song on YouTube Music to start a mix")
         val svc = NewPipe.getServiceByUrl(seed)
         fun id(u: String) = runCatching { svc.streamLHFactory.getId(u) }.getOrDefault(u)
@@ -210,15 +210,20 @@ object Online {
             is ReCaptchaException -> "The site wants a captcha or is limiting requests. Wait a while and try again."
             is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException -> "YouTube is asking to confirm you're not a bot and is blocking playback for now. Try again later, or on another network."
             is org.schabi.newpipe.extractor.exceptions.UnsupportedContentInCountryException -> "This isn't available in your country."
+            is OtherCopy.None -> e.message!!
             is org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException -> "This is age-restricted and can't be played without signing in."
             is org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException -> "This isn't available in your country."
             is org.schabi.newpipe.extractor.exceptions.PaidContentException,
             is org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException,
             is org.schabi.newpipe.extractor.exceptions.SoundCloudGoPlusContentException -> "This needs a paid subscription on the site."
             is org.schabi.newpipe.extractor.exceptions.PrivateContentException -> "This is private."
+            is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException if OtherCopy.isAge(e) -> "This is age-restricted and can't be played without signing in."
             is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException -> "This isn't available any more" + (e.message?.let { ": $it" } ?: ".")
             is StreamInfo.StreamExtractException -> "No playable stream for this track. It may be paid-only or removed."
             is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "No internet connection."
+            // A page where an answer should be: Google turning requests away, not a new design.
+            is org.schabi.newpipe.extractor.exceptions.ParsingException if e.message?.contains("Got HTML document") == true ->
+                "The site is limiting requests from this connection. Wait a while and try again."
             is org.schabi.newpipe.extractor.exceptions.ParsingException,
             is org.schabi.newpipe.extractor.exceptions.ExtractionException ->
                 "The site changed its pages. Playa's extractor ($EXTRACTOR) is out of date" +
@@ -231,9 +236,15 @@ object Online {
     /** The newer extractor release, if one is known (set by the app). */
     @Volatile var newerExtractor: () -> String? = { null }
 
+    /** The audio of [t], from [OtherCopy] if YouTube keeps its own for adults; with [whole], only what can be saved as a file. */
+    fun resolveAudio(t: Track, preferTaggable: Boolean = false, whole: Boolean = false): AudioPick = OtherCopy.of(t) { url ->
+        resolveAudio(url, preferTaggable).also { if (whole && !it.progressive) error("This track only streams in small pieces (HLS), so it can't be saved") }
+    }
+
     /**
      * Picks the stream to play or save. Progressive http beats HLS/DASH (works with libVLC and
      * plain downloads). [preferTaggable] favours m4a over webm/opus so the tagger can write it.
+     * The audio at one address, and only there.
      */
     fun resolveAudio(pageUrl: String, preferTaggable: Boolean = false): AudioPick {
         init()

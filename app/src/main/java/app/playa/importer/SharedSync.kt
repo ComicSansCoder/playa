@@ -6,7 +6,6 @@ import android.util.Base64
 import app.playa.data.Limits
 import app.playa.data.LocalLibrary
 import app.playa.data.MusicDao
-import app.playa.data.Owned
 import app.playa.data.Secrets
 import app.playa.data.SharedList
 import app.playa.data.SharedMatch
@@ -34,7 +33,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 
 /**
  * Shared playlists: playlists that live on Spotify, Apple Music or YouTube (Music), mirrored in
@@ -192,23 +190,8 @@ class SharedSync(
 
     private fun probe(s: Song) = Track("web:probe:${s.id}", "", s.title, s.artist, s.album, s.durationMs)
 
-    /**
-     * The best YouTube Music result that fits: same song by title and artist, or the top hit if its
-     * length is right. Searches with every artist first, then with the first one alone (a search for
-     * "Drake, Wizkid, Kyla One Dance" finds other songs). Null if nothing fits; throws if YouTube
-     * Music can't be reached.
-     */
-    private fun search(s: Song): Track? {
-        val want = mapOf(Owned.norm(s.title) to listOf(probe(s)))
-        val lead = s.artist.split(LEAD).first().trim()
-        var top: Track? = null
-        for (q in listOf("${s.artist} ${s.title}", "$lead ${s.title}").distinct()) {
-            val results = lookup(q).take(6)
-            results.firstOrNull { Owned.match(it, want) != null }?.let { return it.copy(album = it.album ?: s.album) }
-            if (top == null) top = results.firstOrNull()
-        }
-        return top?.takeIf { s.durationMs > 0 && it.durationMs > 0 && abs(it.durationMs - s.durationMs) <= 4000 }
-    }
+    /** The song on YouTube Music (see [SongSearch]); throws if YouTube Music can't be reached. */
+    private fun search(s: Song): Track? = SongSearch.find(probe(s), ::lookup)?.let { it.copy(album = it.album ?: s.album) }
 
     /** A YouTube Music search, tried twice: it fails now and then when many run at once. */
     private fun lookup(q: String): List<Track> =
@@ -232,7 +215,6 @@ class SharedSync(
 
     companion object {
         private const val RETRY_MS = 3L * 24 * 3600_000
-        private val LEAD = Regex(""",\s*| & | x | feat\.? | with """)
         internal val SPOTIFY = Regex("""(?:open\.spotify\.com/(?:intl-[a-zA-Z-]+/)?(?:embed/)?playlist/|spotify:playlist:)([A-Za-z0-9]{22})""")
         private val YOUTUBE = Regex("""https?://(?:www\.|m\.|music\.)?youtube\.com/[^\s"'<>]*?[?&]list=([A-Za-z0-9_-]+)""")
 

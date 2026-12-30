@@ -8,9 +8,9 @@
             android:background="#66000000" android:padding="10dp" android:scaleType="fitCenter" android:src="@drawable/w_play" android:contentDescription="Play" />
     </FrameLayout>
     <TextView android:id="@+id/li_name" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingTop="3dp" android:maxLines="2" android:ellipsize="end"
-        android:fontFamily="@font/courier_prime" android:textColor="#FFFFFFFF" android:textSize="12sp"
+        android:fontFamily="@font/plex_serif" android:textColor="#FFFFFFFF" android:textSize="12sp"
         android:shadowColor="#CC000000" android:shadowRadius="4" android:text="" />
     <TextView android:id="@+id/li_sub" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="1" android:ellipsize="end"
-        android:fontFamily="@font/widget_face" android:textColor="#B3FFFFFF" android:textSize="11sp"
+        android:fontFamily="@font/plex_serif" android:textColor="#B3FFFFFF" android:textSize="11sp"
         android:shadowColor="#CC000000" android:shadowRadius="4" android:text="" />
 </LinearLayout>

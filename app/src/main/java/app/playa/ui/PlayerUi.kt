@@ -34,14 +34,16 @@ class PlayerUi(val p: VlcPlayer) : Player.Listener {
 
     fun sync() {
         track = p.currentTrack; queue = p.queueTracks; index = p.currentMediaItemIndex.coerceAtLeast(0)
-        playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED
+        // A track that failed has stopped, though the player would still go on by itself.
+        playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playerError == null
         buffering = p.playbackState == Player.STATE_BUFFERING
         shuffle = p.shuffleModeEnabled; repeat = p.repeatMode
         positionMs = p.currentPosition
         durationMs = p.duration.takeIf { it > 0 } ?: (track?.durationMs ?: 0)
     }
 
-    fun toggle() = if (p.playWhenReady) p.pause() else { if (p.playbackState == Player.STATE_IDLE) p.prepare(); p.play() }
+    /** Pauses, or plays; after a failure one tap tries again. */
+    fun toggle() = if (p.playWhenReady && p.playerError == null) p.pause() else { if (p.playbackState == Player.STATE_IDLE) p.prepare(); p.play() }
     fun cycleRepeat() { p.repeatMode = (p.repeatMode + 1) % 3 }
 }
 

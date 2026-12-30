@@ -324,7 +324,7 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
             Album(id, t.first().album!!, albumArtists[id] ?: t.groupingBy { it.artist }.eachCount().maxBy { it.value }.key, t.first().artUri!!, t,
                 year = t.maxOf { it.year }, addedAt = t.minOf { it.addedAt })
         }.sortedBy { it.name.lowercase() }
-        byTitle = songs.groupBy { Owned.norm(it.title) }
+        byTitle = Owned.index(songs)
         ownedCache.clear()
         _lib.value = Library(songs.sortedBy { it.title.lowercase() }, albums, loaded = true, scanning = scanning)
     }
@@ -395,44 +395,101 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
     fun find(key: String): Track? = _lib.value.songs.firstOrNull { it.key == key }
 }
 
-/** Spots a file on the phone that's the same song as something online. */
+/** Spots a file on the phone that's the same song as something online, in whatever writing either has it. */
 object Owned {
-    private val brackets = Regex("""\s*[(\[{][^)\]}]*[)\]}]""")
     private val feat = Regex("""\s(feat|ft|featuring)\.?\s.*$""")
-    private val junk = Regex("""[^\p{L}\p{N}]+""")
+    private val junk = Regex("""[^\p{L}\p{N}\p{M}]+""")
+    private val TOPIC = Regex("(?i)\\s*-\\s*topic$")
+    private val VEVO = Regex("(?i)vevo$")
 
-    /** "Song (Official Video) [HD] feat. X" → "song". */
-    fun norm(s: String) = s.lowercase().replace(brackets, " ").replace(feat, "").replace(junk, " ").trim()
+    private fun bare(folded: String) = Script.close(folded.replace(feat, "").replace(junk, " ").trim())
 
-    private fun artist(s: String) = norm(s.replace(Regex("(?i)\\s*-\\s*topic$"), "").replace(Regex("(?i)vevo$"), ""))
+    /** "Song (Official Video) [HD] feat. X" → "song"; "「さくら」" keeps its name. */
+    fun norm(s: String): String {
+        val f = Script.fold(s)
+        val out = bare(f.replace(Script.BRACKETS, " "))
+        // All of it in brackets, 「さくら」: that's the name (but "(Intro)" never was one).
+        return out.ifEmpty { if (Script.latin(f)) "" else bare(f) }
+    }
+    private val QUOTED = Regex("""[「『《]([^」』》]+)[」』》]""")
+    private val DECOR = Regex("""(official|music|video|audio|lyrics?|mv|m v|full|hd|hq|4k|ver|teaser| )+""")
+
+    /** Every name a title gives: "夜に駆ける (Racing into the Night)" and "Racing into the Night / 夜に駆ける" have two. */
+    fun names(title: String): List<String> {
+        val main = norm(title)
+        if (title.all { it.code < 128 }) return listOf(main).filter { it.isNotEmpty() }
+        val f = Script.fold(title)
+        val inside = Regex("""[(\[【]([^)\]】]+)[)\]】]""").findAll(f).map { bare(it.groupValues[1]) }
+        // "エレクトラム - ELECTRUM", "Racing into the Night / 夜に駆ける": the same name twice, in two writings.
+        val halves = f.replace(Script.BRACKETS, " ").split(" - ", " / ", "/", "|", limit = 2).map(::bare).takeIf { it.size == 2 && !Script.comparable(it[0], it[1]) }.orEmpty()
+        // YOASOBI「夜に駆ける」 Official Music Video: what's quoted is the song.
+        val quoted = QUOTED.findAll(f).map { bare(it.groupValues[1]) }
+        // Only a name in another writing: "(ライブ)" or "(Live)" beside it is not a name.
+        val others = inside.filter { !Script.comparable(it, main) } + halves
+        return (listOf(main) + others.filter { it.length > 1 && version(it).isEmpty() && !DECOR.matches(it) } + quoted).filter { it.isNotEmpty() }.distinct()
+    }
+
+    private fun artist(s: String) = norm(s.replace(TOPIC, "").replace(VEVO, ""))
+    private fun artists(s: String) = names(s.replace(TOPIC, "").replace(VEVO, ""))
 
     /** What kind of recording a title says it is: live, remix, edit, demo… (empty for the plain studio one). */
     fun version(title: String): Set<String> {
-        val s = title.lowercase().replace(ORIGINAL, " ")
-        return VERSION.findAll(s).map { m -> m.value.let { SAME[it] ?: it } }.toSet()
+        val s = Script.fold(title).replace(ORIGINAL, " ")
+        val out = VERSION.findAll(s).map { m -> m.value.let { SAME[it] ?: it } }.toMutableSet()
+        for ((words, kind) in ELSEWHERE) if (words.containsMatchIn(s)) out += kind
+        return out
     }
-    private val ORIGINAL = Regex("""original (mix|version)|album version|lp version|single version""")
+    private val ORIGINAL = Regex("""original (mix|version)|album version|lp version|single version|オリジナル・?(ミックス|バージョン)""")
     private val VERSION = Regex("""\b(live|remix|rmx|mix|mixed|edit|version|acoustic|unplugged|demo|instrumental|cover|karaoke|session|rework|bootleg|dub|reprise|extended|sped up|slowed|nightcore|rehearsal|take)\b""")
     private val SAME = mapOf("rmx" to "remix", "mixed" to "mix")
+    /** The same words in other languages, as [Script.fold] leaves them. */
+    private val ELSEWHERE = listOf(
+        """ライ[ブヴ](?!ラリ)|生演奏|現場|现场|演唱會|演唱会|라이브|\b(en vivo|en directo|ao vivo|dal vivo|en concert|en public|canli|концерт[а-я]*|live-?aufnahme)\b|บันทึกการแสดงสด""" to "live",
+        """リミックス|混音|리믹스|\b(remezcla|ремикс)\b""" to "remix",
+        """アコースティック|不插電|不插电|어쿠스틱|\b(acustico|acustica|acoustique|акустика|akustik)\b""" to "acoustic",
+        """インスト|伴奏|純音樂|纯音乐|반주|\b(instrumentale?|инструментал)\b""" to "instrumental",
+        """カラオケ|オフボーカル|노래방|卡拉ok|\b(караоке)\b""" to "karaoke",
+        """カバー|歌ってみた|翻唱|커버|\b(кавер|reprise de)\b""" to "cover",
+        """デモ(?!ン)|데모|\b(демо)\b""" to "demo",
+    ).map { (p, k) -> Regex(p) to k }
+
+    /** [songs] by every name they go by, and by how it sounds, for [match]. */
+    fun index(songs: List<Track>): Map<String, List<Track>> {
+        val out = HashMap<String, MutableList<Track>>()
+        for (t in songs) for (k in names(t.title).flatMap { listOf(it, "~" + Script.sound(it)) }.distinct()) out.getOrPut(k) { ArrayList(1) } += t
+        return out
+    }
+
+    private fun sameArtist(a: String, b: String) = a == b || (Script.telling(a) && a in b) || (Script.telling(b) && b in a)
 
     /**
      * The file on the phone that is the same recording as online track [t], or null. Same title and
      * artist, same version (a live take or a remix is not the studio track, and the other way round),
      * and both lengths known and within ten seconds: a live stream, whose length isn't known, is
-     * never taken for a file.
+     * never taken for a file. A name written another way ("Кино", "Kino") counts if it sounds the same.
+     * [byTitle] is an [index]. With [searched], [t] came up in a search for the song and its artist: then an
+     * artist that can't be compared ("Kenshi Yonezu", "米津玄師") doesn't rule it out if the length is right.
      */
-    fun match(t: Track, byTitle: Map<String, List<Track>>): Track? {
+    fun match(t: Track, byTitle: Map<String, List<Track>>, searched: Boolean = false): Track? {
         if (t.durationMs <= 0) return null
         // YouTube titles are often "Artist - Song".
         val split = t.title.split(" - ", " – ", " — ", limit = 2).takeIf { it.size == 2 }
-        val keys = listOfNotNull(norm(t.title), split?.get(1)?.let(::norm)).filter { it.isNotEmpty() }.distinct()
-        val artists = listOfNotNull(artist(t.artist), split?.get(0)?.let(::artist)).filter { it.isNotEmpty() }
-        for (k in keys) for (l in byTitle[k].orEmpty()) {
-            val la = artist(l.artist)
-            val artistOk = la.isNotEmpty() && artists.any { it == la || (la.length >= 3 && la in it) || (it.length >= 3 && it in la) }
-            val lengthOk = l.durationMs > 0 && kotlin.math.abs(t.durationMs - l.durationMs) < 10_000
-            if (artistOk && lengthOk && version(t.title) == version(l.title)) return l
+        val titles = (names(t.title) + split?.get(1)?.let(::names).orEmpty()).distinct()
+        val by = (artists(t.artist) + split?.get(0)?.let(::artists).orEmpty()).filter { it.isNotEmpty() }
+        val version = version(t.title)
+        fun fits(l: Track, exact: Boolean): Boolean {
+            val off = kotlin.math.abs(t.durationMs - l.durationMs)
+            if (l.durationMs <= 0 || off >= (if (exact) 10_000 else 4_000) || version != version(l.title)) return false
+            val las = artists(l.artist)
+            if (las.any { la -> by.any { sameArtist(it, la) } }) return true
+            // The same name in other letters.
+            val far = las.any { la -> by.any { !Script.comparable(it, la) } }
+            if (far && las.any { la -> by.any { b -> !Script.comparable(b, la) && Script.sound(b).let { x -> val y = Script.sound(la); x.length > 2 && y.length > 2 && (x in y || y in x) } } }) return true
+            return far && searched && off <= 3_000 && las.none { la -> by.any { Script.comparable(it, la) } }
         }
+        for (k in titles) byTitle[k]?.firstOrNull { fits(it, exact = true) }?.let { return it }
+        for (k in titles) { val s = Script.sound(k); if (s.length < 3) continue
+            byTitle["~$s"]?.firstOrNull { l -> names(l.title).none { Script.comparable(it, k) } && fits(l, exact = false) }?.let { return it } }
         return null
     }
 }

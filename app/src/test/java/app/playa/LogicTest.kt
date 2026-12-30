@@ -58,7 +58,7 @@ class LrcTest {
 class OwnedTest {
     private fun local(title: String, artist: String, ms: Long = 200_000) = app.playa.data.Track("local:$title", "content://x/$title", title, artist, durationMs = ms)
     private val lib = listOf(local("Wallowa", "Wapato"), local("So What", "Miles Davis", 562_000), local("Intro", "The xx", 128_000))
-        .groupBy { app.playa.data.Owned.norm(it.title) }
+        .let(app.playa.data.Owned::index)
     private fun web(title: String, artist: String, ms: Long = 200_000) = app.playa.data.Track.web("https://youtu.be/$title", title, artist, ms, null)
 
     @Test fun matchesTopicChannels() { assertEquals("Wallowa", app.playa.data.Owned.match(web("Wallowa", "Wapato - Topic", 203_000), lib)?.title) }

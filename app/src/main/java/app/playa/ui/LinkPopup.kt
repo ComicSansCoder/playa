@@ -72,10 +72,10 @@ fun LinkPopup(text: String, done: () -> Unit) {
                 val t = f.track
                 Head(t.artUri, t.title, t.artist + if (t.durationMs > 0) " · ${fmt(t.durationMs)}" else "")
                 FlowRow {
-                    LinkText("Play now") { done(); a.play(listOf(t), 0, exact = true) }
-                    LinkText("Add to playlist") { done(); a.addToPlaylist = listOf(t) }
-                    LinkText("Play next") { done(); a.playNext(listOf(t), exact = true) }
-                    LinkText("Add to queue") { done(); a.enqueue(listOf(t), exact = true) }
+                    LinkText("Play") { done(); a.play(listOf(t), 0, exact = true) }
+                    LinkText("+ Playlist") { done(); a.addToPlaylist = listOf(t) }
+                    LinkText("Next") { done(); a.playNext(listOf(t), exact = true) }
+                    LinkText("Queue") { done(); a.enqueue(listOf(t), exact = true) }
                     if ("t:${t.key}" !in a.stars) LinkText("Star") { done(); a.toggleStar(t, "t:${t.key}") }
                     sync()
                 }
@@ -85,10 +85,10 @@ fun LinkPopup(text: String, done: () -> Unit) {
                     playlist = "/album/" !in link && "list=OLAK5uy" !in link)
                 if (f.tracks.isEmpty()) Text("Nothing in it can be played.", style = Type.meta)
                 else FlowRow {
-                    LinkText("Play now") { done(); a.play(f.tracks, 0, exact = true) }
-                    LinkText("Add to playlist") { done(); a.addToPlaylist = f.tracks }
-                    LinkText("Add to queue") { done(); a.enqueue(f.tracks, exact = true) }
-                    LinkText("Save as playlist") {
+                    LinkText("Play") { done(); a.play(f.tracks, 0, exact = true) }
+                    LinkText("+ Playlist") { done(); a.addToPlaylist = f.tracks }
+                    LinkText("Queue") { done(); a.enqueue(f.tracks, exact = true) }
+                    LinkText("Save") {
                         done()
                         a.app.scope.launch {
                             val name = a.app.settings.prefixed(f.name.ifBlank { "Imported" })
@@ -106,7 +106,7 @@ fun LinkPopup(text: String, done: () -> Unit) {
                 if (playlist != null) Text("Sync keeps it as it is there: songs added or removed on the site follow when you open it. Import makes a copy of your own.", style = Type.meta)
                 FlowRow {
                     sync()
-                    if (playlist != null || site == null) LinkText("Import as a playlist") { done(); home(); startImport(a, text, "", ::imported) }
+                    if (playlist != null || site == null) LinkText("Import") { done(); home(); startImport(a, text, "", ::imported) }
                     // Playa may be what opens these links now, so one it can't play is passed on.
                     if (failed != null && site != null) LinkText("Open elsewhere") {
                         done()
@@ -128,7 +128,7 @@ private fun Head(art: String?, title: String, sub: String, playlist: Boolean = f
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(art, 64.dp)
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
-            Text(title, style = if (playlist) Type.list else Type.name, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(title, style = Type.name, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(sub, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

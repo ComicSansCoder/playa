@@ -96,9 +96,6 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     var editing by rememberSaveable(id) { mutableStateOf(false) }
     // While editing, the order lives here and is written back when a drag ends.
     val order = remember(id) { mutableStateListOf<Track>() }
-    var dragging by remember { mutableIntStateOf(-1) }
-    // Not under a finger that's dragging: the row it holds would no longer be where it was.
-    LaunchedEffect(stored) { if (dragging < 0) { order.clear(); order.addAll(stored) } }
     val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
     val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
     // Offline only, a cached stream shows like a file; the rest are hidden.
@@ -116,11 +113,23 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     // Edit: rename it, and (in its own order) drag tracks; the new name is kept when Done is tapped.
     var nameEdit by remember(id, editing) { mutableStateOf(summary.name) }
     fun finishEdit() { editing = false; val n = nameEdit.trim(); if (n.isNotEmpty() && n != summary.name) scope.launch { a.dao.rename(id, n) } }
-    var offset by remember { mutableFloatStateOf(0f) }
-    var rowH by remember { mutableIntStateOf(1) }
 
+    // Keys that stay with a track as it moves, so the row being dragged keeps its gesture.
+    val seen = HashMap<String, Int>()
+    val rowKeys = shown.map { t -> "${t.key}#${seen.merge(t.key, 1, Int::plus)}" }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
+    val drag = rememberReorder(listState, rowKeys, move = { from, to ->
+        order.add(to, order.removeAt(from)); haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+    }) {
+        // Whatever came or went meanwhile (a download taking a stream's place) counts too.
+        val now = stored.associateBy { it.key }; val mine = order.map { it.key }.filter { it in now }
+        val keys = mine + (now.keys - mine.toSet())
+        order.clear(); order.addAll(keys.map(now::getValue))
+        if (keys != stored.map { it.key }) scope.launch { a.dao.replaceEntries(id, keys) }
+    }
+    // Not under a finger that's dragging: the row it holds would no longer be where it was.
+    LaunchedEffect(stored) { if (drag.held == null) { order.clear(); order.addAll(stored) } }
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState).reorderArea(drag), state = listState) {
         item(key = "header") {
             PageHeader(summary.name, (if (summary.online) "online playlist · " else "library playlist · ") + trackStreamCount(localCount, streamCount, offline), shown,
                 mark = { Mark(!summary.online, "pl:$id", canStar = true) }, onPlay = { scope.launch { a.dao.played(id) } },
@@ -130,14 +139,14 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                 LinkText(if (editing) "Done" else "Edit", color = if (editing) P.accent else P.graphite) { if (editing) finishEdit() else editing = true }
                 val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
                 MoreButton(listOfNotNull(
-                    (if (autoDl) "Stop downloading new tracks" else "Download new tracks") to {
+                    (if (autoDl) "Stop auto-download" else "Auto-download") to {
                         a.app.settings.setAutoDownload("pl:$id", !autoDl)
                         a.snack(if (autoDl) "New tracks won't be downloaded" else "Downloading its streams with Playa")
                     },
                     "Rename" to { renaming = true },
-                    (if ("pl:$id" in pinned) "Unpin" else "Pin to the front") to { a.app.settings.setPinned("pl:$id", "pl:$id" !in pinned) },
+                    (if ("pl:$id" in pinned) "Unpin" else "Pin") to { a.app.settings.setPinned("pl:$id", "pl:$id" !in pinned) },
                     "New art" to { a.app.settings.newArt("pl:$id") },
-                    "Delete playlist" to { a.deletePlaylists(listOf(id)) },
+                    "Delete" to { a.deletePlaylists(listOf(id)) },
                 ), tint = P.graphite)
             }
             if (editing) Column(Modifier.padding(horizontal = 18.dp)) {
@@ -147,29 +156,18 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
             }
             if (order.size > 8 || q.isNotEmpty()) Box(Modifier.padding(horizontal = 18.dp)) { Field(query, { query = it }, "Search this playlist") }
         }
-        itemsIndexed(shown, key = { i, t -> "$i:${t.key}" }) { i, t ->
-            val index by rememberUpdatedState(i)
-            val lifted = editing && canDrag && i == dragging
-            Box(Modifier.zIndex(if (lifted) 1f else 0f).graphicsLayer { if (lifted) translationY = offset }
-                .onSizeChanged { rowH = it.height.coerceAtLeast(1) }.background(if (lifted) P.lifted else Color.Transparent)) {
-                TrackRow(t, shown, i, ui.track?.key == t.key, RowPlace.InPlaylist(id, idx[i]), trailing = if (!editing || !canDrag) null else ({
-                    Box(Modifier.size(width = 44.dp, height = 46.dp).pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = { dragging = index; offset = 0f; haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
-                            onDragEnd = {
-                                dragging = -1; offset = 0f
-                                // Whatever came or went meanwhile (a download taking a stream's place) counts too.
-                                val now = stored.map { it.key }; val here = now.toHashSet(); val mine = order.map { it.key }.filter { it in here }
-                                val keys = mine + (now - mine.toSet())
-                                scope.launch { a.dao.replaceEntries(id, keys) }
-                            },
-                            onDragCancel = { dragging = -1; offset = 0f; order.clear(); order.addAll(stored) },
-                        ) { c, d ->
-                            c.consume(); offset += d.y
-                            while (offset > rowH / 2f && dragging < order.size - 1) { order.add(dragging + 1, order.removeAt(dragging)); dragging++; offset -= rowH; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
-                            while (offset < -rowH / 2f && dragging > 0) { order.add(dragging - 1, order.removeAt(dragging)); dragging--; offset += rowH; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
-                        }
-                    }, contentAlignment = Alignment.Center) { Text("≡", style = Type.nameBig.copy(color = if (lifted) P.accent else P.graphite)) }
+        itemsIndexed(shown, key = { i, _ -> rowKeys[i] }) { i, t ->
+            val key = rowKeys[i]
+            val lifted = drag.lifted(key)
+            KeepWhileHeld(drag, key)
+            // The others slide out of the way; the held one follows the finger.
+            Box(Modifier.then(if (lifted || !editing) Modifier else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null))
+                .zIndex(if (lifted) 1f else 0f).graphicsLayer { translationY = drag.shift(key) }
+                .background(if (lifted) P.lifted else Color.Transparent)) {
+                // The same list while editing, so a move redraws only the rows that changed places.
+                TrackRow(t, if (editing && canDrag) order else shown, i, ui.track?.key == t.key, RowPlace.InPlaylist(id, idx[i]), trailing = if (!editing || !canDrag) null else ({
+                    Box(Modifier.size(width = 44.dp, height = 46.dp).reorderHandle(drag, key) { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
+                        contentAlignment = Alignment.Center) { Text("≡", style = Type.nameBig.copy(color = if (lifted) P.accent else P.graphite)) }
                 }))
             }
         }
@@ -215,9 +213,9 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
                 Spacer(Modifier.weight(1f))
                 val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
                 MoreButton(listOfNotNull(
-                    (if ("auto:$kind" in pinned) "Unpin" else "Pin to the front") to { a.app.settings.setPinned("auto:$kind", "auto:$kind" !in pinned) },
+                    (if ("auto:$kind" in pinned) "Unpin" else "Pin") to { a.app.settings.setPinned("auto:$kind", "auto:$kind" !in pinned) },
                     "New art" to { a.app.settings.newArt("auto:$kind") },
-                    if (folder != null) "Remove from playlists" to { a.app.settings.setFolderPlaylist(folder, false); a.nav.pop() } else null,
+                    if (folder != null) "Remove" to { a.app.settings.setFolderPlaylist(folder, false); a.nav.pop() } else null,
                 ), tint = P.graphite)
             }
             if (tracks.size > 8 || q.isNotEmpty()) Box(Modifier.padding(horizontal = 18.dp)) { Field(query, { query = it }, "Search this playlist") }

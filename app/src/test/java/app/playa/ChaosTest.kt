@@ -231,6 +231,31 @@ class SiteChaosTest {
         assertEquals("la la", find(ok("""{"plainLyrics":"la la"}"""))?.plain)
     }
 
+    /** Once a day, never offline, and "Later" and "Skip" mean it. */
+    @Test(timeout = 60_000) fun updatesAreOfferedOnceADay() = runBlocking {
+        var asked = 0; var tag = "v1.9.3"; var clock = 1_800_000_000_000L; val hour = 3_600_000L
+        val s = site { asked++; val b = """{"tag_name":"$tag"}"""; "HTTP/1.1 200 OK\r\nContent-Length: ${b.length}\r\nConnection: close\r\n\r\n$b" }
+        fun open() = app.playa.online.UpdateCheck(tmp.root, "1.9.2", "http://127.0.0.1:${s.localPort}") { clock }
+        var u = open()
+        u.checkIfDue(); assertEquals("1.9.3", u.offer.value); assertEquals(1, asked)
+        clock += 23 * hour; u = open(); u.checkIfDue(); assertEquals("asked again within a day", 1, asked); assertEquals("1.9.3", u.offer.value)
+        u.later(); assertEquals(null, u.offer.value); assertEquals("1.9.3", u.newer.value)
+        clock += 23 * hour; u = open(); u.checkIfDue(); assertEquals(2, asked); assertEquals(null, u.offer.value)
+        clock += 2 * hour; u.checkIfDue(); assertEquals("1.9.3", u.offer.value)
+        u.skip(); clock += 48 * hour; u = open(); u.checkIfDue(); assertEquals(null, u.offer.value)
+        tag = "v2.0"; clock += 25 * hour; u.checkIfDue(); assertEquals("2.0", u.offer.value)
+        for (t in listOf("v1.9.2", "v1.6", "nonsense")) { tag = t; clock += 25 * hour; u.checkIfDue(); assertEquals(t, null, u.offer.value) }
+        val before = asked; clock += 25 * hour
+        app.playa.online.NetGate.offline = true
+        try { u.checkIfDue(); assertEquals("asked while offline", before, asked) } finally { app.playa.online.NetGate.offline = false }
+        val offline = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val job = u.start(this, offline); kotlinx.coroutines.delay(200); assertEquals(before, asked)
+        tag = "v3.0"; offline.value = false
+        kotlinx.coroutines.withTimeout(10_000) { while (u.offer.value != "3.0") kotlinx.coroutines.delay(20) }
+        offline.value = true; kotlinx.coroutines.delay(200); assertEquals("no prompt once offline", null, u.offer.value)
+        job.cancel(); s.close()
+    }
+
     private fun site(answer: (Int) -> String): ServerSocket {
         val s = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         var n = 0
@@ -342,6 +367,20 @@ class RescueTest {
 }
 
 class NavChaosTest {
+    /** Rows of any height: the held one takes the place it's over, and holding still never makes two rows swap back and forth. */
+    @Test fun draggedRowsOfAnyHeight() {
+        val h = listOf(100, 300, 100, 200)
+        fun go(at: Int, by: Float) = app.playa.ui.passed(at, by, h.size) { h[it] }
+        assertEquals(0 to 149f, go(0, 149f)); assertEquals(1 to -149f, go(0, 151f)); assertEquals(3 to 100f, go(0, 700f))
+        assertEquals(0 to 0f, go(3, -500f)); assertEquals(0 to -90f, go(0, -90f))
+        for (at in h.indices) for (d in -900..900 step 7) {
+            val (to, left) = go(at, d.toFloat())
+            val now = h.toMutableList().also { it.add(to, it.removeAt(at)) }
+            assertEquals(to to left, app.playa.ui.passed(to, left, now.size) { now[it] })
+        }
+        assertEquals("not past what isn't on screen", 1 to 600f, app.playa.ui.passed(0, 900f, 4) { if (it < 2) h[it] else null })
+    }
+
     @Test fun backStackSurvives() {
         val t = Track("local:content://x", "content://x", "🎧 \"quoted\"", "", null, 5, null, "Music/a", -7, 1959, 0, 3, 1)
         val stack = listOf(app.playa.ui.Route.AlbumPage(-5), app.playa.ui.Route.ArtistPage("漢字"), app.playa.ui.Route.Search, app.playa.ui.Route.TrackInfo(t), app.playa.ui.Route.BulkTag)

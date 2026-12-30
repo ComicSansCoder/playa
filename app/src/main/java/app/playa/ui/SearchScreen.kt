@@ -128,7 +128,7 @@ fun SearchScreen(ui: PlayerUi) {
                 if (results.isEmpty() && err == null) err = "Nothing found."
                 busy = false
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) { err = Online.explain(e); busy = false }
+            } catch (e: Exception) { android.util.Log.w("Playa", "search failed", e); err = Online.explain(e); busy = false }
         }
     }
     LaunchedEffect(s.asked) { if (s.asked) { s.asked = false; run() } }
@@ -259,8 +259,8 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
                 // Swipe adds the album to the queue (short: next, long: at the end); the cover plays it;
                 // the name opens its tracks beneath.
                 SwipeRow(listOf(
-                    SwipeAction("Play next") { tracksOf(al) { a.playNext(it, al is AlbumHit.Online) } },
-                    SwipeAction("Add to queue") { tracksOf(al) { a.enqueue(it, al is AlbumHit.Online) } },
+                    SwipeAction("Next") { tracksOf(al) { a.playNext(it, al is AlbumHit.Online) } },
+                    SwipeAction("Queue") { tracksOf(al) { a.enqueue(it, al is AlbumHit.Online) } },
                 ), null) {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.tap { tracksOf(al) { if (it.isNotEmpty()) a.play(it, 0, al is AlbumHit.Online) } }) { Artwork(al.art, 46.dp) }
@@ -312,7 +312,7 @@ private fun History(items: List<String>, onPick: (String) -> Unit, onForget: (St
 /** The search box: typewriter face, square border, and a ✕ inside on the right to clear it. */
 @Composable
 private fun SearchBox(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier, onSubmit: () -> Unit) {
-    val style = Type.list.copy(fontSize = 16.sp, lineHeight = 21.sp)
+    val style = Type.typed
     BasicTextField(
         value, { onChange(it.replace("\n", "")) }, modifier, textStyle = style, singleLine = true, cursorBrush = SolidColor(P.accent),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Search),

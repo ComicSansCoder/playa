@@ -286,16 +286,16 @@ private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit
     val local = a.isLocal(t)
     val saved = a.inLibrary(t)
     // Both open the playlists. From there a stream can go into an online one or be downloaded.
-    add((if (saved) "Add to playlist" else "Add to library") to { a.addToPlaylist = listOf(t) })
+    add((if (saved) "+ Playlist" else "+ Library") to { a.addToPlaylist = listOf(t) })
     val key = a.starKey(t)
     add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(t) })
     if (t.isOnline) add("Copy link" to { a.copyLink(t) })
-    if (full) add("Track info" to { a.nav.stack.clear(); a.nav.push(Route.TrackInfo(t)) })
-    if (local) add("Replace with stream" to { a.replaceWithStream(listOf(t)) })
+    if (full) add("Info" to { a.nav.stack.clear(); a.nav.push(Route.TrackInfo(t)) })
+    if (local) add("To stream" to { a.replaceWithStream(listOf(t)) })
     if (!local && saved) add("Rename" to { a.renaming = t })
     if (full) {
-        add("Play again next" to { a.playNext(listOf(t)) })
-        add("Add to queue" to { a.enqueue(listOf(t)) })
+        add("Play again" to { a.playNext(listOf(t)) })
+        add("Queue" to { a.enqueue(listOf(t)) })
         sleep?.let { add("Sleep timer" to it) }
     }
 }
@@ -382,6 +382,9 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
             else -> {}
         }
     }
+    // A long YouTube stream's description and chapters.
+    val about = hasAbout(t, ui.durationMs)
+    LaunchedEffect(about) { if (!about && view == "about") view = "art" }
     var scrub by remember { mutableStateOf<Float?>(null) }
     val sleepOn by a.app.settings.sleepTimer.collectAsStateWithLifecycle()
     var sleepAsk by remember { mutableStateOf(false) }
@@ -394,9 +397,11 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 CtlButton(Icons.Sharp.KeyboardArrowDown, "Close", 48.dp, 30.dp, P.ink) { onClose() }
-                Text("NOW PLAYING", style = Type.kicker, modifier = Modifier.weight(1f))
+                Text("NOW PLAYING", style = Type.kicker, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 // Grey while looking and when there are none; a tap then says which.
                 val grey = look.state == LyricsLookup.State.Loading || look.state == LyricsLookup.State.None
+                if (about) Text("ABOUT", style = Type.kicker.copy(color = if (view == "about") P.accent else P.ink),
+                    modifier = Modifier.tap { view = if (view == "about") "art" else { wantLyrics = false; "about" } }.padding(horizontal = 10.dp, vertical = 14.dp))
                 if (t != null) Text("LYRICS", style = Type.kicker.copy(color = when { view == "lyrics" -> P.accent; grey -> P.graphite.copy(alpha = 0.6f); else -> P.ink }),
                     modifier = Modifier.tap {
                         when (look.state) {
@@ -413,6 +418,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                 when {
                     view == "queue" -> QueueList(ui)
                     view == "lyrics" && t != null && lyrics != null -> LyricsView(t, lyrics, ui)
+                    view == "about" && about && t != null -> AboutView(t, ui)
                     else -> Artwork(t?.artUri, null, Modifier.fillMaxWidth().aspectRatio(1f))
                 }
             }

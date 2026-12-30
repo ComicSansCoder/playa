@@ -74,3 +74,34 @@ class TimingSmokeTest {
     }
 }
 
+
+/** Real age-restricted videos, against the real sites. Run with -Dplaya.online=true. */
+class AgeSmokeTest {
+    @Test fun ageRestricted() {
+        assumeTrue(System.getProperty("playa.online") == "true")
+        // A game trailer that has long been restricted: the refusal must be recognised for what it is.
+        val e = runCatching { Online.resolveAudio("https://www.youtube.com/watch?v=HtVdAasjOgU") }.exceptionOrNull()
+        println("age: ${e?.javaClass?.name}: ${e?.message}")
+        for (q in listOf("Aphex Twin Windowlicker", "Flying Lotus Never Catch Me", "Major Lazer Pon de Floor official video", "Death Grips Guillotine", "Tyler the Creator Yonkers", "The Prodigy Smack My Bitch Up")) {
+            val t = runCatching { Online.search(q, Source.YOUTUBE).firstOrNull() }.getOrNull() ?: continue
+            val own = runCatching { Online.resolveAudio(t.uri) }.exceptionOrNull()
+            println("age: $q | ${t.title} | ${t.artist} | ${t.durationMs} | own: ${own?.javaClass?.simpleName ?: "plays"}")
+            if (own != null && app.playa.online.OtherCopy.isAge(own)) {
+                app.playa.online.OtherCopy.onFound = { _, s -> println("age:   -> found on $s") }
+                println("age:   -> " + runCatching { Online.resolveAudio(t).suffix }.getOrElse { Online.explain(it) })
+            }
+        }
+    }
+
+    /** A restricted song as a download would fetch it: what each site has, and whether it can be saved whole. */
+    @Test fun restrictedDownload() {
+        assumeTrue(System.getProperty("playa.online") == "true")
+        val t = app.playa.data.Track.web("https://www.youtube.com/watch?v=h5UNGlqDsN0", "shut the fuck up talking to me", "Zack Fox", 170_000, null)
+        println("dl: own ${runCatching { Online.resolveAudio(t.uri) }.exceptionOrNull()?.message}")
+        for (site in Source.entries) runCatching { Online.search("Zack Fox shut the fuck up talking to me", site).take(8) }.onFailure { println("dl: $site $it".take(200)) }.getOrDefault(emptyList()).forEach { h ->
+            val ok = app.playa.data.Owned.match(h, app.playa.data.Owned.index(listOf(t))) != null
+            println("dl: $site ${if (ok) "SAME" else "    "} ${h.title} | ${h.artist} | ${h.durationMs} | ${h.uri}" + if (ok) " => " + runCatching { Online.resolveAudio(h.uri, true).let { "${it.suffix} whole=${it.progressive}" } }.getOrElse { it.message.orEmpty().take(120) } else "")
+        }
+        println("dl: result " + runCatching { Online.resolveAudio(t, true, whole = true).let { "${it.suffix} whole=${it.progressive} ${it.url.take(60)}" } }.getOrElse { Online.explain(it) })
+    }
+}

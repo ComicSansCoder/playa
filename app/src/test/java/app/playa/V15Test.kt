@@ -11,7 +11,7 @@ import org.junit.Test
 class V15Test {
     private fun file(title: String, artist: String, ms: Long) = Track("local:$title", "content://x/$title", title, artist, durationMs = ms)
     private fun web(title: String, artist: String, ms: Long) = Track.web("https://www.youtube.com/watch?v=" + title.hashCode(), title, artist, ms, null)
-    private fun lib(vararg t: Track) = t.groupBy { Owned.norm(it.title) }
+    private fun lib(vararg t: Track) = Owned.index(t.toList())
 
     @Test fun sameRecordingMatches() {
         val f = file("Planet", "Four Tet", 300_000)

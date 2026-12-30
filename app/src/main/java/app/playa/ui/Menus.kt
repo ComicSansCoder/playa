@@ -78,14 +78,14 @@ fun selectionItems(): List<Pair<String, () -> Unit>> {
         if (lists.isNotEmpty() && lists.size == picks.size) {
             val pinned = a.app.settings.pinned.value
             val pin = !lists.all { it in pinned }
-            add((if (pin) "Pin to the front" else "Unpin") to { a.selection.clear(); a.app.settings.setPinned(lists, pin) })
+            add((if (pin) "Pin" else "Unpin") to { a.selection.clear(); a.app.settings.setPinned(lists, pin) })
             add("New art" to { a.selection.clear(); a.app.settings.newArt(lists) })
         }
-        if (playlists.isNotEmpty() && playlists.size == picks.size) add((if (playlists.size == 1) "Delete playlist" else "Delete playlists") to {
+        if (playlists.isNotEmpty() && playlists.size == picks.size) add("Delete" to {
             a.selection.clear(); a.deletePlaylists(playlists)
         })
         // Songs picked on a playlist's own page: the playlist itself can go too.
-        a.pagePlaylist?.takeIf { id -> rows.isNotEmpty() && rows.all { it.inPlaylist == id } }?.let { id -> add("Delete this playlist" to {
+        a.pagePlaylist?.takeIf { id -> rows.isNotEmpty() && rows.all { it.inPlaylist == id } }?.let { id -> add("Delete playlist" to {
             a.selection.clear(); a.deletePlaylists(listOf(id))
         }) }
     }

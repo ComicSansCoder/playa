@@ -129,8 +129,7 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
             d = d.copy(state = "running"); update(d)
             // Stream addresses expire, so each try looks the track up again; the partial file is
             // only continued if it's the same stream (same format and size).
-            val pick = withContext(Dispatchers.IO) { Online.resolveAudio(t.uri, preferTaggable = settings.downloadFormat.value == "M4A") }
-            if (!pick.progressive) error("This track only streams in small pieces (HLS), so it can't be saved")
+            val pick = withContext(Dispatchers.IO) { Online.resolveAudio(t, preferTaggable = settings.downloadFormat.value == "M4A", whole = true) }
             // In 1 MB ranges: YouTube slows down one long request to playback speed.
             val chunk = 1L shl 20
             val meta = runCatching { partMeta(d.id).readText().split('|') }.getOrNull()

@@ -2,7 +2,6 @@ package app.playa.importer
 
 import app.playa.data.LocalLibrary
 import app.playa.data.MusicDao
-import app.playa.data.Owned
 import app.playa.data.Track
 import app.playa.online.NetGate
 import app.playa.online.Online
@@ -18,7 +17,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 
 /**
  * Imports a public Apple Music playlist from its share link (music.apple.com/…/playlist/…).
@@ -58,11 +56,7 @@ class AppleMusicImport(private val dao: MusicDao, private val library: LocalLibr
         // A "web:" key: LocalLibrary.owned only looks for files matching online tracks.
         val probe = Track("web:am:${s.id}", "", s.title, s.artist, s.album, s.durationMs)
         library.owned(probe)?.let { return it }
-        val results = runCatching { Online.search("${s.artist} ${s.title}", Source.YT_MUSIC) }.getOrElse { return null }.take(6)
-        val want = mapOf(Owned.norm(s.title) to listOf(probe))
-        results.firstOrNull { Owned.match(it, want) != null }?.let { return it }
-        // Titles can differ ("Remastered", other spelling): accept the top hit if the length is right.
-        return results.firstOrNull()?.takeIf { s.durationMs > 0 && it.durationMs > 0 && abs(it.durationMs - s.durationMs) <= 4000 }
+        return runCatching { SongSearch.find(probe) { q -> Online.search(q, Source.YT_MUSIC) } }.getOrNull()
     }
 
     private fun fetch(link: String): Page {

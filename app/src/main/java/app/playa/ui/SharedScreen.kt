@@ -113,7 +113,7 @@ private fun SharedSquare(l: SharedList, modifier: Modifier) {
             SharedArt(l, Modifier.fillMaxSize())
             if (selected) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.headline) }
         }
-        Text(l.name, style = Type.listSmall.copy(color = P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        Text(l.name, style = Type.nameSmall.copy(color = P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
         val (sub, hot) = when {
             l.id in busy && l.checkedAt == 0L -> "Reading…" to false
             l.id in busy -> "Checking…" to false
@@ -217,7 +217,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                 val autoDl = "sh:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
                 MoreButton(listOfNotNull(
                     ("Check now" to { check(true) }).takeIf { !checking },
-                    (if (autoDl) "Stop downloading new tracks" else "Download new tracks") to {
+                    (if (autoDl) "Stop auto-download" else "Auto-download") to {
                         a.app.settings.setAutoDownload("sh:$id", !autoDl)
                         a.snack(if (autoDl) "New tracks won't be downloaded" else "Downloading its songs with Playa")
                     },
@@ -225,7 +225,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                         ctx.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText(l.name, l.url))
                         a.snack("Link copied")
                     },
-                    "Copy to my playlists" to {
+                    "Make a copy" to {
                         a.app.scope.launch {
                             val ts = a.dao.sharedTracksOnce(id)
                             if (ts.isEmpty()) { a.snack("Nothing to copy yet"); return@launch }

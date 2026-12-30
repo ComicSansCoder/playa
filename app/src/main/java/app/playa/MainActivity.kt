@@ -84,10 +84,6 @@ class MainActivity : ComponentActivity() {
 
 }
 
-/** Short names for the selection bar's buttons. */
-private val QUICK_LABELS = mapOf("Add to playlist" to "+ Playlist", "Play next" to "Next", "Add to queue" to "Queue", "Add to library" to "+ Library",
-    "Tag with MusicBrainz" to "Tag", "Remove from playlist" to "Remove", "Delete files" to "Delete", "Star" to "★", "Unstar" to "☆")
-
 private val SECTIONS = listOf("Library", "Downloads", "Files", "History & Stats", "Settings")
 
 @UnstableApi
@@ -228,8 +224,8 @@ private fun Root(app: PlayaApp) {
                                 val all = selectionItems()
                                 val quick by app.settings.quickActions.collectAsStateWithLifecycle()
                                 val shown = quick.mapNotNull { q -> all.firstOrNull { it.first == q || (q == "Star" && it.first == "Unstar") || (q == "Add to playlist" && it.first == "Add to library") || (q == "Add to library" && it.first == "Add to playlist") } }.distinctBy { it.first }
-                                shown.forEach { (label, run) -> LinkText(QUICK_LABELS[label] ?: label, color = P.ink) { run() } }
-                                MoreButton(all.filterNot { it in shown })
+                                shown.forEach { (label, run) -> LinkText(when (label) { "Star" -> "★"; "Unstar" -> "☆"; else -> brief(label) }, color = P.ink) { run() } }
+                                MoreButton(all.filterNot { it in shown }.map { (label, run) -> brief(label) to run })
                             } else {
                                 if (nav.top != null && !searching) Box(Modifier.size(48.dp).tap { nav.pop() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.ArrowBack, "Back", tint = P.ink) }
                                 // The title is the menu: tap it, or hold and slide to a section.
@@ -320,6 +316,7 @@ private fun Root(app: PlayaApp) {
                 if (!app.settings.introSeen.collectAsStateWithLifecycle().value) Intro { app.settings.setIntroSeen(true) }
                 RenamePopup()
                 StreamSwapPopup()
+                UpdatePopup()
                 actions.confirming?.let { (text, yes, then) ->
                     Popup({ actions.confirming = null }) {
                         Text(text, style = Type.body)

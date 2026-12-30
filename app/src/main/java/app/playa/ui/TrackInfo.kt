@@ -124,7 +124,7 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
                 }
                 Row(Modifier.padding(top = 8.dp)) {
                     LinkText("Play") { a.play(listOf(t), 0) }
-                    LinkText("Play next", color = P.graphite) { a.playNext(listOf(t)) }
+                    LinkText("Next", color = P.graphite) { a.playNext(listOf(t)) }
                     if (t.isOnline) LinkText("Copy link", color = P.graphite) { a.copyLink(t) }
                 }
                 Spacer(Modifier.height(6.dp))

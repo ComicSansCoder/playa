@@ -49,7 +49,7 @@ class Waveforms(private val ctx: Context, private val cached: (Track) -> android
         if (NetGate.offline) return null
         if (t.uri.contains("soundcloud.com")) soundcloud(t.uri)?.let { return it }
         if (!streams()) return null
-        val pick = Online.resolveAudio(t.uri)
+        val pick = Online.resolveAudio(t)
         if (!pick.progressive) return null
         return decode(online = true) { it.setDataSource(pick.url, mapOf("User-Agent" to NetGate.USER_AGENT)) }
     }

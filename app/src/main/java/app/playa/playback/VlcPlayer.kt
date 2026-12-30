@@ -272,12 +272,11 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
      * (libVLC's own requests wait half a minute for YouTube); a playlist (HLS) as it is.
      */
     private fun playable(t: Track): String {
-        val page = t.uri
-        val pick = Online.resolveAudio(page)
+        val pick = Online.resolveAudio(t)
         val url = streamUrl(pick.url)
         // The site can stop honouring an address early (YouTube ties it to the network it was asked
         // from, so changing from Wi-Fi to mobile is enough): the relay then asks for a new one.
-        return if (pick.progressive) StreamRelay.address(url, cache?.tee(t)) { Online.resolveAudio(page).takeIf { it.progressive }?.let { streamUrl(it.url) } } else url
+        return if (pick.progressive) StreamRelay.address(url, cache?.tee(t)) { Online.resolveAudio(t).takeIf { it.progressive }?.let { streamUrl(it.url) } } else url
     }
 
     /** Streams kept on the phone: they play like files, connection or not (set by the app). */
@@ -615,7 +614,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     /** Whether looking a stream up might work a moment later; not when the site said it's gone, private or paid. */
     private fun passing(e: Throwable) = e !is app.playa.online.OfflineException && e.cause !is app.playa.online.OfflineException &&
-        e !is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException && e !is org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+        e !is org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException && e !is app.playa.online.OtherCopy.None && e !is org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 
     /**
      * Offline only was just turned on. libVLC fetches streams itself, so a stream that's playing

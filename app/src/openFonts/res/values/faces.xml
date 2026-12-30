@@ -1,3 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The widgets' font, but for playlist names. -->
-<resources><item name="widget_face" type="font">@font/courier_prime</item></resources>

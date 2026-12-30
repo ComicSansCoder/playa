@@ -49,6 +49,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     lateinit var downloads: app.playa.download.Downloads; private set
     lateinit var network: app.playa.online.NetworkWatch; private set
     lateinit var extractor: app.playa.online.ExtractorCheck; private set
+    /** Whether a newer Playa is out, looked up once a day. */
+    lateinit var updates: app.playa.online.UpdateCheck; private set
     lateinit var waveforms: app.playa.playback.Waveforms; private set
     lateinit var lyrics: app.playa.lyrics.LyricsFinder; private set
     lateinit var autoTagger: app.playa.tagger.AutoTagger; private set
@@ -212,6 +214,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         releases.daily()
         // After the scan: count untagged files, and (once a day) look for new releases.
         extractor = app.playa.online.ExtractorCheck(this, scope)
+        updates = app.playa.online.UpdateCheck(filesDir, BuildConfig.VERSION_NAME).also { it.start(scope, settings.offlineOnly) }
+        app.playa.online.OtherCopy.onFound = { t, site -> notice.value = "${app.playa.data.Names.shown(t).second} is age-restricted on YouTube: playing another copy (${site.label})" }
         Online.newerExtractor = { extractor.newer.value }
         library.onScanned = {
             countUntagged(); releases.check(force = false); extractor.check()

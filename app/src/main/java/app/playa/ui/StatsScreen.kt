@@ -122,7 +122,7 @@ fun StatsScreen(ui: PlayerUi) {
                     Text(z.format(TIME), style = Type.meta, modifier = Modifier.width(52.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Deleted playlist", style = Type.nameSmall, maxLines = 1)
-                        Text(e.playlist.name, style = Type.list, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(e.playlist.name, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(if (e.keys.size == 1) "1 track" else "${e.keys.size} tracks", style = Type.meta)
                     }
                     LinkText("Undo", color = P.accent) { a.restorePlaylist(e) }
@@ -131,7 +131,7 @@ fun StatsScreen(ui: PlayerUi) {
             @Suppress("UNCHECKED_CAST") val (i, h) = (e as? Pair<Int, app.playa.data.HistoryRow>) ?: return@forEachIndexed
             item(key = "h:${h.playId}:${h.at}") {
                 // Right to left takes this one listen out of the history (and the stats); Undo puts it back.
-                SwipeRow(emptyList(), SwipeAction("Delete from history") {
+                SwipeRow(emptyList(), SwipeAction("Delete") {
                     a.app.scope.launch {
                         a.dao.deletePlay(h.playId)
                         a.undoable("Deleted from history") { a.app.scope.launch { a.dao.insertPlay(app.playa.data.Play(h.playId, h.track.key, h.at, h.playMs)) } }

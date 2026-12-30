@@ -47,13 +47,13 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   streams still show and play.
 - **Links from other apps**: YouTube, YouTube Music, SoundCloud and Bandcamp links to a track, album
   or playlist open in Playa to play now, queue, star or add to a playlist. Share the link to Playa,
-  or (Settings → Online → *Open links from other apps*) have them open there by themselves.
+  or (Settings → Online → *Open links*) have them open there by themselves.
 - **Sharing playlists to Playa**: a Spotify, Apple Music or YouTube playlist link can be kept as it
   is on the site (**Sync**, in the Sync tab on Home, checked when opened) or copied as your own.
 - **Music player for the phone**: apps that ask Android to play a song by name can use Playa: it
   plays from your library if it's there, else from YouTube Music. Audio files opened in a file
   manager play in it too. (Pixel's Now Playing only connects to a fixed list of services.)
-- **Cache for streams** (Settings → Online): keeps the streams you play, up to the size you choose
+- **Stream cache** (Settings → Online): keeps the streams you play, up to the size you choose
   (1 GB unless changed). On Wi-Fi it also fetches the next 15 in the queue, the 10 latest played, 25
   latest starred, 25 most played and 25 latest added. Cached songs need no connection.
 - **Widgets**: what's playing, and your playlists with the PLAYLISTS and SYNC tabs (tap a list to
@@ -69,10 +69,10 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   how much leans to artists new to you (Discover by default) and the order.
 - **Equaliser** (Quick settings, or Settings → Playback): libVLC's ten bands as sliders
   (±12 dB, double-tap one for 0), Flat and your own saved presets.
-- **Other apps playing**: with Settings → Playback → *Pause when other apps play* on (default),
+- **Other apps playing**: with Settings → Playback → *Pause for other apps* on (default),
   Playa pauses when another app starts music or video, and other players pause when Playa starts.
   Calls, alarms and unplugging always pause it.
-- **Adding to playlists** (swipe a row right to left, or "Add to playlist") opens the PLAYLISTS
+- **Adding to playlists** (swipe a row right to left, or "+ Playlist") opens the PLAYLISTS
   row: ✓ marks playlists that already hold it; tap to add, tap a ✓ to take it out.
 - **Android Auto**: Playlists, Starred, Most played, Albums and Sync can be browsed in the car.
   Debug builds: `adb shell am broadcast -a app.playa.DEBUG_AUTO` logs that tree (tag PlayaAuto).
@@ -85,27 +85,28 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   rest of their releases with covers, to stream or download, then similar artists. Releases come
   from ListenBrainz and MusicBrainz, covers from the Cover Art Archive. On Wi-Fi the artists in
   your library are looked up ahead of time, once a week, by name or MusicBrainz id.
-- **Adding streams**: + → Add to library opens your playlists; put it in an online one, or download
+- **Adding streams**: + → + Library opens your playlists; put it in an online one, or download
   it with Playa or Seeker from there. A stream that's already in the library shows ◇ instead of +.
 - **Track info**: tap the title in Now Playing: the file's format and size (or the stream's site),
   when you heard it, when it first came out, its genres, and its album's tracklist with ◆ on what you have.
-- **Replace with stream**: on a downloaded song (+ in Now Playing, or ⋮ after selecting): Playa finds
+- **To stream**: on a downloaded song (+ in Now Playing, or ⋮ after selecting): Playa finds
   the same recording on YouTube Music, shows it, and on Replace deletes the file and keeps the stream
   in its place in playlists, stars and history.
 - **Star any song**, in search results too: a stream needn't be in a playlist first. It shows in Starred tracks.
 - **Star an artist**: ☆ on their page. Starred artists lead the ★ view on Home, and autoplay leans to them.
+- **Descriptions and chapters**: for a YouTube stream of ten minutes or more, ABOUT in Now Playing shows the
+  video's description; tap a chapter, or any time in the text, to go there.
+- **Age-restricted songs**: when YouTube only plays a song to people signed in and over 18, Playa plays or
+  downloads another copy of the same recording (another upload, SoundCloud or Bandcamp), and says so.
+- **Any script**: import and Sync match songs whether a site writes them in their own script or in Latin
+  letters, with or without accents.
+- **Updates**: once a day Playa asks GitHub whether a newer version is out and offers it (Update, Later or Skip).
+  Nothing is downloaded by itself, and with Offline only on it doesn't look.
 - **Autoplay** prefers less-played songs, follows what you keep in your library, and never brings back
   a song it played that you didn't keep.
-- **Tagger**: ⋮ on a song → Tag with MusicBrainz, or ⋮ on an album/folder/artist header for album mode.
+- **Tagger**: ⋮ on a song → Tag, or ⋮ on an album/folder/artist header for album mode.
   Android asks once per batch before files are changed. Naming pattern is in Settings.
   Tags: MP3, M4A, FLAC, OGG/Opus, WAV, AIFF, WMA. WebM can only be renamed.
-
-## Your own font
-Fonts you may use but not share stay out of the project: put them in a folder of your own as
-`res/font/interface_500.ttf`, `interface_600.ttf`, `interface_700.ttf` and `interface_italic_500.ttf`,
-with `res/values/faces.xml` naming the widgets' font (as in `app/src/openFonts`), and build with
-`-Pplaya.fonts=/that/folder`. Playlist names and typing keep Courier Prime. Such a build calls itself
-"-private": don't publish it.
 
 ## Licence
 Playa is free software under the GNU General Public License v3.0 (see `LICENSE`), because it

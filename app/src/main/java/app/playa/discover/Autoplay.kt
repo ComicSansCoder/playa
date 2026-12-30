@@ -350,7 +350,7 @@ class Autoplay(private val app: PlayaApp) {
         val probe = Track("web:probe", "", c.title, c.artist)
         app.library.owned(probe)?.let { return it }
         val hits = runCatching { Online.search("${c.artist} ${c.title}", Source.YT_MUSIC) }.getOrDefault(emptyList()).take(5)
-        return hits.firstOrNull { Owned.match(it, mapOf(Owned.norm(c.title) to listOf(probe))) != null }
+        return hits.firstOrNull { Owned.match(it, Owned.index(listOf(probe))) != null }
     }
 
     private fun get(url: String, auth: String? = null): String? = runCatching {

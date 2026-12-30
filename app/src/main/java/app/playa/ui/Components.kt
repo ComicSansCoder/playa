@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.playa.online.Online
+import app.playa.online.UpdateCheck
 import app.playa.online.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -280,6 +281,12 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
     fun starred(t: Track) = starKey(t) in stars
 
     /** [exact]: streams from an online search play as they are, not as a file that looks like them. */
+    /** The page with the newest Playa, in the browser. */
+    fun openUpdate() {
+        runCatching { app.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(UpdateCheck.PAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { snack("No browser to open it") }
+    }
+
     fun play(list: List<Track>, i: Int, exact: Boolean = false) = player.playTracks(list, i, exact = exact)
     fun playNext(t: List<Track>, exact: Boolean = false) { player.playNext(t, exact); snack(if (t.size == 1) "Playing next" else "${t.size} tracks playing next") }
     /** Added by hand: before autoplay's suggestions waiting at the end, not after them. */
@@ -359,7 +366,7 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
                 files.map { f -> f to runCatching {
                     val who = f.artist.takeUnless { it == "Unknown artist" }.orEmpty()
                     Online.search("$who ${f.title}".trim(), Source.YT_MUSIC).take(8)
-                        .firstOrNull { s -> Owned.match(s, mapOf(Owned.norm(f.title) to listOf(f))) != null }
+                        .firstOrNull { s -> Owned.match(s, Owned.index(listOf(f))) != null }
                         ?.copy(album = f.album)
                 }.getOrNull() }
             }
@@ -507,6 +514,11 @@ class Actions(val app: PlayaApp, val nav: Nav, val snack: (String) -> Unit, val 
 }
 
 val LocalActions = staticCompositionLocalOf<Actions> { error("no actions") }
+
+/** What an action is called on screen. Settings and backups keep the long names, so a choice made before still holds. */
+fun brief(action: String) = BRIEF[action] ?: action
+private val BRIEF = mapOf("Play next" to "Next", "Add to queue" to "Queue", "Add to playlist" to "+ Playlist", "Add to library" to "+ Library",
+    "Tag with MusicBrainz" to "Tag", "Replace with stream" to "To stream", "Remove from playlist" to "Remove", "Delete files" to "Delete")
 
 /** One stage of a swipe: how far it must go, what it says, what it does. */
 class SwipeAction(val label: String, val run: () -> Unit)
@@ -660,14 +672,14 @@ fun TrackRow(
     // Apple Music: a short swipe plays it next, a longer one adds it to the end of the queue.
     val short by a.app.settings.swipeShort.collectAsStateWithLifecycle()
     val long by a.app.settings.swipeLong.collectAsStateWithLifecycle()
-    fun act(name: String) = if (name == "Add to queue") SwipeAction("Add to queue") { a.enqueue(listOf(t), exact) } else SwipeAction("Play next") { a.playNext(listOf(t), exact) }
-    val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Play next", place.next))
+    fun act(name: String) = if (name == "Add to queue") SwipeAction(brief(name)) { a.enqueue(listOf(t), exact) } else SwipeAction(brief(name)) { a.playNext(listOf(t), exact) }
+    val lead = if (place is RowPlace.InQueue) listOf(SwipeAction("Next", place.next))
     else listOfNotNull(act(short), long.takeIf { it != "None" && it != short }?.let(::act))
     // Right to left: in the queue it comes out; anywhere else the playlists open, to add it (or,
     // where it's already in one, take it out), and a stream not on the phone can be downloaded.
     // Files on the phone are never deleted by a swipe; that's in the long-press menu only.
-    val trail = if (place is RowPlace.InQueue) SwipeAction("Remove from queue", place.remove)
-        else SwipeAction(if (saved) "Add to playlist" else "Add to library") { a.addToPlaylist = listOf(t) }
+    val trail = if (place is RowPlace.InQueue) SwipeAction("Remove", place.remove)
+        else SwipeAction(if (saved) "+ Playlist" else "+ Library") { a.addToPlaylist = listOf(t) }
     // Anywhere a track is listed: in the accent while it's in the queue; inverted (ink ground,
     // paper words) while it's the one playing.
     val own = if (exact) t.key else a.localOf(t).key

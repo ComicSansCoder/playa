@@ -442,12 +442,13 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     val most by remember { a.dao.mostPlayed(50) }.collectAsStateWithLifecycle(emptyList())
     // The tabs sit above the feed, or (Settings) at the bottom above the player.
     val header: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        val tabs: @Composable () -> Unit = {
             HomeTab("PLAYLISTS", shelfOpen) { if (pickTracks == null) onTab("Playlists") }
             if (syncShown) HomeTab("SYNC", sharedOpen, dot = sharedNew, dim = pickTracks != null) {
                 if (pickTracks != null) a.snack("Finish adding to playlists first") else onTab("Shared")
             }
-            Spacer(Modifier.weight(1f))
+        }
+        val controls: @Composable () -> Unit = {
             if (sharedOpen) LinkText("Import") { importing = true }
             if (shelfOpen) MenuButton("New", if (needsOnline) listOf("◇ Online playlist" to { creating = true }) else listOf(
                     "◆ Library playlist" to { creating = false },
@@ -470,6 +471,12 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 app.settings.setStarredOnly(!starredOnly)
             }.padding(horizontal = 6.dp, vertical = 10.dp))
         }
+        // Large text: the tabs and the buttons each get a line, so nothing is pushed off the side.
+        val row = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp)
+        if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) Column {
+            Row(row, verticalAlignment = Alignment.CenterVertically) { tabs() }
+            Row(row, Arrangement.End, Alignment.CenterVertically) { controls() }
+        } else Row(row, verticalAlignment = Alignment.CenterVertically) { tabs(); Spacer(Modifier.weight(1f)); controls() }
     }
     // At the bottom the tabs (with sort and ★) stay on the bottom edge, and the row they open
     // unfolds above them, so they don't move when a tab opens or closes.
@@ -718,7 +725,7 @@ private fun PlaylistSquare(t: ListTile, pinned: Boolean, modifier: Modifier,
                 }
             }
         }
-        Text(t.name, style = Type.listSmall.copy(color = if ((picked?.first ?: 0) > 0) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        Text(t.name, style = Type.nameSmall.copy(color = if ((picked?.first ?: 0) > 0) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
         Text(t.sub + if (t.dot) " ●" else "", style = Type.meta.copy(fontSize = 12.sp, color = if (t.dot) P.accent else P.graphite), maxLines = 1)
     }
 }
@@ -745,7 +752,7 @@ fun PageHeader(title: String, sub: String, tracks: List<Track>, art: Any? = null
             if (artContent != null) Box(Modifier.size(110.dp)) { artContent() } else if (art != null) Artwork(art, 110.dp)
             Column(Modifier.weight(1f).padding(start = if (art != null || artContent != null) 14.dp else 0.dp)) {
                 Row(verticalAlignment = Alignment.Top) {
-                    Text(title, style = Type.listBig, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(title, style = Type.nameBig, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     mark?.invoke()
                 }
                 Row {

@@ -81,7 +81,7 @@ fun HoldMenu(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifie
     fun pick(label: String) { open = false; hovered = null; current.firstOrNull { it.first == label }?.second?.invoke() }
 
     Box(modifier.semantics(mergeDescendants = true) { role = Role.Button; onClick { open = true; true } }
-        .holdMenu({ open = true }, ::itemAt, { hovered }, { hovered = it }, ::pick), contentAlignment = Alignment.Center) {
+        .holdMenu({ open = true }, ::itemAt, { hovered }, { hovered = it }, ::pick, { open = false; hovered = null }), contentAlignment = Alignment.Center) {
         content(open)
         if (open) Popup(popupPositionProvider = remember(start, edge) { AboveOrBelow(start, edge) }, onDismissRequest = { open = false; hovered = null }, properties = PopupProperties(focusable = true)) {
             Column(Modifier.widthIn(min = 200.dp).nightLight().background(P.ground).border(1.dp, P.hairline).verticalScroll(rememberScrollState())) {

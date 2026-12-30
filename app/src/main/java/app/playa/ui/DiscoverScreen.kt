@@ -24,6 +24,11 @@ import app.playa.discover.Release
 import app.playa.online.Online
 import app.playa.tagger.MusicBrainz
 
+/** What a release is, the way a record shop files it; nothing for what isn't known. */
+fun kindOf(type: String?) = when (type) { "Album" -> "LP"; "EP" -> "EP"; "Single" -> "Single"; else -> null }
+/** "LP · 6 Oct 2017", "EP · 2008", "2001". */
+fun releaseLine(type: String?, date: String) = listOfNotNull(kindOf(type), shortDate(date).ifBlank { null }).joinToString(" · ")
+
 /** "12 March 2026", "March 2026" or "2026" from a MusicBrainz date. */
 fun shortDate(d: String): String {
     runCatching { return java.time.LocalDate.parse(d.take(10)).format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy")) }
@@ -43,7 +48,7 @@ fun ReleaseRow(r: Release, showArtist: Boolean, fresh: Boolean = false) {
         Box(Modifier.alpha(0.8f)) { Artwork(r.art, 56.dp) }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp).alpha(0.75f)) {
             Text(r.title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(r.artist.takeIf { showArtist }, shortDate(r.date).takeIf { it.isNotBlank() }, r.type.takeIf { it.isNotBlank() }).joinToString(" · "), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(r.artist.takeIf { showArtist }, if (showArtist) releaseLine(r.type, r.date).ifBlank { null } else shortDate(r.date).ifBlank { null }).joinToString(" · "), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (fresh) Text("●", style = Type.meta.copy(color = P.accent), modifier = Modifier.padding(end = 4.dp))
         IconBtn(Glyph.Download, "Download ${r.title}", Modifier.offset(x = 10.dp), tint = P.graphite) { a.download(r) }
@@ -99,6 +104,7 @@ fun ArtistPage(name: String, ui: PlayerUi) {
     val missing by produceState(emptyList<Release>(), info?.discography, albums, tracks) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { notMine(info?.discography.orEmpty(), albums, tracks) }
     }
+    val isBlocked = a.app.settings.blocked.collectAsStateWithLifecycle().value.any { it.equals(name, true) }
     // Singles stay folded, unless there's nothing else to show.
     var unfolded by androidx.compose.runtime.saveable.rememberSaveable(name) { mutableStateOf(false) }
     var allLoose by androidx.compose.runtime.saveable.rememberSaveable(name) { mutableStateOf(false) }
@@ -108,15 +114,14 @@ fun ArtistPage(name: String, ui: PlayerUi) {
         item {
             Row(Modifier.padding(horizontal = EDGE).padding(top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(name, style = Type.nameBig, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text((if (a.artistStarred(name)) "★ " else "") + name, style = Type.nameBig, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (tracks.isEmpty()) "Not in your library yet" else listOfNotNull(
-                        albums.size.takeIf { it > 0 }?.let { if (it == 1) "1 album" else "$it albums" }, songs(once.size)).joinToString(" · "), style = Type.meta)
+                        albums.size.takeIf { it > 0 }?.let { if (it == 1) "1 album" else "$it albums" }, songs(once.size)).joinToString(" · "), style = Type.meta, maxLines = 1)
+                    if (isBlocked) Text("Blocked from autoplay", style = Type.meta.copy(color = P.accent), maxLines = 1, modifier = Modifier.tap { a.block(name, false) }.padding(vertical = 4.dp))
                 }
                 // Its songs here are only some of them, so all of it has a Play of its own.
                 if (once.isNotEmpty()) { val all = once.map { it[0] }; PlayAllButton(all); ShuffleButton(all) }
-                // ☆ / ★: starred artists lead the ★ feed on Home, and autoplay leans to them.
-                val starred = a.artistStarred(name)
-                IconBtn(if (starred) Glyph.StarOn else Glyph.Star, if (starred) "Unstar" else "Star", Modifier.offset(x = 10.dp), tint = if (starred) P.accent else P.graphite) { a.toggleArtistStar(name) }
+                ContextDots({ artistMenu(a, name, once.map { it[0] }, isBlocked, albums.firstOrNull()?.artUri ?: tracks.firstOrNull()?.artUri) }, Modifier.offset(x = EDGE))
             }
             Rule()
         }
@@ -233,11 +238,10 @@ fun ReleasePage(r: Release, ui: PlayerUi) {
         busy = false
     }
     val art = r.art ?: tracks.firstOrNull()?.artUri
-    val line = listOfNotNull(shortDate(r.date).takeIf { it.isNotBlank() }, r.type.takeIf { it.isNotBlank() },
-        songs(maxOf(tracks.size, names.size)).takeIf { tracks.isNotEmpty() || names.isNotEmpty() }, tracks.sumOf { it.durationMs }.takeIf { it > 0 }?.let(::span)).joinToString(" · ")
+    val line = listOfNotNull(songs(maxOf(tracks.size, names.size)).takeIf { tracks.isNotEmpty() || names.isNotEmpty() }, tracks.sumOf { it.durationMs }.takeIf { it > 0 }?.let(::span)).joinToString(" · ")
     Column(Modifier.fillMaxSize()) {
-        PageHeader(r.title, r.artist, art = art, onSub = { a.nav.push(Route.ArtistPage(r.artist)) }) {
-            Text(line, style = Type.meta, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        PageHeader(r.title, r.artist, art = art, info = releaseLine(r.type, r.date), onSub = { a.nav.push(Route.ArtistPage(r.artist)) }) {
+            Text(line, style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             ShuffleButton(tracks)
             ContextDots({ releaseMenu(a, r, tracks, art) })
         }

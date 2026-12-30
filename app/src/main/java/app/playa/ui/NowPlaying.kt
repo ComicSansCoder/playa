@@ -1,5 +1,8 @@
 package app.playa.ui
 
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.ui.draw.clipToBounds
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.core.Animatable
@@ -61,7 +64,7 @@ import kotlinx.coroutines.launch
 fun rememberWave(t: Track?): FloatArray? {
     val a = LocalActions.current
     var wave by remember(t?.key) { mutableStateOf<FloatArray?>(null) }
-    LaunchedEffect(t?.key) { wave = t?.let { runCatching { a.app.waveforms.get(it) }.getOrNull() } }
+    LaunchedEffect(t?.key) { if (t != null) a.app.waveforms.follow(t) { wave = it } }
     return wave
 }
 
@@ -74,84 +77,129 @@ fun Waveform(wave: FloatArray?, progress: Float, modifier: Modifier = Modifier, 
         val n = (size.width / step).toInt().coerceAtLeast(1)
         for (i in 0 until n) {
             val f = i / n.toFloat()
-            val h = (barHeight(wave, f, grow.value) * size.height).coerceAtLeast(1.dp.toPx())
+            val h = (barHeight(wave, f, 1f / n, grow.value) * size.height).coerceAtLeast(1.dp.toPx())
             drawRect(if (f <= progress) played else unplayed, Offset(i * step, size.height - h), Size(bar.toPx(), h))
         }
     }
 }
 
-/** How tall the bar at [f] (0 to 1) of the song is. */
-private fun barHeight(wave: FloatArray?, f: Float, grown: Float) = if (wave == null) 0.04f else wave[(f * wave.size).toInt().coerceIn(0, wave.size - 1)] * grown
+/** How tall the bar at [f] (0 to 1) of the song is: the middle of what the bar covers, [w] of the song. */
+private fun barHeight(wave: FloatArray?, f: Float, w: Float, grown: Float): Float {
+    if (wave == null) return 0.04f
+    val from = (f * wave.size).toInt().coerceIn(0, wave.size - 1); val to = ((f + w) * wave.size).toInt().coerceIn(from + 1, wave.size)
+    var sum = 0f; for (i in from until to) sum += wave[i]
+    return sum / (to - from) * grown
+}
 
 /** Bars rise when a waveform arrives. */
 @Composable
 private fun rememberGrowth(wave: FloatArray?): Animatable<Float, androidx.compose.animation.core.AnimationVector1D> {
     val grow = remember { Animatable(0f) }
-    LaunchedEffect(wave) { grow.snapTo(0f); if (wave != null) grow.animateTo(1f, Motion.enter(600)) }
+    // Once: a song still being read fills in without starting over.
+    LaunchedEffect(wave == null) { grow.snapTo(0f); if (wave != null) grow.animateTo(1f, Motion.enter(600)) }
     return grow
 }
 
+/** How much of a song is across the screen: the same for every song, so they all move at one speed. */
+private const val WAVE_MS = 90_000f
+
 /**
  * Now Playing's waveform, as SoundCloud has it: the song slides past a line that stays in the middle,
- * played on its left, to come on its right. Drag it to seek (what's under the line plays when it's
- * let go), or tap a place to go there.
+ * played on its left, to come on its right; a minute and a half is in sight. Drag it to seek (what's
+ * under the line plays when it's let go), flick it to go far, or tap a place to go there. Moved by
+ * hand it sounds like a record (see [app.playa.playback.Scratch]), if that's on.
  */
 @UnstableApi
 @Composable
 private fun SlidingWave(ui: PlayerUi, wave: FloatArray?, height: Dp, onScrub: (Float?) -> Unit) {
+    val a = LocalActions.current
     val grow = rememberGrowth(wave)
-    val d = LocalDensity.current
-    val barPx = with(d) { 2.dp.toPx() }; val step = with(d) { 3.dp.toPx() }
-    // Two bars for each point the waveform has, the second halfway to the next: about three and a half screens a song.
-    val bars = (wave?.size ?: app.playa.playback.Waveforms.BINS) * 2
-    val tall = remember(wave) { wave?.let { w -> FloatArray(bars) { i -> if (i % 2 == 0) w[i / 2] else (w[i / 2] + w[minOf(i / 2 + 1, w.size - 1)]) / 2 } } }
-    val long = bars * step
+    val scope = rememberCoroutineScope()
+    var width by remember { mutableIntStateOf(1) }
+    val perMs = width / WAVE_MS
+    val points = app.playa.playback.Waveforms.points(ui.durationMs)
+    val step = app.playa.playback.Waveforms.POINT_MS * perMs
     // How far the song has slid, in whole pixels: it's drawn again only when that changes.
     var slid by remember { mutableIntStateOf(0) }
     val place = remember(ui.track?.key) { Glide(ui.positionMs.toFloat()) }
     var held by remember { mutableStateOf(false) }
-    fun show() { if (ui.durationMs > 0) slid = (place.at / ui.durationMs * long).roundToInt() else slid = 0 }
-    fun go(fraction: Float) {
-        if (ui.durationMs <= 0) return
-        val ms = fraction.coerceIn(0f, 1f) * ui.durationMs
-        place.heard(ms, System.nanoTime()); ui.p.seekTo(ms.toLong())
+    val scratch = a.app.scratch
+    // By hand, up to just before the end: a flick that ran off it would start the next song.
+    val length by rememberUpdatedState((ui.durationMs - 1_500f).coerceAtLeast(0f))
+    fun go(ms: Float) {
+        if (length <= 0) return
+        val to = ms.coerceIn(0f, length)
+        place.jump(to); place.heard(to, System.nanoTime()); ui.p.seekTo(to.toLong())
     }
     LaunchedEffect(place, ui.positionMs) { if (!held) place.heard(ui.positionMs.toFloat(), System.nanoTime()) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(place, ui.playing && !ui.buffering, if (ui.playing) 0L else ui.positionMs, ui.durationMs, held, long) {
+    LaunchedEffect(place, ui.playing && !ui.buffering, if (ui.playing) 0L else ui.positionMs, held, perMs) {
         if (held) return@LaunchedEffect
         val runs = ui.playing && !ui.buffering
         owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             place.resume(System.nanoTime())
             while (true) {
                 val far = place.step(System.nanoTime(), runs)
-                show()
+                slid = (place.at * perMs).roundToInt()
                 // A jump is glided over frame by frame; ordinary playing moves a dozen pixels a second.
                 if (far) withFrameNanos { } else if (runs) kotlinx.coroutines.delay(40) else break
             }
         }
     }
+    // Gone from the screen in the middle of it: the record is let go.
+    DisposableEffect(place) { onDispose { if (scratch.on) { scratch.stop(); ui.p.hush(false) } } }
     val played = P.accent; val coming = P.off; val line = P.ink
-    Canvas(Modifier.fillMaxWidth().height(height).clipToBounds()
-        .pointerInput(place, long) { detectTapGestures { go((slid + it.x - size.width / 2f) / long) } }
-        .pointerInput(place, long) {
+    Canvas(Modifier.fillMaxWidth().height(height).clipToBounds().onSizeChanged { width = it.width.coerceAtLeast(1) }
+        .pointerInput(place, perMs) {
+            val decay = androidx.compose.animation.splineBasedDecay<Float>(this)
+            var roll: kotlinx.coroutines.Job? = null
             var at = 0f
-            detectHorizontalDragGestures(
-                onDragStart = { held = true; at = slid.toFloat(); onScrub(at / long) },
-                onDragEnd = { go(at / long); place.jump(at / long * ui.durationMs); held = false; onScrub(null) },
-                onDragCancel = { held = false; onScrub(null) },
-            ) { c, dx -> c.consume(); at = (at - dx).coerceIn(0f, long); slid = at.roundToInt(); onScrub(at / long) }
+            fun moved() { slid = (at * perMs).roundToInt(); scratch.move(at); onScrub(if (length > 0) at / length else 0f) }
+            fun letGo() { go(at); scratch.stop(); ui.p.hush(false); held = false; onScrub(null) }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                // A finger on a rolling record stops it where it is.
+                val rolling = roll?.isActive == true
+                roll?.cancel(); roll = null
+                val t = ui.track
+                val canHear = !rolling && t != null && a.app.settings.scratch.value && scratch.ready(t, slid / perMs)
+                val vt = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                vt.addPosition(down.uptimeMillis, down.position)
+                val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { c, _ -> c.consume() }
+                if (drag == null) {
+                    if (canHear) scratch.stop()
+                    if (rolling) letGo()
+                    // A tap: to the place under the finger.
+                    else if (currentEvent.changes.all { !it.pressed && !it.isConsumed }) go((slid + down.position.x - size.width / 2f) / perMs)
+                    return@awaitEachGesture
+                }
+                if (!rolling) {
+                    held = true; at = slid / perMs
+                    if (canHear && t != null && scratch.start(t)) ui.p.hush(true)
+                }
+                val ok = horizontalDrag(drag.id) { c -> val dx = c.position.x - c.previousPosition.x; vt.addPosition(c.uptimeMillis, c.position); c.consume(); at = (at - dx / perMs).coerceIn(0f, length); moved() }
+                val v = if (ok) vt.calculateVelocity().x else 0f
+                if (kotlin.math.abs(v) < 350f) letGo()
+                else roll = scope.launch {
+                    var last = 0f
+                    try {
+                        androidx.compose.animation.core.AnimationState(0f, v).animateDecay(decay) { val d = value - last; last = value; at = (at - d / perMs).coerceIn(0f, length); moved(); if (at <= 0f || at >= length) cancelAnimation() }
+                        letGo()
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                }
+            }
         }) {
         val mid = (size.width / 2).roundToInt().toFloat()
         val top = size.height * 0.72f
+        val bar = (step * 0.66f).coerceAtLeast(1f)
         val first = ((slid - mid) / step).toInt().coerceAtLeast(0)
-        val last = ((slid + size.width - mid) / step).toInt().coerceAtMost(bars - 1)
+        val last = ((slid + size.width - mid) / step).toInt().coerceAtMost(points - 1)
         for (i in first..last) {
             val x = mid + i * step - slid
-            val h = ((tall?.let { it[i] * grow.value } ?: 0.04f) * top).coerceAtLeast(1.dp.toPx())
+            val h = (barHeight(wave, i / points.toFloat(), 0f, grow.value) * top).coerceAtLeast(1.dp.toPx())
             val c = if (x < mid) played else coming
-            drawRect(c, Offset(x, top - h), Size(barPx, h))
-            drawRect(c.copy(alpha = 0.28f), Offset(x, top + 1.dp.toPx()), Size(barPx, (h * 0.38f).coerceAtMost(size.height - top)))
+            drawRect(c, Offset(x, top - h), Size(bar, h))
+            drawRect(c.copy(alpha = 0.28f), Offset(x, top + 1.dp.toPx()), Size(bar, (h * 0.38f).coerceAtMost(size.height - top)))
         }
         drawRect(line, Offset(mid, 0f), Size(1.dp.toPx(), size.height))
     }
@@ -270,6 +318,8 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                     while (true) {
                         val ev = awaitPointerEvent()
                         val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        // Android took the finger over for its back gesture: nothing was chosen.
+                        if (!c.pressed && c.isConsumed) { peek.open = false; peek.hovered = -1; break }
                         c.consume()
                         val at = artAt?.takeIf { it.isAttached }?.let { it.positionOnScreen() + c.position }
                         val over = at?.let { p -> peek.rows.entries.firstOrNull { it.value.contains(p) }?.key } ?: -1
@@ -411,8 +461,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     val onClose = { sheet.hide() }
     val a = LocalActions.current
     val haptic = LocalHapticFeedback.current
-    // To a page: Back from it comes here again.
-    fun leave(open: () -> Unit) { if (a.nav.leavePlaying(open)) sheet.hide() }
+    fun leave(open: () -> Unit) { if (a.nav.leads(open)) sheet.hide() }
     val t = ui.track
     val wave = rememberWave(t)
     // What fills the space above the controls: the art, the queue or the lyrics.
@@ -601,7 +650,7 @@ private fun QueueList(ui: PlayerUi) {
                         remove = {
                             val at = index
                             if (at < ui.p.mediaItemCount) {
-                                ui.p.removeMediaItem(at)
+                                ui.p.removeMediaItem(at); if (auto) a.app.autoplay.removed(t)
                                 a.undoable("Removed from queue") { ui.p.insert(at, listOf(t)) }
                             }
                         },

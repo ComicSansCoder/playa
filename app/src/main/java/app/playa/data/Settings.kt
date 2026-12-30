@@ -448,12 +448,20 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     /** When the queue runs out, more is added (the ∞ line under the queue turns it on and off). */
     val autoplay = pref(kAutoplay, false)
     fun setAutoplay(v: Boolean) = set(kAutoplay, v)
-    /** "Familiar", "Balanced" or "Discover": the share of artists new to you. */
+    /** "Familiar", "Balanced" or "Discover": where autoplay looks, and how much of it is new to you. */
     val autoplayLean = pref(kAutoLean, "Discover")
     fun setAutoplayLean(v: String) = set(kAutoLean, v)
     /** "Playa" (chosen and sequenced) or "YouTube Music" (the radio's own order). */
     val autoplayOrder = pref(kAutoOrder, "Playa")
     fun setAutoplayOrder(v: String) = set(kAutoOrder, v)
+    private val kBlocked = stringSetPreferencesKey("autoplay_blocked")
+    /** Artists autoplay leaves out (their names). */
+    val blocked = pref(kBlocked, emptySet())
+    fun setBlocked(artist: String, on: Boolean) = update(kBlocked) { old -> (old ?: emptySet()).filterNot { it.equals(artist, true) }.toSet().let { if (on) it + artist else it } }
+    private val kScratch = booleanPreferencesKey("scratch")
+    /** Dragging the waveform sounds like a record moved by hand. */
+    val scratch = pref(kScratch, true)
+    fun setScratch(v: Boolean) = set(kScratch, v)
     private val kResume = booleanPreferencesKey("resume_long")
     private val kResumeMin = intPreferencesKey("resume_minutes")
     /** Long tracks (mixes, shows) carry on where they were left. */

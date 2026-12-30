@@ -68,16 +68,13 @@ class V194Test {
         assertEquals(-1, playingIn(list, file("z", "Veridis Quo", 11, album = 9))); assertEquals(-1, playingIn(list, web("Veridis Quo")))
     }
 
-    @Test fun backLeadsToNowPlaying() {
-        val nav = Nav(); var shown = 0; nav.backToPlaying = { shown++ }
+    /** Since 1.9.5 Back only ever goes to the page before. */
+    @Test fun pages() {
+        val nav = Nav()
         nav.push(Route.Releases)
-        assertTrue(nav.leavePlaying { nav.push(Route.ArtistPage("X")) }); nav.push(Route.AlbumPage(1)); nav.pop(); assertEquals(0, shown)
-        nav.pop(); assertEquals(1, shown); assertEquals(Route.Releases, nav.top); nav.pop(); assertEquals(1, shown)
-        assertFalse("only a message", nav.leavePlaying { })
-        // Left by the menu instead: Back later has nothing to do with it.
-        nav.leavePlaying { nav.push(Route.ArtistPage("X")) }; nav.stack.clear(); nav.push(Route.ArtistPage("X")); nav.pop(); assertEquals(1, shown)
-        // Already there: not twice.
-        nav.push(Route.ArtistPage("Y")); assertTrue(nav.leavePlaying { nav.push(Route.ArtistPage("Y")) }); assertEquals(1, nav.stack.size); nav.pop(); assertEquals(2, shown)
+        assertTrue(nav.leads { nav.push(Route.ArtistPage("X")) }); assertFalse("only a message", nav.leads { })
+        nav.push(Route.ArtistPage("X")); assertEquals("already there: not twice", 2, nav.stack.size)
+        nav.pop(); assertEquals(Route.Releases, nav.top)
         val r = Route.ReleasePage(Release("id", "T", "A", "EP", "2010-02", null, "https://c/1"))
         assertEquals(listOf(r), RouteText.read(RouteText.write(listOf(r))))
     }

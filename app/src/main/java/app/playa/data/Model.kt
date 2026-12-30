@@ -120,7 +120,16 @@ data class Saved(@PrimaryKey val trackKey: String, val addedAt: Long = System.cu
 
 /** One listen: recorded when a track played for 30 seconds or half its length. */
 @Entity(tableName = "plays", indices = [Index("trackKey"), Index("at")])
-data class Play(@PrimaryKey(autoGenerate = true) val id: Long = 0, val trackKey: String, val at: Long, val ms: Long)
+data class Play(@PrimaryKey(autoGenerate = true) val id: Long = 0, val trackKey: String, val at: Long, /** How long it was heard (before 1.9.5: about 30 seconds, whatever was heard). */ val ms: Long,
+    /** 1: to its end. 2: left before. 0: not known. */
+    @ColumnInfo(defaultValue = "0") val done: Int = 0)
+
+/**
+ * Something the user did that says whether a song was welcome, for autoplay: [what] is "skip", "left",
+ * "done", "saved", "queued" or "removed"; [via], how autoplay came to it ("" if it didn't). Kept for weeks, not for good.
+ */
+@Entity(tableName = "reactions", indices = [Index("at")])
+data class Reaction(@PrimaryKey(autoGenerate = true) val id: Long = 0, val trackKey: String, val artist: String, val title: String, val what: String, val via: String = "", val at: Long = System.currentTimeMillis())
 
 data class PlayCount(@Embedded val track: Track, val plays: Int, val ms: Long)
 data class ArtistCount(val artist: String, val plays: Int, val ms: Long)
@@ -135,7 +144,13 @@ data class HistoryRow(@Embedded val track: Track, val at: Long, val playId: Long
 
 @Dao
 interface MusicDao {
-    @Insert suspend fun insertPlay(p: Play)
+    @Insert suspend fun insertPlay(p: Play): Long
+    @Query("UPDATE plays SET ms = MAX(ms, :ms), done = MAX(done, :done) WHERE id = :id") suspend fun heardMore(id: Long, ms: Long, done: Int)
+    @Insert suspend fun react(r: Reaction)
+    @Query("SELECT * FROM reactions WHERE at >= :since ORDER BY at") suspend fun reactions(since: Long): List<Reaction>
+    @Query("DELETE FROM reactions WHERE at < :all OR (at < :skips AND what IN ('skip', 'left', 'removed'))") suspend fun forgetReactions(all: Long, skips: Long)
+    /** How often each track was heard. */
+    @Query("SELECT trackKey AS `key`, COUNT(*) AS n FROM plays GROUP BY trackKey") suspend fun playCountsOnce(): List<KeyCount>
 
     /** Tracks still filed under Android's old media addresses (before folder access). */
     @Query("SELECT * FROM tracks WHERE `key` LIKE 'local:content://media/%' OR `key` GLOB 'local:[0-9]*'")
@@ -377,7 +392,7 @@ interface MusicDao {
 }
 
 @Database(entities = [Track::class, Playlist::class, PlaylistEntry::class, Saved::class, Play::class, Star::class, Rename::class,
-    SharedList::class, SharedEntry::class, SharedMatch::class], version = 7, exportSchema = false)
+    SharedList::class, SharedEntry::class, SharedMatch::class, Reaction::class], version = 8, exportSchema = false)
 abstract class MusicDb : RoomDatabase() {
     abstract fun dao(): MusicDao
 
@@ -438,6 +453,14 @@ abstract class MusicDb : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `shared_matches` (`service` TEXT NOT NULL, `songId` TEXT NOT NULL, `trackKey` TEXT, `at` INTEGER NOT NULL, PRIMARY KEY(`service`, `songId`))")
             }
         }
-        fun open(ctx: Context) = Room.databaseBuilder(ctx, MusicDb::class.java, "music.db").addMigrations(V1_2, V2_3, V3_4, V4_5, V5_6, V6_7).build()
+        /** Listens learn how they ended, and what's skipped or saved is noted for autoplay. */
+        private val V7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE plays ADD COLUMN done INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `reactions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `trackKey` TEXT NOT NULL, `artist` TEXT NOT NULL, `title` TEXT NOT NULL, `what` TEXT NOT NULL, `via` TEXT NOT NULL, `at` INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reactions_at` ON `reactions` (`at`)")
+            }
+        }
+        fun open(ctx: Context) = Room.databaseBuilder(ctx, MusicDb::class.java, "music.db").addMigrations(V1_2, V2_3, V3_4, V4_5, V5_6, V6_7, V7_8).build()
     }
 }

@@ -110,11 +110,15 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     /** How many files the last automatic tagging wrote (shown once as a message). */
     val autoTagged = kotlinx.coroutines.flow.MutableStateFlow(0)
 
+    /** The sound of the waveform being moved by hand. */
+    val scratch by lazy { app.playa.playback.Scratch(this, scope) { t -> cache.open(t) } }
+    /** Listens and the saved queue; made with the player. */
+    lateinit var memory: app.playa.playback.Memory; private set
     val player: VlcPlayer by lazy {
         VlcPlayer(this, settings.replayGain.value).also {
             val resume = app.playa.playback.Resume(this, { settings.resumeLong.value }, { settings.resumeMinutes.value * 60_000L })
             it.resumeAt = { t -> resume.at(t.key, t.durationMs) }
-            app.playa.playback.Memory(it, app.playa.playback.QueueStore(this), db.dao(), scope, resume).start()
+            memory = app.playa.playback.Memory(it, app.playa.playback.QueueStore(this), db.dao(), scope, resume).also { m -> m.start() }
             app.playa.widget.PlayaWidget.follow(this, it)
             // Streams you already own play from the file.
             it.localFor = { t -> library.owned(t) }

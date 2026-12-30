@@ -58,6 +58,8 @@ private sealed interface Cell {
     data class Loose(val track: Track, val list: List<Track>, val index: Int, val head: String?) : Cell
     /** Starred artists, side by side (the ★ feed). */
     data class Artists(val names: List<String>) : Cell
+    /** Starred playlists, yours and synced ones, side by side (the ★ feed). */
+    data class Lists(val mine: List<ListTile>, val synced: List<app.playa.data.SharedList>) : Cell
 }
 
 /** The artist an album is filed under, without "The" for sorting. */
@@ -120,7 +122,7 @@ fun LibraryScreen(ui: PlayerUi) {
             }
         }
         val shelf: @Composable () -> Unit = {
-            HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded, syncShown, tabsBottom, picking = a.addToPlaylist) { t ->
+            if (!a.selectingMany || a.addToPlaylist != null) HomeShelf(playlistSort, homeSort, starredOnly, tab, expanded, syncShown, tabsBottom, picking = a.addToPlaylist) { t ->
                 tick()
                 val open = !(t == tab && expanded)
                 expanded = open
@@ -189,6 +191,7 @@ internal class FeedGroup(val albums: List<Album>, val loose: List<Track>, /** Wh
 private const val STARRED_TRACKS = "Starred tracks"
 private const val STARRED_ALBUMS = "Starred albums"
 private const val STARRED_ARTISTS = "Starred artists"
+private const val STARRED_LISTS = "Starred playlists"
 
 internal fun feedGroups(all: List<Album>, songs: List<Track>, starredOnly: Boolean, stars: Set<String>, sort: String, heard: List<Heard> = emptyList()): List<Pair<String, FeedGroup>> {
     val albumArtist = all.associate { it.id to it.artist }
@@ -269,7 +272,16 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
         if (top) state.requestScrollToItem(0)
         made = inputs
     }
-    val groups = remember(base, open, starredOnly) {
+    // Starred playlists, synced ones too, have their place in the ★ feed.
+    val mine by remember { a.dao.playlists() }.collectAsStateWithLifecycle(emptyList())
+    val synced by remember { a.dao.sharedLists() }.collectAsStateWithLifecycle(emptyList())
+    val lists = remember(mine, synced, stars, starredOnly) {
+        if (!starredOnly) emptyList() else mine.filter { "pl:${it.id}" in stars }.map { p -> ListTile("pl:${p.id}", p.name, songs(p.count), if (p.online) "online" else "library", !p.online,
+            Pick("pl:${p.id}", p.name, { a.dao.playlistTracksOnce(p.id) }, playlistId = p.id, starKey = "pl:${p.id}", listKey = "pl:${p.id}"), Route.PlaylistPage(p.id)) }
+    }
+    val syncedLists = remember(synced, stars, starredOnly) { if (starredOnly) synced.filter { "sh:${it.id}" in stars } else emptyList() }
+    val kind = StarFilter.kind
+    val groups = remember(base, open, starredOnly, lists, syncedLists, kind) {
         base.map { (head, g) ->
             val cells = mutableListOf<Cell>()
             // An open album takes its own line (cover and details), its tracks follow, then the rest of its row.
@@ -288,10 +300,19 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
         }.let { gs ->
             // The ★ feed opens with the starred artists.
             val artists = stars.filter { it.startsWith("ar:") }.map { it.removePrefix("ar:") }.sortedBy { sortName(it) }
-            if (starredOnly && artists.isNotEmpty()) listOf(STARRED_ARTISTS to listOf<Cell>(Cell.Artists(artists))) + gs else gs
+            if (!starredOnly) gs else {
+                val all = buildList {
+                    if (artists.isNotEmpty()) add("Artists" to (STARRED_ARTISTS to listOf<Cell>(Cell.Artists(artists))))
+                    gs.filter { it.first == STARRED_ALBUMS }.forEach { add("Albums" to it) }
+                    if (lists.isNotEmpty() || syncedLists.isNotEmpty()) add("Playlists" to (STARRED_LISTS to listOf<Cell>(Cell.Lists(lists, syncedLists))))
+                    gs.filter { it.first == STARRED_TRACKS }.forEach { add("Songs" to it) }
+                }
+                all.filter { kind == StarFilter.ALL || it.first == kind }.map { it.second }
+            }
         }
     }
     if (starredOnly && groups.isEmpty()) {
+        if (kind != StarFilter.ALL) { Empty("No starred ${kind.lowercase()} yet.", "All") { StarFilter.kind = StarFilter.ALL }; return }
         Empty("Nothing starred yet. Tap ◆ or ◇ beside a song or album, or ☆ on an artist's page.", "Everything") { a.app.settings.setStarredOnly(false) }
         return
     }
@@ -303,6 +324,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             is Cell.AlbumTrack -> "at:${c.album.id}:${c.index}"
             is Cell.Loose -> "l:$i:${c.track.key}"
             is Cell.Artists -> "artists"
+            is Cell.Lists -> "lists"
         }
     }, state = state, alwaysHeadings = true,
         onHeading = when {
@@ -322,6 +344,10 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             }
             is Cell.Open -> OpenAlbum(c.album, c.tracks) { toggle(c.album) }
             is Cell.Artists -> NameRow(c.names.map { it to null })
+            is Cell.Lists -> LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = EDGE, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(c.mine, key = { it.key }) { t -> PlaylistSquare(t, false, Modifier.width(112.dp)) }
+                items(c.synced, key = { "sh:${it.id}" }) { l -> SharedSquare(l, false, Modifier.width(112.dp)) }
+            }
             is Cell.AlbumTrack -> Box {
                 val t = c.track
                 TrackRow(t, c.tracks, c.index, ui.track?.key == t.key, number = if (t.trackNo > 0) "%02d".format(t.trackNo) else "–", sub = featuring(t.artist, c.album.artist))
@@ -417,7 +443,7 @@ internal object ImportState {
 @UnstableApi
 @Composable
 private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab: String, expanded: Boolean, syncShown: Boolean, bottom: Boolean = false,
-                      picking: List<Track>? = null, onTab: (String) -> Unit) {
+                      picking: List<Track>? = null, /** Only the row, under a line saying what goes in it (songs selected). */ slim: Boolean = false, onTab: (String) -> Unit) {
     val a = LocalActions.current
     val app = a.app
     // Null until the database answers, so the row isn't drawn with only the automatic lists and
@@ -429,7 +455,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
     val needsOnline = pickTracks?.any { it.isOnline } == true
     val holding by remember(pickKeys) { if (pickKeys != null) a.dao.holding(pickKeys) else kotlinx.coroutines.flow.flowOf(emptyList()) }.collectAsStateWithLifecycle(emptyList())
     val held = remember(holding) { holding.associate { it.playlistId to it.n } }
-    val lists = if (starredOnly && pickTracks == null) all.filter { "pl:${it.id}" in a.stars } else all
+    val lists = all
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -462,9 +488,13 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
             }
             val now = if (current in sorts) current else sorts[0]
             HoldMenu(sorts.map { o -> o to { setSort(o) } } +
-                (if (pickTracks != null) emptyList() else listOf((if (starredOnly) "✓ Starred" else "Starred") to { app.settings.setStarredOnly(!starredOnly) })), active = now) { open ->
-                Text((if (starredOnly && pickTracks == null) "★ " else "↕ ") + now, style = Type.action.copy(color = if (open || starredOnly && pickTracks == null) P.accent else P.ink), maxLines = 1,
+                emptyList(), active = now) { open ->
+                Text("↕ $now", style = Type.action.copy(color = if (open) P.accent else P.ink), maxLines = 1,
                     modifier = Modifier.padding(start = 12.dp, top = 11.dp, bottom = 11.dp))
+            }
+            // Only what's starred, beside the order. Its points reach the page's margin.
+            if (pickTracks == null) IconBtn(if (starredOnly) Glyph.StarOn else Glyph.Star, if (starredOnly) "Show everything" else "Show only starred", Modifier.offset(x = 11.dp), tint = if (starredOnly) P.accent else P.ink, size = 40.dp, iconSize = 19.dp) {
+                StarFilter.kind = StarFilter.ALL; app.settings.setStarredOnly(!starredOnly)
             }
         }
     }
@@ -486,7 +516,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 add(Triple("most", "Most played", most.size))
                 add(Triple("starred", "Starred tracks", starredCount))
                 folders.sorted().forEach { f -> add(Triple("folder:$f", f.substringAfterLast('/'), inFolder(lib.songs, f).size)) }
-            }.filter { !starredOnly || it.first == "starred" || "auto:${it.first}" in a.stars }
+            }
             val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
             val tiles = sorted.map { p ->
                 ListTile("pl:${p.id}", p.name, if (offline) count(p.count - p.streams) else count(p.count), if (p.online) "online" else "library", !p.online,
@@ -504,7 +534,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
             val releases by app.releases.list.collectAsStateWithLifecycle()
             val weeks by app.settings.releaseWeeks.collectAsStateWithLifecycle()
             val seen by app.settings.releaseSeen.collectAsStateWithLifecycle()
-            val extra = if (offline || starredOnly) emptyList() else {
+            val extra = if (offline) emptyList() else {
                 val recent = remember(releases, weeks) { app.releases.recent(weeks) }
                 val unseen = recent.count { it.id !in seen.split(',') }
                 listOf(
@@ -545,13 +575,14 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                     }
                 }
             }
-            if (pickTracks != null) PickingBar(pickTracks) { a.addToPlaylist = null }
+            if (pickTracks != null && !slim) PickingBar(pickTracks) { a.addToPlaylist = null }
         }
-        if (sharedOpen) SharedRow(starredOnly) { importing = true }
+        if (sharedOpen) SharedRow { importing = true }
     }
     Column(Modifier.fillMaxWidth()) {
-        if (bottom) { Rule(); body(); header() }
-        else { header(); body(); Rule() }
+        if (slim) { Rule(); Text("ADD ${pickTracks?.size ?: 0} SONGS TO", style = Type.kicker.copy(color = P.accent), modifier = Modifier.padding(horizontal = EDGE).padding(top = 10.dp, bottom = 2.dp)); body() }
+        else if (bottom) { Rule(); body(); if (starredOnly && pickTracks == null) StarKinds(); header() }
+        else { header(); if (starredOnly && pickTracks == null) StarKinds(); body(); Rule() }
     }
     if (importing) SharedImportPopup { importing = false }
     creating?.let { online ->
@@ -559,8 +590,25 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
             if (n != null) app.scope.launch {
                 val name = app.settings.prefixed(n)
                 val id = a.dao.createWith(name, pickTracks ?: emptyList(), online = online)
-                if (pickTracks != null) a.offer("Added to $name", "Open") { a.addToPlaylist = null; a.nav.push(Route.PlaylistPage(id)) }
+                if (pickTracks != null) a.offer("Added to $name", "Open") { a.addToPlaylist = null; a.selection.clear(); a.nav.push(Route.PlaylistPage(id)) }
             }
+        }
+    }
+}
+
+/** What the ★ feed shows: all of it, or one kind. */
+internal object StarFilter {
+    const val ALL = "All"
+    val KINDS = listOf(ALL, "Artists", "Albums", "Playlists", "Songs")
+    var kind by mutableStateOf(ALL)
+}
+
+/** The kinds of starred things, on one line; only there while the star filter is on. */
+@Composable
+private fun StarKinds() {
+    Row(Modifier.fillMaxWidth().padding(horizontal = EDGE), horizontalArrangement = Arrangement.SpaceBetween) {
+        StarFilter.KINDS.forEach { k ->
+            Text(k, style = Type.action.copy(color = if (k == StarFilter.kind) P.accent else P.graphite), maxLines = 1, modifier = Modifier.tap { StarFilter.kind = k }.padding(vertical = 10.dp))
         }
     }
 }
@@ -594,6 +642,16 @@ fun PickShelf() {
     Column(Modifier.fillMaxWidth().background(P.paper)) {
         HomeShelf(s.playlistSort.collectAsStateWithLifecycle().value, s.homeSort.collectAsStateWithLifecycle().value, false, "Playlists", true,
             syncShown = !s.offlineOnly.collectAsStateWithLifecycle().value, bottom = true, picking = picking) { }
+    }
+}
+
+/** With several songs selected, on any page: the playlists, in the player's place. Tap one to put the songs in, again to take them out. */
+@UnstableApi
+@Composable
+fun SelectionShelf(tracks: List<Track>) {
+    val s = LocalActions.current.app.settings
+    Column(Modifier.fillMaxWidth().background(P.paper)) {
+        HomeShelf(s.playlistSort.collectAsStateWithLifecycle().value, "", false, "Playlists", true, syncShown = false, bottom = true, picking = tracks, slim = true) { }
     }
 }
 
@@ -760,14 +818,15 @@ private fun PastePopup(done: (String?, String) -> Unit) {
 @UnstableApi
 @Composable
 fun PageHeader(name: String, sub: String, art: Any? = null, mark: (@Composable () -> Unit)? = null, artContent: (@Composable () -> Unit)? = null,
-               title: (@Composable () -> Unit)? = null, onSub: (() -> Unit)? = null, note: String? = null, onNote: (() -> Unit)? = null, controls: @Composable RowScope.() -> Unit) {
+               title: (@Composable () -> Unit)? = null, onSub: (() -> Unit)? = null, note: String? = null, onNote: (() -> Unit)? = null, /** When it came out and what it is, on one line under who it's by. */ info: String? = null, controls: @Composable RowScope.() -> Unit) {
     Column(Modifier.padding(top = 10.dp)) {
         Row(Modifier.padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(110.dp)) { if (artContent != null) artContent() else Artwork(art, 110.dp) }
             Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 if (title != null) title() else Text(name, style = Type.nameBig, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(sub, style = if (onSub != null) Type.name.copy(color = P.accent) else Type.meta, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(sub, style = if (onSub != null) Type.name.copy(color = P.accent) else Type.meta, maxLines = if (onSub != null) 1 else 2, overflow = TextOverflow.Ellipsis,
                     modifier = if (onSub != null) Modifier.tap(onSub) else Modifier)
+                if (!info.isNullOrBlank()) Text(info, style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (note != null) Text(note, style = if (onNote != null) Type.meta.copy(color = P.accent) else Type.meta, modifier = if (onNote != null) Modifier.tap(onNote).padding(vertical = 5.dp) else Modifier)
             }
             // Its glyph sits at the page's edge, over the ⋮ below it.
@@ -830,11 +889,13 @@ fun AlbumPage(id: Long, ui: PlayerUi) {
         value = if (offline) emptyList() else withContext(Dispatchers.Default) { notMine(look.info?.discography.orEmpty().filter { it.type != "Single" }, more + al, emptyList()).take(12) }
     }
     val extra = al.tracks.size - list.size
+    // What the artist's releases say this one is, if they're known; the files only know the year.
+    val same = remember(look.info?.discography, al) { look.info?.discography?.firstOrNull { MusicBrainz.similarity(it.title, al.name) >= 0.9 && (al.year == 0 || it.year == 0 || it.year == al.year) } }
     // The header stays put; only the tracks scroll.
     Column(Modifier.fillMaxSize()) {
         PageHeader(al.name, al.artist, art = al.artUri, mark = { Mark(true, "al:${al.id}") }, onSub = { a.nav.push(Route.ArtistPage(al.artist)) },
-            note = if (extra == 0) null else extraCopies(extra), onNote = { selectCopies(a, al, list) }) {
-            Text(albumLine(al, list), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            info = releaseLine(same?.type, same?.date ?: al.year.takeIf { it > 0 }?.toString().orEmpty()), note = if (extra == 0) null else extraCopies(extra), onNote = { selectCopies(a, al, list) }) {
+            Text("${songs(list.size)} · ${span(list.sumOf { it.durationMs })}", style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             ShuffleButton(list)
             ContextDots({ albumMenu(a, al, list) })
         }

@@ -62,16 +62,23 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   Edit included, is under ⋮. Search opened from a list looks in it first.
 - **Getting around**: swipe back for the page before; the house at the top left goes straight home.
 - **Now Playing**: swipe the cover for the next or previous song, or down to close. The waveform slides past
-  a line in its middle: drag it to seek, or tap a place to go there.
+  a line in its middle: drag it to seek, flick it to go far, or tap a place to go there. A minute and a half is in sight, whatever
+  the song's length. Dragging sounds like a record moved by hand, for files and cached streams
+  (Settings → Playback → *Scratch sound*).
 - **Order**: the library sorts A–Z, by release year, or by the artists you played last.
 - **Quick settings** (the gear left of search; hold it for all of Settings): offline, night mode, streams in
   the library, and Import, Equaliser and Sleep timer. Night mode draws everything in the warm
   light of a 1,000 K lamp (adjustable), always on, or on a routine (Settings → Look).
-- **Autoplay**: tap the line at the end of the queue (○ off, ∞ on). Near the end of the queue
-  Playa adds about eight more, grey until they play, chosen from the last few tracks with YouTube
-  Music's radio and ListenBrainz's similar artists (and, with your keys in Settings → Accounts, your
-  ListenBrainz token and a Last.fm API key). One song per artist per batch; Settings → Playback sets
-  how much leans to artists new to you (Discover by default) and the order.
+- **Autoplay**: tap the line at the end of the queue (○ off, ∞ on). As the last song ends Playa adds
+  three more, grey until they play. A round that's been added isn't changed; what you skip, star, save, hear
+  out or queue by hand while it plays decides the next three. Settings → Playback sets where it looks:
+  *Familiar* in your library first (what you've played least) and at who those artists have worked with;
+  *Balanced* half and half; *Discover* at little-played songs in the same genres and the ones next to them, by
+  artists new to you. It asks YouTube Music's radio, MusicBrainz's credits and ListenBrainz (and Last.fm, with your
+  key in Settings → Accounts). Skips fade and are forgotten after 14 days. *Block* in an artist's ⋮ keeps them out for good.
+- **The star beside the order** on Home shows only what's starred: all of it, or artists, albums, playlists or songs.
+- **Selecting several songs** (hold one, then tap or slide over others) brings your playlists up in the player's place:
+  tap one to put the songs in, again to take them out.
 - **Equaliser** (Quick settings, or Settings → Playback): libVLC's ten bands as sliders
   (±12 dB, double-tap one for 0), Flat and your own saved presets.
 - **Other apps playing**: with Settings → Playback → *Pause for other apps* on (default),
@@ -103,7 +110,7 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   the same recording online, shows it, and on Replace deletes the file and keeps the stream
   in its place in playlists, stars and history.
 - **Star any song**, in search results too: a stream needn't be in a playlist first. It shows in Starred tracks.
-- **Star an artist**: ☆ on their page. Starred artists lead the ★ view on Home, and autoplay leans to them.
+- **Star an artist**: under ⋮ on their page. Starred artists lead the ★ view on Home, and autoplay leans to them.
 - **Descriptions and chapters**: for a YouTube stream of ten minutes or more, ⓘ in Now Playing shows the
   video's description; tap a chapter, or any time in the text, to go there.
 - **Age-restricted songs**: when YouTube only plays a song to people signed in and over 18, Playa plays or
@@ -112,8 +119,6 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   letters, with or without accents.
 - **Updates**: once a day Playa asks GitHub whether a newer version is out and offers it (Update, Later or Skip).
   Nothing is downloaded by itself, and with offline mode on it doesn't look.
-- **Autoplay** prefers less-played songs, follows what you keep in your library, and never brings back
-  a song it played that you didn't keep.
 - **Tagger**: ⋮ on a song → Tag, or ⋮ on an album/folder/artist header for album mode.
   Android asks once per batch before files are changed. Naming pattern is in Settings.
   Tags: MP3, M4A, FLAC, OGG/Opus, WAV, AIFF, WMA. WebM can only be renamed.

@@ -18,10 +18,10 @@ object SettingsSchema {
 
     private val types: Map<String, T> = buildMap {
         for (k in listOf("offline_only", "stream_waveforms", "library_starred", "auto_tag", "intro_seen", "library_streams", "playlists_open", "search_play_single",
-            "wifi_only", "release_notify", "sleep_timer", "eq_on", "pause_for_others", "autoplay", "resume_long")) put(k, T.BOOL)
+            "wifi_only", "release_notify", "sleep_timer", "eq_on", "pause_for_others", "autoplay", "scratch", "resume_long")) put(k, T.BOOL)
         for (k in listOf("cache_mb", "release_weeks", "night_from", "night_to", "night_kelvin", "sheen_fade_s", "resume_minutes")) put(k, T.INT)
         put("night_snooze", T.LONG)
-        for (k in listOf("music_trees", "pinned_playlists", "folder_playlists", "tips")) put(k, T.SET)
+        for (k in listOf("music_trees", "pinned_playlists", "folder_playlists", "autoplay_blocked", "tips")) put(k, T.SET)
         for (k in listOf("naming_script", "library_tree", "mb_contact", "accent", "last_section", "library_tab", "library_sort", "track_sort", "playlist_sort", "search_history",
             "auto_tag_log", "home_sort", "home_tab", "shared_sort", "home_tabs_at", "playlist_prefix", "art_seeds", "pinned_order", "holo_motion", "download_format", "add_via",
             "holo_colours", "release_seen", "theme", "night_light", "night_before", "swipe_short", "swipe_long", "edge_speed", "search_source", "rail_side", "replay_gain",

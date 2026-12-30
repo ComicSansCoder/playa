@@ -32,22 +32,10 @@ class Nav {
     val top get() = stack.lastOrNull()
     /** Another page on top; the one that's there already stays as it is. */
     fun push(r: Route) { if (top != r) stack += r; pushed = true }
-    fun pop(): Boolean {
-        val r = stack.removeLastOrNull() ?: return false
-        if (r === fromPlaying) { fromPlaying = null; backToPlaying() }
-        return true
-    }
+    fun pop() = stack.removeLastOrNull() != null
     private var pushed = false
-    /** The page opened from Now Playing: Back from it leads there. */
-    private var fromPlaying: Route? = null
-    /** Shows Now Playing; set by the root. */
-    var backToPlaying: () -> Unit = {}
-    /** Runs [open] for a tap in Now Playing. True if it led to a page (it may only have had something to say). */
-    fun leavePlaying(open: () -> Unit): Boolean {
-        pushed = false; open()
-        if (pushed) fromPlaying = top
-        return pushed
-    }
+    /** Runs [open]; true if it led to a page (it may only have had something to say). */
+    fun leads(open: () -> Unit): Boolean { pushed = false; open(); return pushed }
     val searching get() = Route.Search in stack
     /** Opens search on top of whatever is showing, or closes it (and anything opened from it). */
     fun toggleSearch() {

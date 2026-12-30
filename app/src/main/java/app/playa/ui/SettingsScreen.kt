@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -73,6 +74,17 @@ fun SettingsScreen() {
             Toggle("Autoplay", s.autoplay.collectAsStateWithLifecycle().value) { s.setAutoplay(it) }
             Choice("Autoplay mix", s.autoplayLean, listOf("Familiar", "Balanced", "Discover")) { s.setAutoplayLean(it) }
             Choice("Autoplay order", s.autoplayOrder, listOf("Playa", "YouTube Music")) { s.setAutoplayOrder(it) }
+            val blocked by s.blocked.collectAsStateWithLifecycle()
+            if (blocked.isNotEmpty()) {
+                Text("Blocked from autoplay", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
+                blocked.sortedBy { it.lowercase() }.forEach { n ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(n, style = Type.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tap { a.nav.push(Route.ArtistPage(n)) }.padding(vertical = 8.dp))
+                        LinkText("Unblock", color = P.graphite) { a.block(n, false) }
+                    }
+                }
+            }
+            Toggle("Scratch sound", s.scratch.collectAsStateWithLifecycle().value) { s.setScratch(it) }
             Choice("ReplayGain", s.replayGain, listOf("Off", "Track", "Album")) { s.setReplayGain(it) }
             var eqOpen by remember { mutableStateOf(false) }
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {

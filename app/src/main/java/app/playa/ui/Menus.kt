@@ -76,6 +76,12 @@ fun songMenu(a: Actions, t: Track, playing: Boolean = false, info: Boolean = tru
         art = { Artwork(t.artUri, null, it) })
 }
 
+/** An artist's menu, for their songs in the library ([tracks]). Block keeps them out of autoplay, and nothing else. */
+@UnstableApi
+fun artistMenu(a: Actions, name: String, tracks: List<Track>, blocked: Boolean, art: Any?): MenuOf = MenuOf(name, if (tracks.isEmpty()) "Not in your library yet" else songs(tracks.size),
+    words = listOfNotNull((if (blocked) "Unblock" else "Block") to { a.block(name, !blocked) }, if (tracks.isNotEmpty()) "Playlist" to { a.addToPlaylist = tracks } else null),
+    quick = quickFour(a, tracks, a.artistStarred(name)) { a.toggleArtistStar(name) }, art = { Artwork(art, null, it) })
+
 /** An album's menu. [tracks]: its songs, once each. */
 @UnstableApi
 fun albumMenu(a: Actions, al: Album, tracks: List<Track>): MenuOf = MenuOf(al.name, al.artist, words = listOf(
@@ -125,8 +131,8 @@ fun selectionMenu(a: Actions, tracks: List<Track>): MenuOf {
         }
         add("Shuffle" to run { if (it.isNotEmpty()) a.player.playTracks(it, it.indices.random(), shuffled = true) })
         add("Play" to run { if (it.isNotEmpty()) a.player.playTracks(it) })
-        // One way in for both: the playlists open, where a stream can also be downloaded.
-        add((if (picks.any { it.outside || (it.starKey == null && it.playlistId == null) }) "Library" else "Playlist") to run { a.addToPlaylist = it })
+        // One way in for both: the playlists open, where a stream can also be downloaded. With several songs they're up already.
+        if (!a.selectingMany) add((if (picks.any { it.outside || (it.starKey == null && it.playlistId == null) }) "Library" else "Playlist") to run { a.addToPlaylist = it })
     }
     val t = song?.let { tracks.firstOrNull() }
     return MenuOf(one?.label ?: "${picks.size} selected", if (t != null) t.artist else songs(tracks.size), words,

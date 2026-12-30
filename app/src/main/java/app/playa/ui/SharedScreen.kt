@@ -77,10 +77,10 @@ fun SharedArt(list: SharedList, modifier: Modifier = Modifier, showMark: Boolean
 /** The Sync tab's row: one square per synced playlist. Nothing is checked until a playlist is opened. */
 @UnstableApi
 @Composable
-fun SharedRow(starredOnly: Boolean, onImport: () -> Unit) {
+fun SharedRow(onImport: () -> Unit) {
     val a = LocalActions.current
     val lists by remember { a.dao.sharedLists() }.collectAsStateWithLifecycle(null)
-    val all = lists?.filter { !starredOnly || "sh:${it.id}" in a.stars } ?: return
+    val all = lists ?: return
     val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { a.tip("sync", "Playlists here stay in step with Spotify, Apple Music or YouTube.") }
     val sort by a.app.settings.sharedSort.collectAsStateWithLifecycle()
@@ -100,7 +100,7 @@ fun SharedRow(starredOnly: Boolean, onImport: () -> Unit) {
 
 @UnstableApi
 @Composable
-private fun SharedSquare(l: SharedList, pinned: Boolean, modifier: Modifier) {
+internal fun SharedSquare(l: SharedList, pinned: Boolean, modifier: Modifier) {
     val a = LocalActions.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val busy by a.app.shared.busy.collectAsStateWithLifecycle()

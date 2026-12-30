@@ -160,7 +160,7 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
                     Row(Modifier.fillMaxWidth().tap { a.nav.push(Route.ReleasePage(al)) }.padding(horizontal = EDGE, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Artwork(al.art, 72.dp)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text("${al.type} · ${i.albumTracks.size} tracks · ${fmt(i.albumTracks.sumOf { it.lengthMs })}", style = Type.meta)
+                            Text(listOfNotNull(kindOf(al.type), songs(i.albumTracks.size), span(i.albumTracks.sumOf { it.lengthMs })).joinToString(" · "), style = Type.meta, maxLines = 1)
                             val have = i.albumTracks.count { fileFor(it.tags.title) != null }
                             Text(if (have == 0) "None of it in your library" else "$have of ${i.albumTracks.size} in your library", style = Type.meta)
                         }

@@ -73,6 +73,8 @@ fun MenuTitle(menu: SectionMenu, modifier: Modifier = Modifier, content: @Compos
                 if (over != menu.hovered) { if (over != null) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); menu.hovered = over }
                 // Check for the lift before consuming: a consumed change never reports changedToUp().
                 val lifted = !c.pressed
+                // Android took the finger over for its back gesture.
+                if (lifted && c.isConsumed) { menu.hovered = null; menu.open = false; break }
                 c.consume()
                 if (lifted) {
                     menu.hovered?.let(menu::pick)

@@ -177,7 +177,10 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     /** Quieter for a moment while another app speaks (a navigation prompt). */
     private var ducked = false
     fun duck(on: Boolean) { ducked = on; mp.volume = heard() }
-    private fun heard() = if (ducked) vol * 3 / 10 else vol
+    private fun heard() = if (hushed) 0 else if (ducked) vol * 3 / 10 else vol
+    /** Silent while the song is moved by hand (the scratch is heard instead). */
+    private var hushed = false
+    fun hush(on: Boolean) { if (hushed != on) { hushed = on; mp.volume = heard() } }
 
     /** Pause when the playing track ends (the sleep timer's "end of track"); [onPausedAtEnd] is told. */
     var pauseAtEnd = false
@@ -426,6 +429,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
         // without repeat. That ends the queue; it must not wrap round to the first track.
         if (mediaItemIndex == C.INDEX_UNSET) {
             if (seekCommand == COMMAND_SEEK_TO_NEXT || seekCommand == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) {
+                if (more?.invoke() == true) return done()
                 handleStop(); playWhenReady = false; pendingSeekMs = 0; state = STATE_ENDED
             }
             return done()
@@ -666,8 +670,18 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
             onPausedAtEnd?.invoke()
             return
         }
-        if (next >= 0) load(next, 0) else { state = STATE_ENDED; playWhenReady = false; invalidateState() }
+        if (next >= 0) load(next, 0)
+        // Autoplay is still choosing: on hold, not over.
+        else if (more?.invoke() == true) { state = STATE_BUFFERING; invalidateState() }
+        else { state = STATE_ENDED; playWhenReady = false; invalidateState() }
     }
+
+    /**
+     * Asked when there's nothing after the song that ended or was skipped: true if songs are on their
+     * way (set by autoplay, which then goes on to them, or says [nothingMore]).
+     */
+    var more: (() -> Boolean)? = null
+    fun nothingMore() { handleStop(); playWhenReady = false; pendingSeekMs = 0; state = STATE_ENDED; invalidateState() }
 
     private fun done(): ListenableFuture<*> = Futures.immediateVoidFuture()
 }

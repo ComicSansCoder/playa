@@ -25,7 +25,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -46,7 +45,6 @@ import app.playa.data.Track
 import app.playa.data.DeletedPlaylist
 import app.playa.data.Owned
 import app.playa.discover.Release
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import app.playa.data.Star
 import androidx.compose.ui.draw.drawBehind
 import coil3.compose.AsyncImage
@@ -149,6 +147,8 @@ class Selection {
         val r = rows[p.id]; group = r?.group ?: ""; anchorId = p.id
         anchorY = r?.let(::span)?.let { (it.start + it.endInclusive) / 2 } ?: 0f
     }
+    /** The hold was the start of something else (Android's back gesture): the selection is as it was. */
+    fun undoDrag() { for ((id, was) in before) if (was != has(id)) { if (was) rows[id]?.let { picks[id] = it.pick } else picks.remove(id) } }
     /**
      * The list moved [dy] under the finger (scrolling at an edge). The range runs from the row the
      * hold began on, wherever it is now, not from where it was on the screen: otherwise rows
@@ -186,17 +186,15 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
     val dispatcher = remember { androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher() }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current.density
+    val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.let { if (it > 0) it.toFloat() else Float.MAX_VALUE }
     // Kept alive while it's being dragged from, even once scrolled out of sight.
     val pinnable = androidx.compose.ui.layout.LocalPinnableContainer.current
     return this.nestedScroll(remember { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {} }, dispatcher)
         .onGloballyPositioned { at = it; sel.register(p, group, it) }.pointerInput(pick.id) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            val held = awaitLongPressOrCancellation(down.id)
-            if (held == null) {
-                if (currentEvent.changes.all { it.changedToUp() }) tap()
-                return@awaitEachGesture
-            }
+            val x = at?.takeIf { it.isAttached }?.localToWindow(down.position)?.x ?: Float.MAX_VALUE
+            when (awaitHold(down, holds = x >= BACK_EDGE.toPx() && x <= wide - BACK_EDGE.toPx())) { Hold.TAP -> { tap(); return@awaitEachGesture }; Hold.NONE -> return@awaitEachGesture; Hold.HELD -> {} }
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             sel.beginDrag(p)
             val pin = pinnable?.pin()
@@ -223,6 +221,7 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
                     val ev = awaitPointerEvent()
                     val c = ev.changes.firstOrNull { it.id == down.id } ?: break
                     val lifted = !c.pressed
+                    if (lifted && c.isConsumed) { sel.undoDrag(); break }
                     at?.takeIf { it.isAttached }?.let { fingerY = it.localToWindow(c.position).y; if (sel.dragTo(fingerY)) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
                     c.consume()
                     if (lifted) break
@@ -236,6 +235,8 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
 @UnstableApi
 class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a button that does something about it. */ private val say: (String, String?, (() -> Unit)?) -> Unit) {
     val selection = Selection()
+    /** More than one song is selected: the playlists are up to put them in (see the root). */
+    var selectingMany by mutableStateOf(false)
     /** The context menu, if one is open. */
     val menu = MenuState()
 
@@ -325,7 +326,9 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
     val dao get() = app.db.dao()
 
     /** The file on the phone for [t]: itself if it's a file, the matching file if it's a stream you already own. */
-    fun localOf(t: Track): Track = if (t.isOnline) app.library.owned(t) ?: t else t
+    fun localOf(t: Track): Track { libraryTick; return if (t.isOnline) app.library.owned(t) ?: t else t }
+    /** Changes with the library, so what's drawn from [localOf] is drawn again; kept current by the root. */
+    var libraryTick by mutableIntStateOf(0)
     /** On the phone (downloaded), either as a file or because the same song is. */
     fun isLocal(t: Track) = !localOf(t).isOnline
     fun starKey(t: Track) = "t:${localOf(t).key}"
@@ -339,9 +342,10 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
 
     /** [exact]: streams from an online search play as they are, not as a file that looks like them. */
     fun play(list: List<Track>, i: Int, exact: Boolean = false) = player.playTracks(list, i, exact = exact)
-    fun playNext(t: List<Track>, exact: Boolean = false) { player.playNext(t, exact); snack(if (t.size == 1) "Plays next" else "${t.size} songs play next") }
+    fun playNext(t: List<Track>, exact: Boolean = false) { player.playNext(t, exact); app.autoplay.steer(if (exact) t else t.map(::localOf)); snack(if (t.size == 1) "Plays next" else "${t.size} songs play next") }
     /** Added by hand: before autoplay's suggestions waiting at the end, not after them. */
     fun enqueue(t: List<Track>, exact: Boolean = false) {
+        app.autoplay.steer(if (exact) t else t.map(::localOf))
         if (player.mediaItemCount == 0) player.enqueue(t, exact) else player.insert(app.autoplay.userInsertIndex(), if (exact) t else t.map(::localOf))
         snack(if (t.size == 1) "Added to queue" else "${t.size} songs added to queue")
     }
@@ -384,6 +388,12 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
     fun toggleArtistStar(name: String) {
         val have = stars.filter { it.equals("ar:$name", ignoreCase = true) }
         if (have.isNotEmpty()) { setStar(have, false); snack("Unstarred $name") } else { setStar(listOf("ar:$name"), true); snack("Starred $name") }
+    }
+
+    /** Keeps an artist out of autoplay, or lets them back in. */
+    fun block(name: String, on: Boolean) {
+        if (on) { app.autoplay.block(name); undoable("$name won't come up in autoplay") { app.settings.setBlocked(name, false) } }
+        else { app.settings.setBlocked(name, false); snack("$name can come up in autoplay again") }
     }
 
     /** A question before something that can't be undone: [text], and [yes] on the button that does it. */
@@ -431,6 +441,8 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
     suspend fun swapToStreams(pairs: List<Pair<Track, Track>>): Int {
         var done = 0
         for ((f, s) in pairs) {
+            // Out of the library first, not at the next scan: until then the stream would be taken for the file, and its star with it.
+            withContext(Dispatchers.Default) { app.library.forget(f.key) }
             val lists = dao.playlistsWith(f.key)
             dao.rekey(f.key, s)
             if (lists.isNotEmpty()) dao.makeOnline(lists)

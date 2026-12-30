@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -81,7 +80,7 @@ fun ContextButton(build: () -> MenuOf, modifier: Modifier = Modifier, content: @
     var mine by remember { mutableStateOf(false) }
     val open = mine && menu.open
     Box(modifier.semantics(mergeDescendants = true) { role = Role.Button; onClick { mine = true; menu.show(make()); true } }
-        .holdMenu({ mine = true; menu.show(make()) }, menu::at, { menu.hovered }, { menu.hovered = it }, menu::pick), contentAlignment = Alignment.Center) { content(open) }
+        .holdMenu({ mine = true; menu.show(make()) }, menu::at, { menu.hovered }, { menu.hovered = it }, menu::pick, menu::close), contentAlignment = Alignment.Center) { content(open) }
 }
 
 /** The ⋮ of a list's page or a song's. */
@@ -158,7 +157,7 @@ private fun Word(menu: MenuState, word: String, modifier: Modifier) {
     }
 }
 /** Words that take something away are grey. */
-private val GRAVE = setOf("Delete", "Remove")
+private val GRAVE = setOf("Delete", "Remove", "Block")
 
 @Composable
 private fun QuickIcon(menu: MenuState, q: Quick, modifier: Modifier) {
@@ -171,21 +170,27 @@ private fun QuickIcon(menu: MenuState, q: Quick, modifier: Modifier) {
 /**
  * Tap: [open]. Hold: [open] at once, then the option under the finger ([at], by its place on the
  * screen) is [hover]ed, and chosen ([pick]) when the finger lifts; let go anywhere else, the menu stays.
+ * If the finger turns out to be swiping back, Android takes it over: [cancel].
  */
 @Composable
-fun Modifier.holdMenu(open: () -> Unit, at: (Offset) -> String?, hovered: () -> String?, hover: (String?) -> Unit, pick: (String) -> Unit): Modifier {
+fun Modifier.holdMenu(open: () -> Unit, at: (Offset) -> String?, hovered: () -> String?, hover: (String?) -> Unit, pick: (String) -> Unit, cancel: () -> Unit): Modifier {
     val haptic = LocalHapticFeedback.current
     var anchor by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val opened by rememberUpdatedState(open)
     val place by rememberUpdatedState(at)
     val chosen by rememberUpdatedState(pick)
+    val dropped by rememberUpdatedState(cancel)
+    val edge = with(LocalDensity.current) { BACK_EDGE.toPx() }
+    val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
     return onGloballyPositioned { anchor = it }.pointerInput(Unit) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            val held = awaitLongPressOrCancellation(down.id)
-            if (held == null) {
-                if (tapped()) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); opened() }
-                return@awaitEachGesture
+            // A finger resting at the very edge is about to swipe back.
+            val x = anchor?.takeIf { it.isAttached }?.let { it.positionOnScreen().x + down.position.x } ?: edge
+            when (awaitHold(down, holds = x >= edge && x <= wide - edge)) {
+                Hold.TAP -> { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); opened(); return@awaitEachGesture }
+                Hold.NONE -> return@awaitEachGesture
+                Hold.HELD -> {}
             }
             opened()
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -194,6 +199,7 @@ fun Modifier.holdMenu(open: () -> Unit, at: (Offset) -> String?, hovered: () -> 
                 val over = anchor?.takeIf { it.isAttached }?.let { place(it.positionOnScreen() + c.position) }
                 if (over != hovered()) { if (over != null) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); hover(over) }
                 val lifted = !c.pressed
+                if (lifted && c.isConsumed) { hover(null); dropped(); break }
                 c.consume()
                 if (lifted) {
                     hover(null)
@@ -204,5 +210,20 @@ fun Modifier.holdMenu(open: () -> Unit, at: (Offset) -> String?, hovered: () -> 
         }
     }
 }
-private fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.tapped() =
-    currentEvent.changes.all { !it.pressed && it.previousPressed && !it.isConsumed }
+/** This close to the screen's side, a touch is most likely the start of Android's back swipe. */
+val BACK_EDGE = 16.dp
+enum class Hold { TAP, HELD, NONE }
+
+/** What a touch turns out to be: a tap, a hold ([holds]: if one can start here), or neither: it moved off, or Android took it for its back gesture. */
+suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.awaitHold(down: androidx.compose.ui.input.pointer.PointerInputChange, holds: Boolean = true): Hold {
+    val slop = viewConfiguration.touchSlop
+    suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.end(): Hold {
+        while (true) {
+            val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return Hold.NONE
+            if (c.isConsumed) return Hold.NONE
+            if (!c.pressed) return Hold.TAP
+            if ((c.position - down.position).getDistance() > slop) return Hold.NONE
+        }
+    }
+    return if (!holds) end() else withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { end() } ?: Hold.HELD
+}

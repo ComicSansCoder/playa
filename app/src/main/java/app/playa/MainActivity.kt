@@ -111,6 +111,8 @@ private fun Root(app: PlayaApp) {
     val offlineNow by app.settings.offlineOnly.collectAsStateWithLifecycle()
     LaunchedEffect(libStreams, offlineNow) { actions.streamsInLibrary = libStreams && !offlineNow }
     val songs by app.songs.collectAsStateWithLifecycle()
+    val libraryNow by app.library.library.collectAsStateWithLifecycle()
+    LaunchedEffect(libraryNow) { actions.libraryTick++ }
     LaunchedEffect(ui.track?.key, songs) { actions.playingKey = ui.track?.key; actions.playingOwn = ui.track?.let { actions.localOf(it).key } }
     LaunchedEffect(songs) { actions.savedStreams = songs.filter { it.isOnline }.mapTo(HashSet()) { it.key } }
     val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
@@ -123,7 +125,6 @@ private fun Root(app: PlayaApp) {
     val searching = nav.top == Route.Search
     val sheetScope = rememberCoroutineScope()
     val sheet = remember { Sheet(sheetScope) }
-    SideEffect { nav.backToPlaying = { if (app.player.currentTrack != null) sheet.show() } }
     // What other apps, the widgets and the notifications asked for. A link stays until it's answered (see the pop-up).
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(Incoming.ask) {
@@ -168,6 +169,11 @@ private fun Root(app: PlayaApp) {
     }
     val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); nav.stack.clear() } }
     var quick by remember { mutableStateOf(false) }
+    // The songs selected; with more than one, the playlists to put them in take the player's place.
+    val picks = actions.selection.picks.values.toList()
+    val chosen by produceState(emptyList<app.playa.data.Track>(), picks.map { it.id }) { value = picks.flatMap { it.tracks() }.distinctBy { it.key } }
+    val many = actions.selection.active && chosen.size > 1 && picks.none { it.listKey != null || it.playlistId != null }
+    LaunchedEffect(many) { actions.selectingMany = many }
     // The queue was emptied: Now Playing has nothing to show, and left open (but invisible) it would
     // lie over the whole app and swallow every touch.
     LaunchedEffect(ui.track == null) { if (ui.track == null && sheet.isOpen) sheet.pos.snapTo(1f) }
@@ -239,8 +245,6 @@ private fun Root(app: PlayaApp) {
                                 Box(Modifier.size(48.dp).tap { actions.selection.clear() }, contentAlignment = Alignment.Center) { Icon(Glyph.Close, "Unselect", tint = P.ink) }
                                 Text("${actions.selection.picks.size}", style = Type.masthead.copy(fontSize = 24.sp), maxLines = 1, modifier = Modifier.weight(1f))
                                 // The same four as in every menu; the rest under ⋮.
-                                val picks = actions.selection.picks.values.toList()
-                                val chosen by produceState(emptyList<app.playa.data.Track>(), picks.map { it.id }) { value = picks.flatMap { it.tracks() } }
                                 selectionMenu(actions, chosen).quick.forEach { q -> IconBtn(q.icon, q.label, tint = if (q.on) P.accent else P.ink, enabled = q.enabled) { q.run() } }
                                 ContextDots({ selectionMenu(actions, chosen) })
                             } else {
@@ -308,8 +312,11 @@ private fun Root(app: PlayaApp) {
                         if (!sheet.isOpen) MessageBar(message, undo, Modifier.align(if (tabsAt == "Bottom" || actions.addToPlaylist != null) Alignment.TopCenter else Alignment.BottomCenter)) { message = null; undo = null }
                         SectionMenuPanel(menu, if (searching) null else section, Modifier.padding(start = 12.dp))
                     }
-                    if (nav.top != null || section != "Library" || searching) PickShelf()
-                    PlayingBar(ui, sheet)
+                    if (many && actions.addToPlaylist == null) SelectionShelf(chosen)
+                    else {
+                        if (nav.top != null || section != "Library" || searching) PickShelf()
+                        PlayingBar(ui, sheet)
+                    }
                 }
                 // Now Playing sits below the screen and slides up with the finger.
                 val vt = remember { androidx.compose.ui.input.pointer.util.VelocityTracker() }

@@ -61,6 +61,15 @@ class LocalLibrary(private val ctx: Context, private val scope: CoroutineScope, 
 
     @Synchronized fun refresh() { job?.cancel(); job = scope.launch(Dispatchers.IO) { guard("scan") { scan() } } }
 
+    /** A file that's just been deleted is gone from the library before the next scan says so. */
+    @Synchronized fun forget(key: String) {
+        val l = _lib.value
+        if (l.songs.none { it.key == key }) return
+        val songs = l.songs.filterNot { it.key == key }
+        byTitle = Owned.index(songs); ownedCache.clear()
+        _lib.value = l.copy(songs = songs, albums = l.albums.mapNotNull { al -> if (al.tracks.none { it.key == key }) al else al.copy(tracks = al.tracks.filterNot { it.key == key }).takeIf { it.tracks.isNotEmpty() } })
+    }
+
     /** Rescans now and returns how many files were new. */
     suspend fun rescan(): Int = withContext(Dispatchers.IO) { job?.cancelAndJoin(); scan() }
 

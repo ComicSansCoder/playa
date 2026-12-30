@@ -1,8 +1,5 @@
 package app.playa.ui
 
-import androidx.compose.material.icons.sharp.PlayArrow
-import androidx.compose.material.icons.sharp.Download
-import androidx.compose.material.icons.Icons
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -81,8 +78,9 @@ object TrackLookup {
 }
 
 /**
- * One track: what it is (length, file or site, when you heard it), then from MusicBrainz when it
- * came out, its genres, the album with its tracklist (✓ for what you have), and what else it's on.
+ * One track: what it is (length, file or site, when you heard it), and its album with its songs. For a
+ * file with an album all of that comes from the files; MusicBrainz is asked only on "More". A
+ * stream, or a file that doesn't say what it's from, is looked up there at once.
  */
 @UnstableApi
 @Composable
@@ -93,11 +91,14 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
     val (artist, title) = Names.shown(t)
     val local = a.localOf(t)
     var info by remember(t.key) { mutableStateOf<RecordingInfo?>(null) }
-    var looking by remember(t.key) { mutableStateOf(!offline) }
+    val album = lib.albums.firstOrNull { !local.isOnline && it.id == local.albumId }
+    // The files answer for themselves; asked further only by hand.
+    var ask by remember(t.key) { mutableStateOf(album == null) }
+    var looking by remember(t.key) { mutableStateOf(!offline && album == null) }
     var failed by remember(t.key) { mutableStateOf<String?>(null) }
     var tries by remember(t.key) { mutableIntStateOf(0) }
-    LaunchedEffect(t.key, offline, tries) {
-        if (offline) return@LaunchedEffect
+    LaunchedEffect(t.key, offline, tries, ask) {
+        if (offline || !ask) { looking = false; return@LaunchedEffect }
         looking = true; failed = null
         runCatching { TrackLookup.find(a.app, local, artist, title) }.onSuccess { info = it; if (it == null) failed = "MusicBrainz doesn't know this song by its title and artist." }
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed = Online.explain(it) }
@@ -130,34 +131,40 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
                     PlayAllButton(listOf(t))
                     Spacer(Modifier.weight(1f))
                     Mark(!local.isOnline, a.starKey(t), canStar = true) { a.toggleStar(t) }
-                    MoreButton(songItems(a, t), Modifier.offset(x = EDGE), tint = P.graphite)
+                    ContextDots({ songMenu(a, t, info = false) }, Modifier.offset(x = EDGE))
                 }
                 Spacer(Modifier.height(6.dp))
                 facts.forEach { (k, v) -> InfoRow(k, v) }
                 InfoRow("Heard", when (heard.size) { 0 -> "not yet"; 1 -> "once, ${day(heard[0])}"; else -> "${heard.size} times · first ${day(heard.first())} · last ${day(heard.last())}" })
                 info?.let { i ->
                     if (i.firstDate.isNotBlank()) InfoRow("First out", shortDate(i.firstDate))
-                    if (i.genres.isNotEmpty()) InfoRow("Genre", i.genres.take(4).joinToString(", "))
+                    if (i.genres.isNotEmpty() && facts.none { it.first == "Genre" }) InfoRow("Genre", i.genres.take(4).joinToString(", "))
                 }
             }
             Rule()
         }
-        if (offline) item { Empty("Its release and genres need a connection, and Playa is in offline mode.", "Online") { a.goOnline() } }
+        album?.let { al ->
+            val songs = oneOfEach(al.tracks, a.stars)
+            item { ListHeading("Album") }
+            item { GroupRow(Pick("al:${al.id}", al.name, { al.tracks }, starKey = "al:${al.id}"), al.name, albumLine(al, songs), al.artUri) { a.nav.push(Route.AlbumPage(al.id)) } }
+            itemsIndexed(songs, key = { n, x -> "al:$n:${x.key}" }) { n, x -> TrackRow(x, songs, n, ui.track?.key == x.key, sub = featuring(x.artist, al.artist), number = if (x.trackNo > 0) "%02d".format(x.trackNo) else "–") }
+            if (!ask) item { Empty("MusicBrainz may know when it first came out, and what else it's on.", "More") { if (offline) a.offline { ask = true } else ask = true } }
+        }
+        if (offline && ask) item { Empty("Its release and genres need a connection, and Playa is in offline mode.", "Online") { a.goOnline() } }
         if (looking) item { Loading("Looking it up on MusicBrainz", Modifier.padding(horizontal = EDGE)) }
         if (!looking && info == null) failed?.let { f -> item { Empty(f, "Retry") { tries++ } } }
         info?.let { i ->
-            i.album?.let { al ->
+            i.album?.takeIf { album == null }?.let { al ->
                 item {
                     ListHeading("Album · ${al.title}" + (al.date.take(4).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""))
-                    Row(Modifier.padding(horizontal = EDGE, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().tap { a.nav.push(Route.ReleasePage(al)) }.padding(horizontal = EDGE, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Artwork(al.art, 72.dp)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text("${al.type} · ${i.albumTracks.size} tracks · ${fmt(i.albumTracks.sumOf { it.lengthMs })}", style = Type.meta)
                             val have = i.albumTracks.count { fileFor(it.tags.title) != null }
                             Text(if (have == 0) "None of it in your library" else "$have of ${i.albumTracks.size} in your library", style = Type.meta)
                         }
-                        IconBtn(Icons.Sharp.PlayArrow, "Stream the album", tint = P.accent, iconSize = 30.dp) { a.getRelease(al, download = false) }
-                        IconBtn(Icons.Sharp.Download, "Download the album", Modifier.offset(x = 10.dp), tint = P.graphite) { a.download(al) }
+                        IconBtn(Glyph.Download, "Download the album", Modifier.offset(x = 10.dp), tint = P.graphite) { a.download(al) }
                     }
                 }
                 itemsIndexed(i.albumTracks, key = { n, _ -> "at:$n" }) { _, rt ->
@@ -172,7 +179,7 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
                     }
                 }
             }
-            val others = i.appearsOn.filter { it.id != i.album?.id }
+            val others = i.appearsOn.filter { r -> if (album != null) MusicBrainz.similarity(r.title, album.name) < 0.85 else r.id != i.album?.id }
             if (others.isNotEmpty()) {
                 item { ListHeading("Also on · ${others.size}") }
                 itemsIndexed(others, key = { n, r -> "r:$n:${r.id}" }) { _, r -> ReleaseRow(r, showArtist = false) }
@@ -218,6 +225,10 @@ private fun factsOf(app: PlayaApp, t: Track): List<Pair<String, String>> = build
         app.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) add("Size" to "%.1f MB".format(c.getLong(0) / 1_048_576.0))
         }
+    }
+    runCatching { app.tagWriter.read(u).tags }.getOrNull()?.let { g ->
+        if (g.date.isNotBlank()) add("Out" to shortDate(g.date))
+        if (g.genre.isNotBlank()) add("Genre" to g.genre)
     }
     name?.let { add("File" to it) }
     t.folder?.let { add("Folder" to it) }

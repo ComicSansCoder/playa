@@ -202,7 +202,7 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     /** Put in front of the name of every playlist you make or import ("" = none). */
     val playlistPrefix = pref(kPrefix, "")
     fun setPlaylistPrefix(v: String) = set(kPrefix, v)
-    fun prefixed(name: String): String { val p = playlistPrefix.value; return if (p.isEmpty() || name.startsWith(p)) name else p + name }
+    fun prefixed(name: String): String { val p = playlistPrefix.value; return if (p.isEmpty() || name.startsWith(p)) name else p + (if (p.last().isLetterOrDigit() && !name.startsWith(' ')) " " else "") + name }
     /** Folders shown as automatic playlists (their path, "Music/Some folder"). */
     val folderPlaylists = pref(kFolderLists, emptySet())
     fun setFolderPlaylist(path: String, on: Boolean) = update(kFolderLists) { old -> (old ?: emptySet()).let { if (on) it + path else it - path } }
@@ -252,16 +252,10 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     fun setAddVia(v: String) = set(kAddVia, v)
 
     // ---- Selection bar, sheen colours, new releases ----
-    private val kQuick = stringPreferencesKey("quick_actions")
     private val kHoloColours = stringPreferencesKey("holo_colours")
     private val kReleaseWeeks = intPreferencesKey("release_weeks")
     private val kReleaseNotify = booleanPreferencesKey("release_notify")
     private val kReleaseSeen = stringPreferencesKey("release_seen")
-    /** Up to three actions shown as buttons when something is selected (the rest stay under ⋮). */
-    val quickActions = prefs.map { quick(it[kQuick]) }.stateIn(scope, SharingStarted.Eagerly, quick(initial[kQuick]))
-    private fun quick(s: String?) = // "Add to library" became the same thing as "Add to playlist" in 1.4.
-        s?.split('\n')?.filter { it.isNotBlank() }?.map { if (it == "Add to library") "Add to playlist" else it }?.distinct() ?: listOf("Add to playlist", "Play next")
-    fun setQuickActions(v: List<String>) = set(kQuick, v.take(3).joinToString("\n"))
     /** Holographic sheen colours: "Random" (made up per playlist) or "Cover" (taken from the picture: silver for black-and-white art). */
     val holoColours = pref(kHoloColours, "Random")
     fun setHoloColours(v: String) = set(kHoloColours, v)
@@ -340,11 +334,6 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
         if (!end.isAfter(now)) end = end.plusDays(1)
         return end.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
     }
-
-    private val kAutoDl = stringSetPreferencesKey("auto_download_lists")
-    /** Playlists ("pl:12") and synced ones ("sh:3") whose streams are downloaded with Playa as they arrive. */
-    val autoDownload = pref(kAutoDl, emptySet())
-    fun setAutoDownload(key: String, on: Boolean) = update(kAutoDl) { old -> (old ?: emptySet()).let { if (on) it + key else it - key } }
 
     // ---- Behaviour made adjustable ----
     private val kSwipeShort = stringPreferencesKey("swipe_short")

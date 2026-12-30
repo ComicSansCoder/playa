@@ -127,6 +127,8 @@ data class ArtistCount(val artist: String, val plays: Int, val ms: Long)
 data class AlbumCount(val album: String, val artist: String, val artUri: String?, val albumId: Long, val plays: Int, val ms: Long)
 /** A track and a time: when it was last heard, or added. */
 data class Heard(val key: String, val artist: String, val at: Long)
+/** How often a track was heard. */
+data class KeyCount(val key: String, val n: Int)
 /** How many of some tracks a playlist holds. */
 data class ListCount(val playlistId: Long, val n: Int)
 data class HistoryRow(@Embedded val track: Track, val at: Long, val playId: Long = 0, val playMs: Long = 0)
@@ -262,6 +264,8 @@ interface MusicDao {
     @Query("SELECT t.* FROM playlist_entries e JOIN tracks t ON t.`key` = e.trackKey JOIN playlists p ON p.id = e.playlistId WHERE t.`key` LIKE 'web:%' GROUP BY t.`key` ORDER BY t.addedAt DESC, MAX(p.modifiedAt) DESC, MAX(e.position) DESC LIMIT :n")
     suspend fun latestAddedStreams(n: Int): List<Track>
 
+    /** How often each track was heard. */
+    @Query("SELECT trackKey AS `key`, COUNT(*) AS n FROM plays GROUP BY trackKey") fun playCounts(): Flow<List<KeyCount>>
     /** When [key] was heard, oldest first. */
     @Query("SELECT at FROM plays WHERE trackKey = :key ORDER BY at") suspend fun playTimes(key: String): List<Long>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun star(s: List<Star>)

@@ -1,5 +1,6 @@
 package app.playa
 
+import app.playa.ui.Glyph
 import app.playa.online.OtherCopy
 import app.playa.data.Names
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -7,8 +8,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.material.icons.automirrored.sharp.QueueMusic
-import androidx.compose.material.icons.automirrored.sharp.PlaylistPlay
 import android.Manifest
 import android.content.ComponentName
 import android.os.Bundle
@@ -36,8 +35,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.sharp.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -110,11 +107,11 @@ private fun Root(app: PlayaApp) {
     // Autoplay's suggestions aren't "in the queue" for the accent elsewhere until they play.
     val suggested by app.autoplay.added.collectAsStateWithLifecycle()
     LaunchedEffect(ui.queue, suggested) { actions.queueKeys = ui.queue.mapTo(HashSet()) { it.key } - suggested }
-    LaunchedEffect(ui.track?.key) { actions.playingKey = ui.track?.key }
     val libStreams by app.settings.libraryStreams.collectAsStateWithLifecycle()
     val offlineNow by app.settings.offlineOnly.collectAsStateWithLifecycle()
     LaunchedEffect(libStreams, offlineNow) { actions.streamsInLibrary = libStreams && !offlineNow }
     val songs by app.songs.collectAsStateWithLifecycle()
+    LaunchedEffect(ui.track?.key, songs) { actions.playingKey = ui.track?.key; actions.playingOwn = ui.track?.let { actions.localOf(it).key } }
     LaunchedEffect(songs) { actions.savedStreams = songs.filter { it.isOnline }.mapTo(HashSet()) { it.key } }
     val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
     val tagged by app.autoTagged.collectAsStateWithLifecycle()
@@ -126,6 +123,7 @@ private fun Root(app: PlayaApp) {
     val searching = nav.top == Route.Search
     val sheetScope = rememberCoroutineScope()
     val sheet = remember { Sheet(sheetScope) }
+    SideEffect { nav.backToPlaying = { if (app.player.currentTrack != null) sheet.show() } }
     // What other apps, the widgets and the notifications asked for. A link stays until it's answered (see the pop-up).
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(Incoming.ask) {
@@ -169,7 +167,6 @@ private fun Root(app: PlayaApp) {
         }
     }
     val menu = remember { SectionMenu(SECTIONS) { s -> app.settings.setLastSection(s); nav.stack.clear() } }
-    var selMenu by remember { mutableStateOf(false) }
     var quick by remember { mutableStateOf(false) }
     // The queue was emptied: Now Playing has nothing to show, and left open (but invisible) it would
     // lie over the whole app and swallow every touch.
@@ -217,8 +214,9 @@ private fun Root(app: PlayaApp) {
 
     // Adding to playlists opens the PLAYLISTS row: on Home it's the row itself, elsewhere it's docked above the player.
     LaunchedEffect(actions.addToPlaylist) { if (actions.addToPlaylist != null) sheet.hide() }
-    BackHandler(quick || menu.open || sheet.isOpen || nav.stack.isNotEmpty() || actions.selection.active || section != "Library" || actions.addToPlaylist != null) {
+    BackHandler(actions.menu.open || quick || menu.open || sheet.isOpen || nav.stack.isNotEmpty() || actions.selection.active || section != "Library" || actions.addToPlaylist != null) {
         when {
+            actions.menu.open -> actions.menu.close()
             quick -> quick = false
             menu.open -> menu.open = false
             actions.addToPlaylist != null -> actions.addToPlaylist = null
@@ -234,20 +232,20 @@ private fun Root(app: PlayaApp) {
             Idle.Watch(Modifier.fillMaxSize().nightLight()) {
             Box(Modifier.fillMaxSize().background(P.paper)) {
                 // Under Now Playing this can't be seen or touched, so a screen reader passes it over too.
-                Column(Modifier.fillMaxSize().systemBarsPadding().then(if (sheet.isOpen) Modifier.clearAndSetSemantics { } else Modifier)) {
+                Column(Modifier.fillMaxSize().systemBarsPadding().then(if (sheet.isOpen || actions.menu.open) Modifier.clearAndSetSemantics { } else Modifier)) {
                     Column(Modifier.padding(horizontal = 6.dp).padding(top = 2.dp)) {
                         Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (actions.selection.active) {
-                                Box(Modifier.size(48.dp).tap { actions.selection.clear() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.Close, "Unselect", tint = P.ink) }
+                                Box(Modifier.size(48.dp).tap { actions.selection.clear() }, contentAlignment = Alignment.Center) { Icon(Glyph.Close, "Unselect", tint = P.ink) }
                                 Text("${actions.selection.picks.size}", style = Type.masthead.copy(fontSize = 24.sp), maxLines = 1, modifier = Modifier.weight(1f))
-                                // The actions chosen in Settings as buttons; everything else under ⋮ (tap, or hold and slide).
-                                val all = selectionItems()
-                                val quick by app.settings.quickActions.collectAsStateWithLifecycle()
-                                val shown = quick.mapNotNull { q -> all.firstOrNull { it.first == q || (q == "Star" && it.first == "Unstar") || (q == "Add to playlist" && it.first == "Add to library") || (q == "Add to library" && it.first == "Add to playlist") } }.distinctBy { it.first }
-                                shown.forEach { (label, run) -> IconBtn(selectionIcon(label), brief(label)) { run() } }
-                                MoreButton(all.filterNot { it in shown }.map { (label, run) -> brief(label) to run })
+                                // The same four as in every menu; the rest under ⋮.
+                                val picks = actions.selection.picks.values.toList()
+                                val chosen by produceState(emptyList<app.playa.data.Track>(), picks.map { it.id }) { value = picks.flatMap { it.tracks() } }
+                                selectionMenu(actions, chosen).quick.forEach { q -> IconBtn(q.icon, q.label, tint = if (q.on) P.accent else P.ink, enabled = q.enabled) { q.run() } }
+                                ContextDots({ selectionMenu(actions, chosen) })
                             } else {
-                                if (nav.top != null && !searching) Box(Modifier.size(48.dp).tap { nav.pop() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.ArrowBack, "Back", tint = P.ink) }
+                                // Back is Android's own swipe; this is the short way out of however many pages.
+                                if (nav.top != null && !searching) Box(Modifier.size(48.dp).tap { actions.section("Library") }, contentAlignment = Alignment.Center) { Icon(Glyph.Home, "Home", tint = P.ink) }
                                 // The title is the menu: tap it, or hold and slide to a section.
                                 Box(Modifier.weight(1f).padding(start = if (nav.top != null && !searching) 0.dp else 12.dp)) {
                                     MenuTitle(menu) {
@@ -263,7 +261,7 @@ private fun Root(app: PlayaApp) {
                                 Box(Modifier.size(48.dp).tapOrHold(onTap = { quick = !quick }, onHold = { quick = false; actions.section("Settings") })
                                     .semantics { contentDescription = "Quick settings" }, contentAlignment = Alignment.Center) { Gear(tint = if (quick) P.accent else P.ink) }
                                 Box(Modifier.size(48.dp).tap { nav.toggleSearch() }, contentAlignment = Alignment.Center) {
-                                    Icon(if (searching) Icons.Sharp.Close else Icons.Sharp.Search, "Search", tint = if (searching) P.accent else P.ink)
+                                    Icon(if (searching) Glyph.Close else Glyph.Search, "Search", tint = if (searching) P.accent else P.ink)
                                 }
                             }
                         }
@@ -284,6 +282,7 @@ private fun Root(app: PlayaApp) {
                                 is Route.AlbumPage -> AlbumPage(k.id, ui)
                                 is Route.PlaylistPage -> PlaylistPage(k.id, ui)
                                 is Route.ArtistPage -> ArtistPage(k.name, ui)
+                                is Route.ReleasePage -> ReleasePage(k.release, ui)
                                 is Route.TrackInfo -> TrackInfoPage(k.track, ui)
                                 is Route.AutoPlaylist -> AutoPlaylistPage(k.kind, ui)
                                 is Route.SharedPage -> SharedPage(k.id, ui)
@@ -333,6 +332,7 @@ private fun Root(app: PlayaApp) {
                 (Incoming.ask as? Ask.Link)?.let { l -> LinkPopup(l.text) { Incoming.ask = null } }
                 // The welcome tour: on a first launch, or when asked for again in Settings.
                 if (!app.settings.introSeen.collectAsStateWithLifecycle().value) Intro { app.settings.setIntroSeen(true) }
+                ContextMenuHost(actions.menu)
                 RenamePopup()
                 StreamSwapPopup()
                 ImportPopup()
@@ -385,7 +385,7 @@ private fun Searching(style: androidx.compose.ui.text.TextStyle) {
     Text(dots, style = style, maxLines = 1)
 }
 
-/** A message at the edge it is put on; it leaves on its own. */
+/** A message at the edge it is put on; it leaves on its own, or with its ✕. */
 @Composable
 private fun MessageBar(message: String?, undo: Pair<String, () -> Unit>?, modifier: Modifier, dismiss: () -> Unit) {
     var last by remember { mutableStateOf("") }
@@ -393,26 +393,13 @@ private fun MessageBar(message: String?, undo: Pair<String, () -> Unit>?, modifi
     if (message != null) { last = message; lastUndo = undo }
     AnimatedVisibility(message != null, modifier,
         enter = EnterTransition.None, exit = ExitTransition.None) {
-        Row(Modifier.padding(horizontal = EDGE, vertical = 12.dp).fillMaxWidth().background(P.lifted).border(0.5.dp, P.accent).tap(dismiss).padding(start = 14.dp, end = 4.dp),
+        Row(Modifier.padding(horizontal = EDGE, vertical = 12.dp).fillMaxWidth().background(P.lifted).border(0.5.dp, P.accent).padding(start = 14.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(last, style = Type.body, modifier = Modifier.weight(1f).padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
-            lastUndo?.let { (label, run) -> LinkText(label, Modifier.padding(horizontal = 10.dp)) { dismiss(); run() } }
+            lastUndo?.let { (label, run) -> LinkText(label, Modifier.padding(start = 10.dp)) { dismiss(); run() } }
+            IconBtn(Glyph.Close, "Dismiss", size = 48.dp, iconSize = 20.dp, onClick = dismiss)
         }
     }
-}
-
-/** The picture for a selection button; the words are under ⋮ and read out by a screen reader. */
-private fun selectionIcon(action: String) = when (action) {
-    "Play" -> Icons.Sharp.PlayArrow
-    "Shuffle" -> Icons.Sharp.Shuffle
-    "Play next" -> Icons.AutoMirrored.Sharp.PlaylistPlay
-    "Add to queue" -> Icons.AutoMirrored.Sharp.QueueMusic
-    "Star" -> Icons.Sharp.StarBorder
-    "Unstar" -> Icons.Sharp.Star
-    "Tag with MusicBrainz" -> Icons.Sharp.Sell
-    "Remove from playlist" -> Icons.Sharp.Remove
-    "Delete files" -> Icons.Sharp.Delete
-    else -> Icons.Sharp.Add
 }
 
 /** A question with a few answers, each a button. */

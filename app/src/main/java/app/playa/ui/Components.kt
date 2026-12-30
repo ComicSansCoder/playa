@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import app.playa.importer.SongSearch
 import kotlinx.coroutines.flow.first
 import android.content.Intent
 import androidx.compose.animation.core.Animatable
@@ -13,10 +14,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.sharp.MusicNote
-import androidx.compose.material.icons.sharp.PlayArrow
-import androidx.compose.material.icons.sharp.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -106,7 +103,7 @@ fun rememberPlaylistArt(id: Long, name: String): ImageBitmap = remember(id, name
 
 @Composable
 private fun Blank() = Box(Modifier.fillMaxSize().background(P.lifted).border(0.5.dp, P.hairline), contentAlignment = Alignment.Center) {
-    Icon(Icons.Sharp.MusicNote, null, tint = P.hairline)
+    Icon(Glyph.Note, null, tint = P.hairline)
 }
 
 /** Something long-pressed into the selection: a track, album, artist, folder or playlist. */
@@ -239,6 +236,8 @@ fun Modifier.dragSelect(pick: Pick, group: String, onTap: () -> Unit): Modifier 
 @UnstableApi
 class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a button that does something about it. */ private val say: (String, String?, (() -> Unit)?) -> Unit) {
     val selection = Selection()
+    /** The context menu, if one is open. */
+    val menu = MenuState()
 
     // ---- Messages. One that says something didn't work always offers the way on. ----
     val snack: (String) -> Unit = { say(it, null, null) }
@@ -313,6 +312,8 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
     /** Keys of the tracks in the queue, and of the one playing; kept current by the root, so rows anywhere can show it. */
     var queueKeys by mutableStateOf<Set<String>>(emptySet())
     var playingKey by mutableStateOf<String?>(null)
+    /** The file of the song playing, when it's a stream of one that's on the phone too. */
+    var playingOwn by mutableStateOf<String?>(null)
 
     /** Keys of everything starred; kept current by the root. */
     var stars by mutableStateOf<Set<String>>(emptySet())
@@ -376,15 +377,14 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
         app.scope.launch { dao.starTracks(listOf(self)) }
         if (outside) offer("Starred", "Show") { nav.push(Route.AutoPlaylist("starred")) }
     }
+    /** Stars several songs, streams that aren't in the library too. */
+    fun starAll(t: List<Track>) { app.scope.launch { dao.starTracks(t.map(::localOf)) }; offer("Starred ${songs(t.size)}", "Show") { nav.push(Route.AutoPlaylist("starred")) } }
     /** Artists are starred by name ("ar:Burial"), whatever the case they're written in. */
     fun artistStarred(name: String) = stars.any { it.equals("ar:$name", ignoreCase = true) }
     fun toggleArtistStar(name: String) {
         val have = stars.filter { it.equals("ar:$name", ignoreCase = true) }
         if (have.isNotEmpty()) { setStar(have, false); snack("Unstarred $name") } else { setStar(listOf("ar:$name"), true); snack("Starred $name") }
     }
-
-    /** The playlist whose page is open (its songs selected there can lead to deleting it). */
-    var pagePlaylist by mutableStateOf<Long?>(null)
 
     /** A question before something that can't be undone: [text], and [yes] on the button that does it. */
     var confirming by mutableStateOf<Triple<String, String, () -> Unit>?>(null)
@@ -394,26 +394,38 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
     var swapping by mutableStateOf<List<Pair<Track, Track?>>?>(null)
 
     /**
-     * Swaps downloads for streams: finds each file's song on YouTube Music (the same version and
-     * length, as [app.playa.data.Owned] judges), then asks before anything changes.
+     * Swaps downloads for streams: the stream a file was downloaded from, else its song on YouTube
+     * Music (the same version and length, as [app.playa.data.Owned] judges). Many at once are asked
+     * about before they're looked for, and nothing changes before "Replace".
      */
-    fun replaceWithStream(t: List<Track>) {
+    fun replaceWithStream(t: List<Track>, sure: Boolean = false) {
         val files = t.map(::localOf).filterNot { it.isOnline }.distinctBy { it.key }
         if (files.isEmpty()) return snack("These are streams already.")
-        if (app.settings.offlineOnly.value) return offline { replaceWithStream(t) }
-        snack(if (files.size == 1) "Finding \"${files[0].title}\" on YouTube Music…" else "Finding ${files.size} songs on YouTube Music…")
+        if (app.settings.offlineOnly.value) return offline { replaceWithStream(t, sure) }
+        if (files.size > 1 && !sure) return confirm("Swap ${files.size} files for streams? Playa looks for each one first, and shows you what it found before anything is deleted.", "Look") { replaceWithStream(files, true) }
+        if (looking) return snack("Still finding the last ones.")
+        looking = true
+        snack(if (files.size == 1) "Finding \"${files[0].title}\" online…" else "Finding ${files.size} songs online…")
         app.scope.launch {
-            val found = withContext(Dispatchers.IO) {
-                files.map { f -> f to runCatching {
-                    val who = f.artist.takeUnless { it == "Unknown artist" }.orEmpty()
-                    Online.search("$who ${f.title}".trim(), Source.YT_MUSIC).take(8)
-                        .firstOrNull { s -> Owned.match(s, Owned.index(listOf(f))) != null }
-                        ?.copy(album = f.album)
-                }.getOrNull() }
-            }
-            swapping = found
+            try {
+                val from = app.downloads.list.value.filter { it.state == "done" && it.file != null }.associate { it.file to it.track }
+                var wrong: Exception? = null
+                val found = withContext(Dispatchers.IO) {
+                    files.map { f -> f to (from[f.uri] ?: try {
+                        // A long list is asked for calmly: YouTube Music turns away a phone that asks too fast.
+                        if (files.size > 20) kotlinx.coroutines.delay(400)
+                        SongSearch.find(if (f.artist == "Unknown artist") f.copy(artist = "") else f) { q -> Online.search(q, Source.YT_MUSIC) }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { wrong = e; null })?.copy(album = f.album) }
+                }
+                val none = found.none { it.second != null }
+                // Not being able to look isn't the same as there being nothing.
+                if (none && wrong != null) trouble(wrong) { replaceWithStream(files, true) }
+                else if (none) offer(if (files.size == 1) "There's no stream of \"${files[0].title}\" to put in its place, so the file stays." else "None of them has a stream to put in its place, so the files stay.", "Search") { search("${files[0].artist} ${files[0].title}") }
+                else swapping = found
+            } finally { looking = false }
         }
     }
+    private var looking = false
 
     /** Does the swap: the stream takes the file's place everywhere (playlists, stars, history, the queue), then the file is deleted. */
     suspend fun swapToStreams(pairs: List<Pair<Track, Track>>): Int {
@@ -443,7 +455,7 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
 
     /** Downloads [t] the way Settings says: with Playa, with Seeker, or asking each time. */
     fun download(t: List<Track>) = via({ downloadInApp(t) }, { soulseek(t) })
-    fun download(r: Release) = via({ getRelease(r, download = true) }, { soulseekQuery("${r.artist} ${r.title}") })
+    fun download(r: Release) = via({ getRelease(r) }, { soulseekQuery("${r.artist} ${r.title}") })
     private fun via(playa: () -> Unit, seeker: () -> Unit) = when (app.settings.addVia.value) {
         "Seeker" -> seeker()
         "Ask" -> if (seekerHere()) asking = "DOWNLOAD WITH" to listOf("Playa" to playa, "Seeker" to seeker) else playa()
@@ -497,18 +509,28 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
         if (local.isEmpty()) offer("Streams can't be tagged; downloaded songs can.", "Download") { download(t) } else nav.push(Route.Tagger(local))
     }
 
-    /** Plays (or with [download], saves with Playa) a release found by its title on YouTube Music. */
-    fun getRelease(r: Release, download: Boolean) {
-        if (app.settings.offlineOnly.value) return offline { getRelease(r, download) }
-        snack(if (download) "Finding \"${r.title}\" to download…" else "Finding \"${r.title}\"…")
+    /** Downloads a release (with Playa) as it's found on YouTube Music. */
+    private fun getRelease(r: Release) {
+        if (app.settings.offlineOnly.value) return offline { getRelease(r) }
+        snack("Finding \"${r.title}\" to download…")
+        app.scope.launch {
+            try { downloadInApp(app.artists.tracks(r)) } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: IllegalStateException) { notFound(r)
+            } catch (e: Exception) { trouble(e) { getRelease(r) } }
+        }
+    }
+
+    /** Finds a song that isn't on the phone, by its name and length, then streams or downloads it. */
+    fun getSong(title: String, artist: String, album: String, ms: Long, download: Boolean) {
+        if (app.settings.offlineOnly.value) return offline { getSong(title, artist, album, ms, download) }
+        snack("Finding \"$title\"…")
         app.scope.launch {
             try {
-                val t = withContext(Dispatchers.IO) { app.artists.tracksOnline(r) }
-                if (t.isEmpty()) return@launch notFound(r)
-                if (download) downloadInApp(t) else player.playTracks(t)
+                val t = withContext(Dispatchers.IO) { SongSearch.find(Track.web("", title, artist, ms, null, album)) { q -> Online.search(q, Source.YT_MUSIC) } }?.copy(album = album)
+                if (t == null) offer("YouTube Music doesn't have \"$title\" by that name and length.", "Search") { search("$artist $title") }
+                else if (download) download(listOf(t)) else player.playTracks(listOf(t))
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: IllegalStateException) { notFound(r)
-            } catch (e: Exception) { trouble(e) { getRelease(r, download) } }
+            } catch (e: Exception) { trouble(e) { getSong(title, artist, album, ms, download) } }
         }
     }
 
@@ -573,8 +595,7 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("no actions") }
 
 /** What an action is called on screen. Settings and backups keep the long names, so a choice made before still holds. */
 fun brief(action: String) = BRIEF[action] ?: action
-private val BRIEF = mapOf("Play next" to "Next", "Add to queue" to "Queue", "Add to playlist" to "+ Playlist", "Add to library" to "+ Library",
-    "Tag with MusicBrainz" to "Tag", "Replace with stream" to "Swap", "Remove from playlist" to "Remove", "Delete files" to "Delete")
+private val BRIEF = mapOf("Play next" to "Next", "Add to queue" to "Queue", "Add to playlist" to "+ Playlist", "Add to library" to "+ Library")
 
 /** One stage of a swipe: how far it must go, what it says, what it does. */
 class SwipeAction(val label: String, val run: () -> Unit)
@@ -712,8 +733,6 @@ fun TrackRow(
     sub: String? = t.artist,
     /** Plays only this track rather than the whole list (search results). */
     single: Boolean = false,
-    /** How many copies of the song its album has; only the best one is listed. */
-    copies: Int = 1,
 ) {
     val a = LocalActions.current
     val haptic = LocalHapticFeedback.current
@@ -741,7 +760,7 @@ fun TrackRow(
     // Anywhere a track is listed: in the accent while it's in the queue; inverted (ink ground,
     // paper words) while it's the one playing.
     val own = if (exact) t.key else a.localOf(t).key
-    val isPlaying = playing || (a.playingKey != null && (a.playingKey == t.key || a.playingKey == own))
+    val isPlaying = playing || (a.playingKey != null && (a.playingKey == t.key || a.playingKey == own || a.playingOwn == own))
     val queued = place is RowPlace.InQueue || t.key in a.queueKeys || own in a.queueKeys
     val inverted = isPlaying && !selected
     // Autoplay's suggestions, still waiting: grey.
@@ -768,7 +787,6 @@ fun TrackRow(
                 Text(shTitle, style = Type.name.copy(color = titleColor), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 val sub = if (sub == t.artist) shArtist else sub
                 if (sub != null) Text(sub, style = Type.nameSmall.copy(color = subColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (copies > 1) Text("$copies copies", style = Type.nameSmall.copy(color = subColor), maxLines = 1)
             }
             Mark(local, starKey, canStar = true, tint = if (inverted) P.paper else if (queued && starKey !in a.stars) subColor else null) { a.toggleStar(t, starKey) }
             Text(if (t.durationMs > 0) fmt(t.durationMs) else "", style = Type.nameSmall.copy(color = subColor), textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 44.dp))
@@ -843,7 +861,7 @@ fun addedMessage(total: Int, skipped: Int, name: String): String = when {
 @Composable
 fun ShuffleButton(tracks: List<Track>, onPlay: () -> Unit = {}) {
     val a = LocalActions.current
-    IconBtn(Icons.Sharp.Shuffle, "Shuffle", tint = P.accent, enabled = tracks.isNotEmpty()) { onPlay(); a.player.playTracks(tracks, tracks.indices.random(), shuffled = true) }
+    IconBtn(Glyph.Shuffle, "Shuffle", tint = P.accent, enabled = tracks.isNotEmpty()) { onPlay(); a.player.playTracks(tracks, tracks.indices.random(), shuffled = true) }
 }
 
 /** Play, for a page whose songs don't play all of it (an artist). */
@@ -851,7 +869,7 @@ fun ShuffleButton(tracks: List<Track>, onPlay: () -> Unit = {}) {
 @Composable
 fun PlayAllButton(tracks: List<Track>) {
     val a = LocalActions.current
-    IconBtn(Icons.Sharp.PlayArrow, "Play", tint = P.accent, iconSize = 30.dp, enabled = tracks.isNotEmpty()) { a.player.playTracks(tracks) }
+    IconBtn(Glyph.Play, "Play", tint = P.accent, iconSize = 30.dp, enabled = tracks.isNotEmpty()) { a.player.playTracks(tracks) }
 }
 
 /** "2 h 1 min", "45 min": how long a list plays. */
@@ -870,7 +888,7 @@ fun StreamSwapPopup() {
     val ok = list.mapNotNull { (f, s) -> s?.let { f to it } }
     Popup({ a.swapping = null }) {
         Text(if (list.size == 1) "SWAP FOR A STREAM" else "SWAP ${list.size} FOR STREAMS", style = Type.kicker)
-        Text("The file is deleted; the stream takes its place in playlists, stars, history and the queue. Can't be undone.", style = Type.meta)
+        Text("The file is deleted; the stream takes its place in playlists, stars, history and the queue. A deleted file can't be brought back, only downloaded again.", style = Type.meta)
         Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
             list.forEach { (f, s) ->
                 Text(f.title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)

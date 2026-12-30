@@ -21,10 +21,10 @@ object SettingsSchema {
             "wifi_only", "release_notify", "sleep_timer", "eq_on", "pause_for_others", "autoplay", "resume_long")) put(k, T.BOOL)
         for (k in listOf("cache_mb", "release_weeks", "night_from", "night_to", "night_kelvin", "sheen_fade_s", "resume_minutes")) put(k, T.INT)
         put("night_snooze", T.LONG)
-        for (k in listOf("music_trees", "pinned_playlists", "folder_playlists", "auto_download_lists", "tips")) put(k, T.SET)
+        for (k in listOf("music_trees", "pinned_playlists", "folder_playlists", "tips")) put(k, T.SET)
         for (k in listOf("naming_script", "library_tree", "mb_contact", "accent", "last_section", "library_tab", "library_sort", "track_sort", "playlist_sort", "search_history",
             "auto_tag_log", "home_sort", "home_tab", "shared_sort", "home_tabs_at", "playlist_prefix", "art_seeds", "pinned_order", "holo_motion", "download_format", "add_via",
-            "quick_actions", "holo_colours", "release_seen", "theme", "night_light", "night_before", "swipe_short", "swipe_long", "edge_speed", "search_source", "rail_side", "replay_gain",
+            "holo_colours", "release_seen", "theme", "night_light", "night_before", "swipe_short", "swipe_long", "edge_speed", "search_source", "rail_side", "replay_gain",
             "equalizer", "eq_bands", "eq_presets", "autoplay_lean", "autoplay_order")) put(k, T.TEXT)
         for (kind in listOf("library", "online", "auto")) { put("art_$kind", T.TEXT); put("fx_$kind", T.TEXT) }
     }
@@ -64,7 +64,7 @@ object SettingsSchema {
     fun relinked(name: String, v: Any, ids: Map<String, String>?): Any? {
         fun one(k: String): String? = if (k.startsWith("pl:") || k.startsWith("sh:")) ids?.get(k) else k
         return when (name) {
-            "pinned_playlists", "auto_download_lists" -> if (ids == null) null else (v as Set<*>).mapNotNullTo(LinkedHashSet()) { one(it as String) }
+            "pinned_playlists" -> if (ids == null) null else (v as Set<*>).mapNotNullTo(LinkedHashSet()) { one(it as String) }
             "pinned_order" -> if (ids == null) null else (v as String).split('\n').mapNotNull(::one).joinToString("\n")
             "art_seeds" -> if (ids == null) null else (v as String).split('\n').mapNotNull { l -> one(l.substringBefore('='))?.let { it + "=" + l.substringAfter('=', "0") } }.joinToString("\n")
             else -> v

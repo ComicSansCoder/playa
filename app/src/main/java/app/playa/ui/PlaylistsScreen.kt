@@ -1,7 +1,5 @@
 package app.playa.ui
 
-import androidx.compose.material.icons.sharp.Check
-import androidx.compose.material.icons.Icons
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -80,7 +78,6 @@ fun trackStreamCount(tracks: Int, streams: Int, offline: Boolean = false): Strin
 fun PlaylistPage(id: Long, ui: PlayerUi) {
     val a = LocalActions.current
     val lists by remember { a.dao.playlists() }.collectAsStateWithLifecycle(null)
-    DisposableEffect(id) { a.pagePlaylist = id; onDispose { if (a.pagePlaylist == id) a.pagePlaylist = null } }
     val summary = lists?.firstOrNull { it.id == id }
     if (summary == null) {
         // Deleted while its page was open (from the widget, or with Undo gone): not a blank page.
@@ -97,7 +94,6 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     // While editing, the order lives here and is written back when a drag ends.
     val order = remember(id) { mutableStateListOf<Track>() }
     val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
-    val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
     // Offline only, a cached stream shows like a file; the rest are hidden.
     val localCount = order.count { if (offline) a.app.cache.offline(it) else a.isLocal(it) }
     val streamCount = order.size - localCount
@@ -138,14 +134,13 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                 artContent = { PlaylistArt("pl:$id", summary.name, if (summary.online) "online" else "library", Modifier.fillMaxSize()) }) {
                 if (editing) {
                     Text("Drag ≡ to move a song", style = Type.meta, modifier = Modifier.weight(1f))
-                    IconBtn(Icons.Sharp.Check, "Done", Modifier.offset(x = (-8).dp), tint = P.accent) { finish() }
+                    IconBtn(Glyph.Check, "Done", Modifier.offset(x = (-8).dp), tint = P.accent) { finish() }
                 } else {
                     SortButton(sort, down, PLAYLIST_TRACK_SORTS, onSort = { sort = it; down = false; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }) { down = !down }
                     Spacer(Modifier.weight(1f))
                     ShuffleButton(shown) { scope.launch { a.dao.played(id) } }
-                    val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
-                    MoreButton(listItems(a, "pl:$id", summary.name, shown, "pl:$id" in pinned, autoDl,
-                        more = listOf("Edit" to { editing = true }), last = listOf("Delete" to { a.deletePlaylists(listOf(id)) })), tint = P.graphite)
+                    val art: @Composable (Modifier) -> Unit = { PlaylistArt("pl:$id", summary.name, if (summary.online) "online" else "library", it) }
+                    ContextDots({ listMenu(a, "pl:$id", summary.name, songs(shown.size), shown, first = listOf("Delete" to { a.deletePlaylists(listOf(id)) }), last = listOf("Edit" to { editing = true }), art = art) })
                 }
             }
         }
@@ -196,13 +191,13 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
     TrackList(shown, ui, header = {
         item {
             PageHeader(name, songs(tracks.size) + (tracks.sumOf { it.durationMs }.takeIf { it > 0 }?.let { " · ${span(it)}" } ?: ""),
-                artContent = { PlaylistArt("auto:$kind", name, "auto", Modifier.fillMaxSize()) }) {
+                mark = { Mark(true, "auto:$kind") }, artContent = { PlaylistArt("auto:$kind", name, "auto", Modifier.fillMaxSize()) }) {
                 SortButton(sort, down, listOf(if (kind == "new") "Added" else "Custom") + PLAYLIST_TRACK_SORTS.drop(2), onSort = { sort = it; down = false }) { down = !down }
                 Spacer(Modifier.weight(1f))
                 ShuffleButton(shown)
-                val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
-                MoreButton(listItems(a, "auto:$kind", name, shown, "auto:$kind" in pinned,
-                    last = listOfNotNull(if (folder != null) "Remove" to { a.app.settings.setFolderPlaylist(folder, false); a.nav.pop(); Unit } else null)), tint = P.graphite)
+                val art: @Composable (Modifier) -> Unit = { PlaylistArt("auto:$kind", name, "auto", it) }
+                ContextDots({ listMenu(a, "auto:$kind", name, songs(shown.size), shown,
+                    first = listOfNotNull(if (folder != null) "Remove" to { a.app.settings.setFolderPlaylist(folder, false); a.nav.pop(); Unit } else null), art = art) })
             }
         }
         if (tracks.isEmpty()) item {

@@ -13,8 +13,8 @@ android {
         applicationId = "app.playa"
         minSdk = 34
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.9.3"
+        versionCode = 19
+        versionName = "1.9.4"
         // Today's phones are arm64. One ABI keeps the libVLC native libraries (and the APK) small.
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -61,7 +61,6 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")

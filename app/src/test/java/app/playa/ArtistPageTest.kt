@@ -22,7 +22,8 @@ class ArtistPageTest {
         assertEquals("https://archive.org/download/mbid-e08c3db9-fc33-4d4e-b8b7-818d34228bef/mbid-e08c3db9-fc33-4d4e-b8b7-818d34228bef-1001004518_thumb250.jpg", i.discography[1].art)
         assertNull(i.discography[0].art)
         assertEquals("", i.discography[2].date)
-        assertEquals(listOf("Boards of Canada"), i.similar)
+        // This list puts the musicians on their records first; who's similar is asked for on its own.
+        assertEquals(emptyList<String>(), i.similar)
         // An answer with nothing in it isn't an error.
         assertEquals(0, Artists.parsePage(JSONObject("{}"), "id", "x").discography.size)
     }

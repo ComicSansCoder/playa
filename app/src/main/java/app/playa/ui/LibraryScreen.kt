@@ -1,12 +1,9 @@
 package app.playa.ui
 
+import app.playa.tagger.MusicBrainz
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
-import androidx.compose.material.icons.sharp.Download
-import androidx.compose.material.icons.sharp.Check
-import androidx.compose.material.icons.sharp.Add
-import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import app.playa.data.Heard
 import app.playa.data.Limits
@@ -56,7 +53,7 @@ private sealed interface Cell {
     data class Squares(val albums: List<Album>) : Cell
     /** An open album: its cover with its details beside it; its tracks follow. */
     data class Open(val album: Album, val tracks: List<Track>) : Cell
-    data class AlbumTrack(val track: Track, val album: Album, val index: Int, val tracks: List<Track>, val copies: Int) : Cell
+    data class AlbumTrack(val track: Track, val album: Album, val index: Int, val tracks: List<Track>) : Cell
     /** A track not in a complete album (an incomplete one, or none). */
     data class Loose(val track: Track, val list: List<Track>, val index: Int, val head: String?) : Cell
     /** Starred artists, side by side (the ★ feed). */
@@ -280,9 +277,9 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
                 val o = row.firstOrNull { it.id == open }
                 if (o == null) cells += Cell.Squares(row)
                 else {
-                    val (once, copies) = oneOfEach(o.tracks, stars)
+                    val once = oneOfEach(o.tracks, stars)
                     cells += Cell.Open(o, once)
-                    once.forEachIndexed { i, t -> cells += Cell.AlbumTrack(t, o, i, once, copies[t.key] ?: 1) }
+                    once.forEachIndexed { i, t -> cells += Cell.AlbumTrack(t, o, i, once) }
                     row.filter { it.id != o.id }.takeIf { it.isNotEmpty() }?.let { cells += Cell.Squares(it) }
                 }
             }
@@ -327,7 +324,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
             is Cell.Artists -> NameRow(c.names.map { it to null })
             is Cell.AlbumTrack -> Box {
                 val t = c.track
-                TrackRow(t, c.tracks, c.index, ui.track?.key == t.key, copies = c.copies, number = if (t.trackNo > 0) "%02d".format(t.trackNo) else "–", sub = featuring(t.artist, c.album.artist))
+                TrackRow(t, c.tracks, c.index, ui.track?.key == t.key, number = if (t.trackNo > 0) "%02d".format(t.trackNo) else "–", sub = featuring(t.artist, c.album.artist))
             }
             is Cell.Loose -> TrackRow(c.track, c.list, c.index, ui.track?.key == c.track.key, sub = if (c.head != null) featuring(c.track.artist, c.head) else c.track.artist)
         }
@@ -336,7 +333,7 @@ private fun LibraryFeed(all: List<Album>, songs: List<Track>, starredOnly: Boole
 
 /** An album as a square of art with "Name (year)" under it. Tap opens it in place, hold selects. */
 @Composable
-internal fun AlbumSquare(al: Album, modifier: Modifier, onOpen: () -> Unit) {
+internal fun AlbumSquare(al: Album, modifier: Modifier, lines: Int = 1, onOpen: () -> Unit) {
     val a = LocalActions.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val pick = Pick("al:${al.id}", al.name, { al.tracks }, starKey = "al:${al.id}")
@@ -348,7 +345,7 @@ internal fun AlbumSquare(al: Album, modifier: Modifier, onOpen: () -> Unit) {
             if ("al:${al.id}" in a.stars) Text("★", style = Type.body.copy(color = P.accent), modifier = Modifier.align(Alignment.TopEnd).background(P.badge).padding(horizontal = 5.dp))
             if (selected) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)), contentAlignment = Alignment.Center) { Tick(true) }
         }
-        Text(al.name + if (al.year > 0) " (${al.year})" else "", style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+        Text(al.name + if (al.year > 0) " (${al.year})" else "", style = Type.name, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
     }
 }
 
@@ -372,9 +369,11 @@ private fun OpenAlbum(al: Album, tracks: List<Track>, onClose: () -> Unit) {
             Text(al.artist, style = Type.nameSmall.copy(color = P.accent), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.tap { a.nav.push(Route.ArtistPage(al.artist)) }.padding(bottom = 6.dp))
             Text(albumLine(al, tracks), style = Type.meta)
+            val extra = al.tracks.size - tracks.size
+            if (extra > 0) Text(extraCopies(extra), style = Type.meta.copy(color = P.accent), modifier = Modifier.tap { selectCopies(a, al, tracks) }.padding(vertical = 5.dp))
             Row(Modifier.offset(x = (-10).dp)) {
                 ShuffleButton(tracks)
-                MoreButton(albumItems(a, al, tracks), tint = P.graphite)
+                ContextDots({ albumMenu(a, al, tracks) })
             }
         }
     }
@@ -487,7 +486,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                 add(Triple("most", "Most played", most.size))
                 add(Triple("starred", "Starred tracks", starredCount))
                 folders.sorted().forEach { f -> add(Triple("folder:$f", f.substringAfterLast('/'), inFolder(lib.songs, f).size)) }
-            }.filter { !starredOnly || it.first == "starred" }
+            }.filter { !starredOnly || it.first == "starred" || "auto:${it.first}" in a.stars }
             val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
             val tiles = sorted.map { p ->
                 ListTile("pl:${p.id}", p.name, if (offline) count(p.count - p.streams) else count(p.count), if (p.online) "online" else "library", !p.online,
@@ -499,7 +498,7 @@ private fun HomeShelf(sort: String, homeSort: String, starredOnly: Boolean, tab:
                         k.startsWith("folder:") -> inFolder(app.library.library.value.songs, k.removePrefix("folder:"))
                         else -> app.starred.value
                     }
-                }, listKey = "auto:$k"), Route.AutoPlaylist(k))
+                }, starKey = "auto:$k", listKey = "auto:$k"), Route.AutoPlaylist(k))
             }
             // New releases and the discovery mix (online things: hidden offline and with ★ on).
             val releases by app.releases.list.collectAsStateWithLifecycle()
@@ -577,8 +576,8 @@ private fun PickingBar(tracks: List<Track>, done: () -> Unit) {
             Text(if (tracks.none(a::inLibrary)) "TO LIBRARY" else "ADDING", style = Type.kicker.copy(color = P.accent, fontSize = 11.sp), maxLines = 1)
             Text(if (tracks.size == 1) tracks[0].title else "${tracks.size} tracks", style = Type.nameSmall.copy(color = P.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (streams.isNotEmpty()) IconBtn(Icons.Sharp.Download, "Download") { done(); a.download(streams) }
-        IconBtn(Icons.Sharp.Check, "Done", Modifier.offset(x = 10.dp), tint = P.accent) { done() }
+        if (streams.isNotEmpty()) IconBtn(Glyph.Download, "Download") { done(); a.download(streams) }
+        IconBtn(Glyph.Check, "Done", Modifier.offset(x = 10.dp), tint = P.accent) { done() }
     }
 }
 
@@ -602,7 +601,7 @@ fun PickShelf() {
 @Composable
 internal fun AddTile(label: String, choices: List<Pair<String, () -> Unit>>? = null, onAdd: () -> Unit) {
     val square: @Composable () -> Unit = {
-        Box(Modifier.size(112.dp).border(1.dp, P.hairline), contentAlignment = Alignment.Center) { Icon(Icons.Sharp.Add, label, Modifier.size(34.dp), tint = P.accent) }
+        Box(Modifier.size(112.dp).border(1.dp, P.hairline), contentAlignment = Alignment.Center) { Icon(Glyph.Plus, label, Modifier.size(34.dp), tint = P.accent) }
     }
     if (choices == null) Box(Modifier.tap(onAdd)) { square() } else HoldMenu(choices) { square() }
 }
@@ -723,7 +722,7 @@ private fun PlaylistSquare(t: ListTile, pinned: Boolean, modifier: Modifier,
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             PlaylistArt(t.key, t.name, t.kind, Modifier.fillMaxSize())
             val starred = t.pick?.starKey?.let { it in a.stars } == true
-            if (t.kind != "auto") Text(if (starred) "★" else if (t.local) "◆" else "◇", style = Type.body.copy(color = if (starred) P.accent else P.ink, fontSize = 13.sp),
+            if (t.kind != "auto" || starred) Text(if (starred) "★" else if (t.local) "◆" else "◇", style = Type.body.copy(color = if (starred) P.accent else P.ink, fontSize = 13.sp),
                 modifier = Modifier.align(Alignment.TopEnd).background(P.badge).padding(horizontal = 5.dp))
             if (pinned) Text("▼", style = Type.body.copy(color = P.accent, fontSize = 11.sp),
                 modifier = Modifier.align(Alignment.TopStart).background(P.badge).padding(horizontal = 4.dp))
@@ -761,7 +760,7 @@ private fun PastePopup(done: (String?, String) -> Unit) {
 @UnstableApi
 @Composable
 fun PageHeader(name: String, sub: String, art: Any? = null, mark: (@Composable () -> Unit)? = null, artContent: (@Composable () -> Unit)? = null,
-               title: (@Composable () -> Unit)? = null, onSub: (() -> Unit)? = null, note: String? = null, controls: @Composable RowScope.() -> Unit) {
+               title: (@Composable () -> Unit)? = null, onSub: (() -> Unit)? = null, note: String? = null, onNote: (() -> Unit)? = null, controls: @Composable RowScope.() -> Unit) {
     Column(Modifier.padding(top = 10.dp)) {
         Row(Modifier.padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(110.dp)) { if (artContent != null) artContent() else Artwork(art, 110.dp) }
@@ -769,7 +768,7 @@ fun PageHeader(name: String, sub: String, art: Any? = null, mark: (@Composable (
                 if (title != null) title() else Text(name, style = Type.nameBig, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(sub, style = if (onSub != null) Type.name.copy(color = P.accent) else Type.meta, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = if (onSub != null) Modifier.tap(onSub) else Modifier)
-                if (note != null) Text(note, style = Type.meta)
+                if (note != null) Text(note, style = if (onNote != null) Type.meta.copy(color = P.accent) else Type.meta, modifier = if (onNote != null) Modifier.tap(onNote).padding(vertical = 5.dp) else Modifier)
             }
             // Its glyph sits at the page's edge, over the ⋮ below it.
             if (mark != null) Box(Modifier.offset(x = 10.dp)) { mark() }
@@ -782,7 +781,7 @@ fun PageHeader(name: String, sub: String, art: Any? = null, mark: (@Composable (
 
 @UnstableApi
 @Composable
-fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Library, numbered: Boolean = false, artist: String? = null, copies: Map<String, Int>? = null, header: (LazyListScope.() -> Unit)? = null) {
+fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Library, numbered: Boolean = false, artist: String? = null, header: (LazyListScope.() -> Unit)? = null) {
     val discs = numbered && tracks.map { it.discNo }.distinct().size > 1
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
@@ -790,13 +789,16 @@ fun TrackList(tracks: List<Track>, ui: PlayerUi, place: RowPlace = RowPlace.Libr
         itemsIndexed(tracks, key = { i, t -> "$i:${t.key}" }) { i, t ->
             Box(Modifier) {
                 TrackRow(t, tracks, i, ui.track?.key == t.key, place, sub = if (artist == null) t.artist else featuring(t.artist, artist),
-                    copies = copies?.get(t.key) ?: 1,
                     number = if (!numbered) null else (if (t.trackNo > 0) "%02d".format(t.trackNo) else "–").let { if (discs && t.discNo > 0) "${t.discNo}-$it" else it })
             }
         }
     }
 }
 
+/**
+ * An album. It opens at the song that's playing, if that's one of its own (streamed or not). Songs
+ * it has that aren't on the phone are in their places, pale. What else there is by the artist is at the end.
+ */
 @UnstableApi
 @Composable
 fun AlbumPage(id: Long, ui: PlayerUi) {
@@ -808,44 +810,119 @@ fun AlbumPage(id: Long, ui: PlayerUi) {
         if (lib.loaded) Empty("This album isn't in your library under that name any more.", "Library") { a.section("Library") }
         return
     }
+    val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
     val list = remember(al, a.stars) { oneOfEach(al.tracks, a.stars) }
+    val absent by produceState(AlbumGaps.known(al), al, offline) { if (!offline) value = AlbumGaps.find(a.app, al) }
+    // Songs and gaps in the album's order.
+    val rows: List<Any> = remember(list, absent) { if (absent.isEmpty()) list else (list + absent).sortedWith(compareBy({ discOf(it) }, { noOf(it) })) }
+    val playing = remember(list, ui.track?.key) { ui.track?.let { t -> playingIn(list, a.localOf(t)) } ?: -1 }
+    val state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (playing - 2).coerceAtLeast(0))
+    // The gaps come in a moment later. A list keeps the row at its top where it is, which would leave
+    // the first songs out of sight above it.
+    remember(rows) { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) state.requestScrollToItem(0) } }
+    val discs = list.map { it.discNo }.distinct().size > 1
+    fun number(disc: Int, no: Int) = (if (no > 0) "%02d".format(no) else "–").let { if (discs && disc > 0) "$disc-$it" else it }
+    // The rest by the same artist: yours, then what's known of the others.
+    val more = remember(lib.albums, al) { if (al.artist.equals("Various Artists", true)) emptyList() else lib.albums.filter { it.id != al.id && it.artist.equals(al.artist, true) }.sortedByDescending { it.year } }
+    val look by remember(al.artist) { a.app.artists.page(al.artist) }.collectAsStateWithLifecycle()
+    LaunchedEffect(al.artist, offline) { if (!al.artist.equals("Various Artists", true)) a.app.artists.open(al.artist) }
+    val others by produceState(emptyList<app.playa.discover.Release>(), look.info?.discography, more, offline) {
+        value = if (offline) emptyList() else withContext(Dispatchers.Default) { notMine(look.info?.discography.orEmpty().filter { it.type != "Single" }, more + al, emptyList()).take(12) }
+    }
+    val extra = al.tracks.size - list.size
     // The header stays put; only the tracks scroll.
     Column(Modifier.fillMaxSize()) {
-        PageHeader(al.name, al.artist, art = al.artUri, mark = { Mark(true, "al:${al.id}") }, onSub = { a.nav.push(Route.ArtistPage(al.artist)) }) {
-            Text(albumLine(al, list.first), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            ShuffleButton(list.first)
-            MoreButton(albumItems(a, al, list.first), tint = P.graphite)
+        PageHeader(al.name, al.artist, art = al.artUri, mark = { Mark(true, "al:${al.id}") }, onSub = { a.nav.push(Route.ArtistPage(al.artist)) },
+            note = if (extra == 0) null else extraCopies(extra), onNote = { selectCopies(a, al, list) }) {
+            Text(albumLine(al, list), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            ShuffleButton(list)
+            ContextDots({ albumMenu(a, al, list) })
         }
-        Box(Modifier.weight(1f)) { TrackList(list.first, ui, numbered = true, artist = al.artist, copies = list.second) }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().snakeRail(state), state = state) {
+            itemsIndexed(rows, key = { i, r -> if (r is Track) "t:${r.key}" else "g:$i" }) { _, r ->
+                if (r is Track) { val i = list.indexOf(r); TrackRow(r, list, i, i == playing, sub = featuring(r.artist, al.artist), number = number(r.discNo, r.trackNo)) }
+                else (r as app.playa.tagger.ReleaseTrack).let { g ->
+                    val by = g.tags.artist.ifBlank { al.artist }
+                    PaleSong(g, onDownload = { a.getSong(g.tags.title, by, al.name, g.lengthMs, download = true) }) { a.getSong(g.tags.title, by, al.name, g.lengthMs, download = false) }
+                }
+            }
+            if (more.isNotEmpty() || others.isNotEmpty()) {
+                item { ListHeading("More by ${al.artist}") }
+                item(key = "more") {
+                    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = EDGE, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(more, key = { "al:${it.id}" }) { x -> AlbumSquare(x, Modifier.width(112.dp), lines = 3) { a.nav.push(Route.AlbumPage(x.id)) } }
+                        items(others, key = { "r:${it.id}" }) { r -> ReleaseSquare(r, Modifier.width(112.dp)) }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+private fun discOf(r: Any) = maxOf(1, if (r is Track) r.discNo else (r as app.playa.tagger.ReleaseTrack).tags.disc ?: 1)
+private fun noOf(r: Any) = if (r is Track) r.trackNo else (r as app.playa.tagger.ReleaseTrack).tags.track ?: 0
+
+/** Which of [list] is [playing], itself or another copy of it; -1 if none. */
+fun playingIn(list: List<Track>, playing: Track): Int = list.indexOfFirst { it.key == playing.key }.takeIf { it >= 0 }
+    ?: list.indexOfFirst { !playing.isOnline && it.albumId == playing.albumId && it.trackNo == playing.trackNo && maxOf(1, it.discNo) == maxOf(1, playing.discNo) && app.playa.data.Owned.norm(it.title) == app.playa.data.Owned.norm(playing.title) }
+
+private fun extraCopies(n: Int) = if (n == 1) "1 extra copy" else "$n extra copies"
+
+/** The extra copies, selected: what happens to them is chosen there, and Delete asks first. */
+@UnstableApi
+private fun selectCopies(a: Actions, al: Album, kept: List<Track>) {
+    val extra = al.tracks.filterNot { t -> kept.any { it.key == t.key } }
+    a.selection.clear()
+    extra.forEach { t -> a.selection.toggle(Pick("t::dup:${t.key}", t.title, { listOf(t) }, starKey = "t:${t.key}")) }
+    a.snack(if (extra.size == 1) "The other copy is selected" else "The other ${extra.size} copies are selected")
+}
+
+/**
+ * The songs of an album that aren't on the phone. Only looked up (on MusicBrainz) when the files
+ * themselves show that some are missing: a gap in their numbers, or fewer than their tags say the album has.
+ */
+@UnstableApi
+object AlbumGaps {
+    private val kept = java.util.concurrent.ConcurrentHashMap<String, List<app.playa.tagger.ReleaseTrack>>()
+    private fun key(al: Album) = "${al.id}:${al.tracks.size}"
+    fun known(al: Album) = kept[key(al)].orEmpty()
+
+    /** All of it is here, as far as the files say. [total], [discs]: how many songs its disc, and discs the album, has by the tags of one of them on [disc]. */
+    fun complete(al: Album, disc: Int, total: Int?, discs: Int?): Boolean {
+        val by = al.tracks.filter { it.trackNo > 0 }.groupBy({ maxOf(1, it.discNo) }, { it.trackNo }).mapValues { it.value.toSet() }
+        if (by.isEmpty()) return true   // Unnumbered files say nothing about what's missing.
+        return by.all { (_, n) -> n.max() == n.size } && (total == null || (by[maxOf(1, disc)]?.size ?: 0) >= total) && by.size >= maxOf(by.keys.max(), discs ?: 1)
+    }
+
+    /** What [album] has that [mine] doesn't; nothing if they don't look like the same album. */
+    fun missing(mine: List<Track>, album: List<app.playa.tagger.ReleaseTrack>): List<app.playa.tagger.ReleaseTrack> {
+        fun same(x: String, y: String) = MusicBrainz.similarity(x.replace("&", "and"), y.replace("&", "and")) >= 0.85
+        val gone = album.filter { g -> mine.none { same(it.title, g.tags.title) } }
+        val found = mine.count { t -> album.any { same(t.title, it.tags.title) } }
+        return if (found * 2 <= mine.size) emptyList() else gone
+    }
+
+    suspend fun find(app: app.playa.PlayaApp, al: Album): List<app.playa.tagger.ReleaseTrack> = kept[key(al)] ?: withContext(Dispatchers.IO) {
+        val first = al.tracks.firstOrNull() ?: return@withContext emptyList()
+        val tags = runCatching { app.tagWriter.read(android.net.Uri.parse(first.uri)).tags }.getOrNull()
+        if (complete(al, first.discNo, tags?.trackTotal?.takeIf { it > 0 }, tags?.discTotal?.takeIf { it > 0 })) return@withContext emptyList<app.playa.tagger.ReleaseTrack>().also { kept[key(al)] = it }
+        try {
+            val id = tags?.mbReleaseId?.ifBlank { null } ?: app.musicBrainz.searchReleases(al.name, al.artist, tags?.trackTotal)
+                .firstOrNull { MusicBrainz.similarity(it.title, al.name) >= 0.85 && MusicBrainz.similarity(it.artist, al.artist) >= 0.7 }?.id
+            (if (id == null) emptyList() else missing(al.tracks, app.musicBrainz.releaseTracks(id))).also { kept[key(al)] = it }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { emptyList() }   // The album still shows; the gaps are asked for again next time.
     }
 }
 
 /** "2001 · 14 songs · 1 h 1 min". */
 fun albumLine(al: Album, tracks: List<Track>) = listOfNotNull(al.year.takeIf { it > 0 }?.toString(), songs(tracks.size), span(tracks.sumOf { it.durationMs })).joinToString(" · ")
 
-/** What an album's ⋮ offers, in the order every list's does. */
-@UnstableApi
-fun albumItems(a: Actions, al: Album, tracks: List<Track>): List<Pair<String, () -> Unit>> = buildList {
-    add("Next" to { a.playNext(tracks) })
-    add("Queue" to { a.enqueue(tracks) })
-    add("+ Playlist" to { a.addToPlaylist = tracks })
-    add("Tag" to { a.tag(al.tracks) })
-    // The extra copies, selected: what happens to them is chosen there, and Delete asks first.
-    val extra = al.tracks.filterNot { t -> tracks.any { it.key == t.key } }
-    if (extra.isNotEmpty()) add("Duplicates" to {
-        a.selection.clear()
-        extra.forEach { t -> a.selection.toggle(Pick("t::dup:${t.key}", t.title, { listOf(t) }, starKey = "t:${t.key}")) }
-        a.snack("The other ${if (extra.size == 1) "copy is" else "${extra.size} copies are"} selected")
-    })
-    add("Delete" to { a.trash(al.tracks) })
-}
-
 /**
  * An album's songs once each, for one you have in two copies: the starred one, else the lossless one,
- * else the longer. With how many copies each has. Another version (live, a remix) or another length is another song.
+ * else the longer. Another version (live, a remix) or another length is another song.
  */
-fun oneOfEach(tracks: List<Track>, stars: Set<String>): Pair<List<Track>, Map<String, Int>> {
-    val best = compareBy<Track>({ "t:${it.key}" in stars }, { it.uri.substringAfterLast('.').lowercase() in LOSSLESS }, { it.durationMs })
+fun oneOfEach(tracks: List<Track>, stars: Set<String>): List<Track> {
+    val best = compareBy<Track>({ "t:${it.key}" in stars }, ::lossless, { it.durationMs })
     val groups = ArrayList<MutableList<Track>>()
     for (t in tracks) {
         val g = groups.firstOrNull { g -> val o = g[0];
@@ -853,9 +930,9 @@ fun oneOfEach(tracks: List<Track>, stars: Set<String>): Pair<List<Track>, Map<St
                 app.playa.data.Owned.norm(o.title).ifEmpty { o.title } == app.playa.data.Owned.norm(t.title).ifEmpty { t.title } && app.playa.data.Owned.version(o.title) == app.playa.data.Owned.version(t.title) }
         if (g != null) g += t else groups += mutableListOf(t)
     }
-    val copies = HashMap<String, Int>()
-    return groups.map { g -> g.maxWith(best).also { if (g.size > 1) copies[it.key] = g.size } } to copies
+    return groups.map { it.maxWith(best) }
 }
+fun lossless(t: Track) = !t.isOnline && t.uri.substringAfterLast('.').lowercase() in LOSSLESS
 private val LOSSLESS = setOf("flac", "wav", "aiff", "aif", "alac", "ape", "wv")
 
 /** Opens Android's folder picker; the chosen folder is kept and scanned. Returns the launcher's trigger. */

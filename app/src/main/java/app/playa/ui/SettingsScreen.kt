@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material.icons.sharp.Settings
 import androidx.compose.runtime.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.room.withTransaction
@@ -119,15 +118,6 @@ fun SettingsScreen() {
             Choice("Scroll bar", s.railSide, listOf("Right", "Left")) { s.setRailSide(it) }
             Choice("Drag speed", s.edgeSpeed, listOf("Slow", "Normal", "Fast")) { s.setEdgeSpeed(it) }
             KeptField(s.playlistPrefix.collectAsStateWithLifecycle().value, "Playlist name prefix") { s.setPlaylistPrefix(it) }
-            Text("Selection buttons, up to three", style = Type.meta, modifier = Modifier.padding(top = 8.dp))
-            val quick by s.quickActions.collectAsStateWithLifecycle()
-            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                QUICK_CHOICES.forEach { c ->
-                    val on = c in quick
-                    // A fourth takes the place of the one chosen first.
-                    LinkChip(brief(c), on) { s.setQuickActions(if (on) quick - c else (quick + c).takeLast(3)) }
-                }
-            }
             WheelSetting("New releases", s.releaseWeeks.collectAsStateWithLifecycle().value, (1..4).toList(), { if (it == 1) "1 week" else "$it weeks" }) { s.setReleaseWeeks(it) }
             Toggle("Release alerts", s.releaseNotify.collectAsStateWithLifecycle().value) { s.setReleaseNotify(it) }
             LinkText("Check", color = P.graphite) { val go = { a.app.releases.check(force = true); a.nav.push(Route.Releases) }; if (s.offlineOnly.value) a.offline(go) else go() }
@@ -353,7 +343,6 @@ private fun KeyField(service: String, name: String, hint: String, refused: Strin
 }
 
 /** What can go on the selection bar as buttons. */
-val QUICK_CHOICES = listOf("Play", "Shuffle", "Play next", "Add to queue", "Add to playlist", "Star", "Tag with MusicBrainz", "Remove from playlist", "Delete files")
 
 /** An Int setting shown as "2 weeks". */
 @Composable

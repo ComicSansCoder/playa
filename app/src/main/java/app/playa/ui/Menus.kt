@@ -1,151 +1,141 @@
 package app.playa.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
+import app.playa.data.Album
 import app.playa.data.Track
+import app.playa.discover.Release
 import kotlinx.coroutines.launch
 
-val MenuGrey get() = P.raised
-
-/** A grey, square drop-down. The [active] item is inverted: white on black. */
-@Composable
-fun GreyMenu(open: Boolean, onDismiss: () -> Unit, items: List<Pair<String, () -> Unit>>, active: String? = null, offset: DpOffset = DpOffset(0.dp, 0.dp)) {
-    DropdownMenu(open, onDismiss, shape = RectangleShape, containerColor = MenuGrey, offset = offset,
-        shadowElevation = 0.dp, tonalElevation = 0.dp, modifier = Modifier.widthIn(min = 210.dp).nightLight()) {
-        items.forEach { (label, run) ->
-            val on = label == active
-            Text(label, style = Type.body.copy(color = if (on) P.paper else P.ink),
-                modifier = Modifier.fillMaxWidth().background(if (on) P.ink else Color.Transparent)
-                    .tap { onDismiss(); run() }.padding(horizontal = 18.dp, vertical = 12.dp))
-        }
-    }
+/**
+ * The four quick actions, the same in every menu and in the selection bar. Download fills in what
+ * isn't on the phone yet; once all of it is, the icon says so, and a tap makes the files streams
+ * again (it asks first). [starred] and [star]: null where there's nothing to star.
+ */
+@UnstableApi
+fun quickFour(a: Actions, tracks: List<Track>, starred: Boolean, exact: Boolean = false, done: () -> Unit = {}, star: (() -> Unit)?): List<Quick> {
+    val any = tracks.isNotEmpty()
+    val streams = tracks.filterNot(a::isLocal)
+    val have = any && streams.isEmpty()
+    return listOf(
+        Quick("Next", Glyph.Next, enabled = any) { done(); a.playNext(tracks, exact) },
+        Quick("Queue", Glyph.Enqueue, enabled = any) { done(); a.enqueue(tracks, exact) },
+        if (have) Quick("Downloaded", Glyph.Downloaded, on = true) { done(); a.replaceWithStream(tracks) }
+        else Quick("Download", Glyph.Download, enabled = any) { done(); a.download(streams) },
+        Quick(if (starred) "Unstar" else "Star", if (starred) Glyph.StarOn else Glyph.Star, on = starred, enabled = star != null) { done(); star?.invoke() },
+    )
 }
 
-/** Everything that can be done to the current selection, for the ⋮ menu. */
 @UnstableApi
-@Composable
-fun selectionItems(): List<Pair<String, () -> Unit>> {
-    val a = LocalActions.current
-    // The app's scope: this menu goes as soon as nothing is selected, and would take its work with it.
-    val scope = a.app.scope
-    val picks = a.selection.picks.values.toList()
-    fun run(f: suspend (List<Track>) -> Unit): () -> Unit = {
-        scope.launch { val t = picks.flatMap { it.tracks() }; a.selection.clear(); f(t) }
-    }
-    val playlists = picks.mapNotNull { it.playlistId }
-    val rows = picks.filter { it.inPlaylist != null }
-    return buildList {
-        val one = picks.singleOrNull()
-        val song = one?.takeIf { it.id.startsWith("t:") }
-        add("Play" to run { if (it.isNotEmpty()) a.player.playTracks(it) })
-        add("Shuffle" to run { if (it.isNotEmpty()) a.player.playTracks(it, it.indices.random(), shuffled = true) })
-        add("Play next" to run { a.playNext(it) })
-        add("Add to queue" to run { a.enqueue(it) })
-        // One way in for both: the playlists open, where a stream can also be downloaded.
-        val outside = picks.any { it.outside || (it.starKey == null && it.playlistId == null) }
-        add((if (outside) "Add to library" else "Add to playlist") to run { a.addToPlaylist = it })
-        val stars = picks.mapNotNull { it.starKey }
-        if (stars.isNotEmpty()) {
-            if (stars.all { it in a.stars }) add("Unstar" to { a.selection.clear(); a.setStar(stars, false) })
-            else add("Star" to {
-                a.selection.clear()
-                // On the app's scope: this menu is gone once nothing is selected.
-                a.app.scope.launch {
-                    a.dao.keepTracks(picks.filter { it.stream }.flatMap { it.tracks() }.filter { it.isOnline })
-                    a.setStar(stars, true)
-                }
-            })
-        }
-        // A stream: onto the phone. Playlists too: whatever in them is a stream.
-        if (picks.any { it.stream || it.playlistId != null || it.listKey?.startsWith("sh:") == true || it.listKey == "auto:starred" })
-            add("Download" to run { t -> val s = t.filter { !a.isLocal(it) }; if (s.isEmpty()) a.snack("All of it is on the phone already.") else a.download(s) })
-        if (song != null) {
-            add("Info" to run { it.firstOrNull()?.let { t -> a.nav.push(Route.TrackInfo(t)) } })
-            add("Artist" to run { it.firstOrNull()?.let { t -> a.openArtist(t) } })
-            if (!song.stream) add("Album" to run { it.firstOrNull()?.let { t -> a.openAlbum(t) } })
-            if (song.stream) add("Link" to run { it.firstOrNull()?.let { t -> a.copyLink(t) } })
-        }
-        if (picks.size == 1 && picks[0].stream && !picks[0].outside) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
-        // Files on the phone: songs (not streams) and albums. Playlists and other lists can hold streams.
-        fun onPhone(p: Pick) = (p.starKey?.startsWith("t:") == true && !p.stream) || p.starKey?.startsWith("al:") == true
-        val anyFiles = picks.any(::onPhone); val allFiles = picks.all(::onPhone)
-        if (anyFiles) add("Tag with MusicBrainz" to run { a.tag(it) })
-        if (anyFiles) add("Replace with stream" to run { a.replaceWithStream(it) })
-        if (rows.isNotEmpty() && rows.size == picks.size) add("Remove from playlist" to {
-            val byList = rows.groupBy { it.inPlaylist!! }; a.selection.clear()
-            scope.launch { byList.forEach { (id, r) -> a.removeFromPlaylist(id, r.mapNotNull { it.position }) } }
-        })
-        if (allFiles) add("Delete files" to run { a.trash(it) })
-        val lists = picks.mapNotNull { it.listKey }
-        if (lists.isNotEmpty() && lists.size == picks.size) {
-            val pinned = a.app.settings.pinned.value
-            val pin = !lists.all { it in pinned }
-            add((if (pin) "Pin" else "Unpin") to { a.selection.clear(); a.app.settings.setPinned(lists, pin) })
-            if (lists.none { it.startsWith("sh:") }) add("Redraw" to { a.selection.clear(); a.app.settings.newArt(lists) })
-        }
-        if (playlists.isNotEmpty() && playlists.size == picks.size) add("Delete" to {
-            a.selection.clear(); a.deletePlaylists(playlists)
-        })
-        // Songs picked on a playlist's own page: the playlist itself can go too.
-        a.pagePlaylist?.takeIf { id -> rows.isNotEmpty() && rows.all { it.inPlaylist == id } }?.let { id -> add("Delete playlist" to {
-            a.selection.clear(); a.deletePlaylists(listOf(id))
-        }) }
-    }
+private fun pin(a: Actions, keys: List<String>): Quick {
+    val on = a.app.settings.pinned.value.let { p -> keys.all { it in p } }
+    return Quick(if (on) "Unpin" else "Pin", if (on) Glyph.PinOn else Glyph.Pin, on = on) { a.app.settings.setPinned(keys, !on) }
 }
 
 /**
- * What a list's page offers under ⋮, in the same order on every page: hearing it, keeping it, how it
- * looks, then what takes it away. [more] go before Pin, [last] at the end.
+ * A list's menu (a playlist, a synced one, an automatic one): [words] of its own go before Copy and
+ * the like. [link]: the page of a synced one.
  */
 @UnstableApi
-fun listItems(a: Actions, key: String, name: String, tracks: List<Track>, pinned: Boolean, autoDownload: Boolean? = null,
-              more: List<Pair<String, () -> Unit>> = emptyList(), last: List<Pair<String, () -> Unit>> = emptyList()): List<Pair<String, () -> Unit>> = buildList {
-    if (tracks.isNotEmpty()) {
-        add("Next" to { a.playNext(tracks) })
-        add("Queue" to { a.enqueue(tracks) })
-        add("Copy" to {
+fun listMenu(a: Actions, key: String, name: String, sub: String, tracks: List<Track>, first: List<Pair<String, () -> Unit>> = emptyList(), last: List<Pair<String, () -> Unit>> = emptyList(),
+             link: String? = null, art: @Composable (Modifier) -> Unit): MenuOf = MenuOf(name, sub,
+    words = first + listOfNotNull(
+        if (!key.startsWith("sh:")) "Redraw" to { a.app.settings.newArt(key) } else null,
+        if (tracks.isNotEmpty()) "Copy" to {
             a.app.scope.launch {
                 val called = a.app.settings.prefixed(name)
                 val id = a.dao.createWith(called, tracks.distinctBy { it.key }, online = tracks.any { it.isOnline })
                 a.offer("Copied as $called", "Open") { a.nav.push(Route.PlaylistPage(id)) }
-            }
-        })
-        val streams = tracks.filter { !a.isLocal(it) }
-        if (streams.isNotEmpty()) add("Download" to { a.download(streams) })
-    }
-    if (autoDownload != null) add((if (autoDownload) "✓ Auto-download" else "Auto-download") to {
-        a.app.settings.setAutoDownload(key, !autoDownload)
-        a.snack(if (autoDownload) "New songs here won't be downloaded" else "New songs here are downloaded as they come")
-    })
-    addAll(more)
-    add((if (pinned) "Unpin" else "Pin") to { a.app.settings.setPinned(key, !pinned) })
-    if (!key.startsWith("sh:")) add("Redraw" to { a.app.settings.newArt(key) })
-    addAll(last)
+            }; Unit
+        } else null,
+    ) + last,
+    quick = quickFour(a, tracks, key in a.stars) { a.toggleStar(key) },
+    corner = listOfNotNull(link?.let { url -> Quick("Link", Glyph.Link) { a.copyLink(name, url) } }, pin(a, listOf(key))),
+    art = art)
+
+/**
+ * One song's menu. [playing]: opened in Now Playing, where the title, the artist and the album are
+ * there to tap, so they aren't words here too. [info]: its own page isn't the one it's opened on.
+ */
+@UnstableApi
+fun songMenu(a: Actions, t: Track, playing: Boolean = false, info: Boolean = true, sleep: (() -> Unit)? = null, go: (() -> Unit) -> Unit = { it() }): MenuOf {
+    val local = a.isLocal(t); val saved = a.inLibrary(t)
+    val (artist, title) = app.playa.data.Names.shown(t)
+    return MenuOf(title, artist, words = buildList {
+        if (local) add("Tag" to { go { a.tag(listOf(t)) } }) else if (saved) add("Rename" to { a.renaming = t })
+        if (!playing) {
+            add("Artist" to { go { a.openArtist(t) } })
+            add("Album" to { go { a.openAlbum(t) } })
+            if (info) add("Info" to { go { a.nav.push(Route.TrackInfo(t)) } })
+        }
+        sleep?.let { add("Sleep" to it) }
+        add((if (saved) "Playlist" else "Library") to { a.addToPlaylist = listOf(t) })
+    }, quick = quickFour(a, listOf(t), a.starred(t)) { a.toggleStar(t) },
+        corner = if (t.isOnline) listOf(Quick("Link", Glyph.Link) { a.copyLink(t) }) else emptyList(),
+        art = { Artwork(t.artUri, null, it) })
 }
 
-/** What one song offers under ⋮ or +, in the order every menu has. [here]: things only that place can do, at the end. */
+/** An album's menu. [tracks]: its songs, once each. */
 @UnstableApi
-fun songItems(a: Actions, t: Track, info: Boolean = false, here: List<Pair<String, () -> Unit>> = emptyList(), go: () -> Unit = {}): List<Pair<String, () -> Unit>> = buildList {
-    val local = a.isLocal(t); val saved = a.inLibrary(t)
-    add("Next" to { a.playNext(listOf(t)) })
-    add("Queue" to { a.enqueue(listOf(t)) })
-    add((if (saved) "+ Playlist" else "+ Library") to { a.addToPlaylist = listOf(t) })
-    if (!local) add("Download" to { a.download(listOf(t)) })
-    add((if (a.starred(t)) "Unstar" else "Star") to { a.toggleStar(t) })
-    if (info) add("Info" to { go(); a.nav.push(Route.TrackInfo(t)) })
-    add("Artist" to { go(); a.openArtist(t) })
-    add("Album" to { go(); a.openAlbum(t) })
-    if (t.isOnline) add("Link" to { a.copyLink(t) })
-    if (local) { add("Tag" to { go(); a.tag(listOf(t)) }); add("Swap" to { a.replaceWithStream(listOf(t)) }) }
-    else if (saved) add("Rename" to { a.renaming = t })
-    addAll(here)
+fun albumMenu(a: Actions, al: Album, tracks: List<Track>): MenuOf = MenuOf(al.name, al.artist, words = listOf(
+    "Delete" to { a.trash(al.tracks) }, "Tag" to { a.tag(al.tracks) }, "Artist" to { a.nav.push(Route.ArtistPage(al.artist)) }, "Playlist" to { a.addToPlaylist = tracks }),
+    quick = quickFour(a, tracks, "al:${al.id}" in a.stars) { a.toggleStar("al:${al.id}") }, art = { Artwork(al.artUri, null, it) })
+
+/** The menu of an album that isn't in the library, with the songs found for it. Its star is on all of them. */
+@UnstableApi
+fun releaseMenu(a: Actions, r: Release, tracks: List<Track>, art: Any?): MenuOf {
+    val all = tracks.isNotEmpty() && tracks.all(a::starred)
+    return MenuOf(r.title, r.artist, words = listOf("Artist" to { a.nav.push(Route.ArtistPage(r.artist)) }, "Library" to { a.addToPlaylist = tracks }).filter { it.first != "Library" || tracks.isNotEmpty() },
+        quick = quickFour(a, tracks, all, star = if (tracks.isEmpty()) null else ({ if (all) a.setStar(tracks.map(a::starKey), false) else a.starAll(tracks) })),
+        corner = listOfNotNull(r.url?.let { u -> Quick("Link", Glyph.Link) { a.copyLink(r.title, u) } }), art = { Artwork(art, null, it) })
+}
+
+/** Everything that can be done to the current selection, whose songs are [tracks]. */
+@UnstableApi
+fun selectionMenu(a: Actions, tracks: List<Track>): MenuOf {
+    // The app's scope: this menu goes as soon as nothing is selected, and would take its work with it.
+    val scope = a.app.scope
+    val picks = a.selection.picks.values.toList()
+    fun run(f: (List<Track>) -> Unit): () -> Unit = { scope.launch { val t = picks.flatMap { it.tracks() }; a.selection.clear(); f(t) } }
+    val playlists = picks.mapNotNull { it.playlistId }
+    val rows = picks.filter { it.inPlaylist != null }
+    val one = picks.singleOrNull()
+    val song = one?.takeIf { it.id.startsWith("t:") }
+    val stars = picks.mapNotNull { it.starKey }
+    val starred = stars.isNotEmpty() && stars.all { it in a.stars }
+    val lists = picks.mapNotNull { it.listKey }.takeIf { it.isNotEmpty() && it.size == picks.size }
+    // Files on the phone: songs (not streams) and albums. Playlists and other lists can hold streams.
+    fun onPhone(p: Pick) = (p.starKey?.startsWith("t:") == true && !p.stream) || p.starKey?.startsWith("al:") == true
+    val words = buildList {
+        if (picks.isNotEmpty() && picks.all(::onPhone)) add("Delete" to run { a.trash(it) })
+        if (playlists.isNotEmpty() && playlists.size == picks.size) add("Delete" to { a.selection.clear(); a.deletePlaylists(playlists) })
+        if (rows.isNotEmpty() && rows.size == picks.size) add("Remove" to {
+            val byList = rows.groupBy { it.inPlaylist!! }; a.selection.clear()
+            scope.launch { byList.forEach { (id, r) -> a.removeFromPlaylist(id, r.mapNotNull { it.position }) } }
+            Unit
+        })
+        if (lists != null && lists.none { it.startsWith("sh:") }) add("Redraw" to { a.selection.clear(); a.app.settings.newArt(lists) })
+        if (picks.any(::onPhone)) add("Tag" to run { a.tag(it) })
+        if (song != null) {
+            if (song.stream && !song.outside) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
+            add("Artist" to run { it.firstOrNull()?.let { t -> a.openArtist(t) } })
+            if (!song.stream) add("Album" to run { it.firstOrNull()?.let { t -> a.openAlbum(t) } })
+            add("Info" to run { it.firstOrNull()?.let { t -> a.nav.push(Route.TrackInfo(t)) } })
+        }
+        add("Shuffle" to run { if (it.isNotEmpty()) a.player.playTracks(it, it.indices.random(), shuffled = true) })
+        add("Play" to run { if (it.isNotEmpty()) a.player.playTracks(it) })
+        // One way in for both: the playlists open, where a stream can also be downloaded.
+        add((if (picks.any { it.outside || (it.starKey == null && it.playlistId == null) }) "Library" else "Playlist") to run { a.addToPlaylist = it })
+    }
+    val t = song?.let { tracks.firstOrNull() }
+    return MenuOf(one?.label ?: "${picks.size} selected", if (t != null) t.artist else songs(tracks.size), words,
+        quick = quickFour(a, tracks, starred, done = { a.selection.clear() }, star = if (stars.isEmpty()) null else ({
+            if (starred) a.setStar(stars, false)
+            else scope.launch { a.dao.keepTracks(picks.filter { it.stream }.flatMap { it.tracks() }.filter { it.isOnline }); a.setStar(stars, true) }
+            Unit
+        })),
+        corner = listOfNotNull(lists?.let { l -> val p = pin(a, l); Quick(p.label, p.icon, p.on) { a.selection.clear(); p.run() } },
+            t?.takeIf { it.isOnline }?.let { Quick("Link", Glyph.Link) { a.selection.clear(); a.copyLink(it) } }),
+        art = { Artwork(tracks.firstOrNull()?.artUri, null, it) })
 }

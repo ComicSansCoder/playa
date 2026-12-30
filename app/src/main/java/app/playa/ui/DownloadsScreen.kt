@@ -1,8 +1,5 @@
 package app.playa.ui
 
-import androidx.compose.material.icons.sharp.Refresh
-import androidx.compose.material.icons.sharp.Close
-import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,7 +35,7 @@ fun DownloadsScreen(ui: PlayerUi) {
             item { ListHeading("Downloading · ${active.size}") }
             items(active, key = { it.id }) { d -> Row(d) {
                 if (d.state == "wifi") LinkText("Now", color = P.graphite) { a.app.settings.setWifiOnly(false); a.undoable("Downloading on mobile data too") { a.app.settings.setWifiOnly(true) } }
-                IconBtn(Icons.Sharp.Close, "Stop", tint = P.graphite) { dl.cancel(d.id) } } }
+                IconBtn(Glyph.Close, "Stop", tint = P.graphite) { dl.cancel(d.id) } } }
         }
         if (finished.isNotEmpty()) {
             item { ListHeading("Finished · ${finished.size}") { LinkText("Clear", color = P.graphite) { dl.clearFinished() } } }
@@ -46,7 +43,7 @@ fun DownloadsScreen(ui: PlayerUi) {
                 val file = d.file?.let { f -> lib.songs.firstOrNull { it.uri == f } }
                 Row(d, onTap = file?.let { f -> { a.play(listOf(f), 0) } }) {
                     // No folder to save to is the one failure trying again can't mend.
-                    if (d.state == "failed") { if (folders.isEmpty()) LinkText("Folder") { addFolder() } else IconBtn(Icons.Sharp.Refresh, "Retry", tint = P.accent) { dl.retry(d.id) } }
+                    if (d.state == "failed") { if (folders.isEmpty()) LinkText("Folder") { addFolder() } else IconBtn(Glyph.Again, "Retry", tint = P.accent) { dl.retry(d.id) } }
                 }
             }
         }

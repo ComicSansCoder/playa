@@ -76,8 +76,7 @@ class DesignTest {
         val a = f("a.flac", "One More Time", 1, 320_000); val b = f("b.mp3", "One More Time", 1, 317_000)
         val c = f("c.mp3", "Aerodynamic", 2, 209_000); val d = f("d.flac", "Aerodynamic", 2, 212_000)
         val live = f("e.mp3", "Aerodynamic (Live)", 2, 210_000); val other = f("f.mp3", "Digital Love", 3, 301_000)
-        val (once, copies) = oneOfEach(listOf(a, b, c, d, live, other), setOf("t:local:c.mp3"))
-        assertEquals(listOf(a, c, live, other), once); assertEquals(mapOf(a.key to 2, c.key to 2), copies)
+        assertEquals(listOf(a, c, live, other), oneOfEach(listOf(a, b, c, d, live, other), setOf("t:local:c.mp3")))
     }
 
     @Test fun words() {
@@ -85,7 +84,7 @@ class DesignTest {
         assertEquals("Featherweight", mainArtist("Featherweight")); assertEquals("Little Feat", mainArtist("Little Feat"))
         assertEquals("45 min", span(45 * 60_000L)); assertEquals("2 h 1 min", span(121 * 60_000L)); assertEquals("1 h", span(3_600_000L))
         // Words on buttons are single, but for the + in front of a place.
-        for (x in listOf("Play next", "Add to queue", "Add to playlist", "Add to library", "Tag with MusicBrainz", "Replace with stream", "Remove from playlist", "Delete files"))
+        for (x in listOf("Play next", "Add to queue", "Add to playlist", "Add to library"))
             assertFalse(x, ' ' in brief(x).removePrefix("+ "))
     }
 

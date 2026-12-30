@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -88,7 +89,7 @@ fun MenuTitle(menu: SectionMenu, modifier: Modifier = Modifier, content: @Compos
 fun SectionMenuPanel(menu: SectionMenu, active: String?, modifier: Modifier = Modifier) {
     if (menu.open) Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { menu.open = false; menu.hovered = null })
     if (menu.open) Box(modifier) {
-        Column(Modifier.widthIn(min = 220.dp).background(MenuGrey)) {
+        Column(Modifier.widthIn(min = 220.dp).background(P.ground).border(1.dp, P.hairline)) {
             menu.items.forEach { item ->
                 val on = item == active
                 val hover = item == menu.hovered

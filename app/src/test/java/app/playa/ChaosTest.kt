@@ -123,12 +123,12 @@ class SettingsChaosTest {
 
     /** Before: "pl:12" was put back as it was, though number 12 may be a different playlist here. */
     @Test fun restoredIdsFollowTheirPlaylists() {
-        val b = JSONObject().put("pinned_order", type("s", "pl:12\nauto:most\npl:99")).put("auto_download_lists", type("set", org.json.JSONArray(listOf("pl:12", "sh:7", "sh:8")))).put("art_seeds", type("s", "pl:12=3\nauto:most=1"))
-        val s = open(); s.setAutoDownload("pl:1", true)
+        val b = JSONObject().put("pinned_order", type("s", "pl:12\nauto:most\npl:99")).put("art_seeds", type("s", "pl:12=3\nauto:most=1"))
+        val s = open(); s.setPinned("pl:1", true)
         s.importJson(b)
-        assertEquals("a backup that doesn't say which is which changes nothing", setOf("pl:1"), s.autoDownload.value)
+        assertEquals("a backup that doesn't say which is which changes nothing", listOf("pl:1"), s.pinned.value)
         s.importJson(b, mapOf("pl:12" to "pl:40", "sh:7" to "sh:2"))
-        assertEquals(listOf("pl:40", "auto:most"), s.pinned.value); assertEquals(setOf("pl:40", "sh:2"), s.autoDownload.value); assertEquals(mapOf("pl:40" to 3, "auto:most" to 1), s.artSeeds.value)
+        assertEquals(listOf("pl:40", "auto:most"), s.pinned.value); assertEquals(mapOf("pl:40" to 3, "auto:most" to 1), s.artSeeds.value)
     }
 
     @Test fun chaosStrings() {

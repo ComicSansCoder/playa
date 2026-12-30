@@ -1,5 +1,7 @@
 package app.playa.ui
 
+import androidx.compose.ui.draw.clipToBounds
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -14,9 +16,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.sharp.*
-import androidx.compose.material.icons.automirrored.sharp.QueueMusic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -66,46 +65,120 @@ fun rememberWave(t: Track?): FloatArray? {
     return wave
 }
 
-/**
- * SoundCloud-style waveform: thin square bars, played part in the accent, the rest in grey,
- * with a faint mirrored reflection. Tap or drag to seek. Without a waveform it's a flat line.
- */
+/** A song's waveform across the width: thin square bars, the part that's been played in [played]. Without one it's a flat line. */
 @Composable
-fun Waveform(
-    wave: FloatArray?, progress: Float, modifier: Modifier = Modifier, height: Dp = 64.dp,
-    bar: Dp = 2.dp, gap: Dp = 1.dp, reflection: Boolean = true, onSeek: ((Float) -> Unit)? = null,
-    onScrub: ((Float?) -> Unit)? = null, played: Color = P.accent, unplayedColor: Color = P.off,
-) {
-    val accent = played
-    val ink = P.ink
-    val grow = remember { Animatable(0f) }
-    LaunchedEffect(wave) { grow.snapTo(0f); if (wave != null) grow.animateTo(1f, Motion.enter(600)) }
-    var scrub by remember { mutableStateOf<Float?>(null) }
-    val gestures = if (onSeek == null) Modifier else Modifier
-        .pointerInput(Unit) { detectTapGestures { onSeek((it.x / size.width).coerceIn(0f, 1f)) } }
-        .pointerInput(Unit) {
-            detectHorizontalDragGestures(
-                onDragStart = { scrub = (it.x / size.width).coerceIn(0f, 1f); onScrub?.invoke(scrub) },
-                onDragEnd = { scrub?.let(onSeek); scrub = null; onScrub?.invoke(null) },
-                onDragCancel = { scrub = null; onScrub?.invoke(null) },
-            ) { c, _ -> scrub = (c.position.x / size.width).coerceIn(0f, 1f); onScrub?.invoke(scrub) }
-        }
-    Canvas(modifier.fillMaxWidth().height(height).then(gestures)) {
-        val shown = scrub ?: progress
+fun Waveform(wave: FloatArray?, progress: Float, modifier: Modifier = Modifier, height: Dp, bar: Dp, gap: Dp, played: Color, unplayed: Color) {
+    val grow = rememberGrowth(wave)
+    Canvas(modifier.fillMaxWidth().height(height)) {
         val step = (bar + gap).toPx()
         val n = (size.width / step).toInt().coerceAtLeast(1)
-        val top = if (reflection) size.height * 0.72f else size.height
-        val unplayed = unplayedColor
         for (i in 0 until n) {
             val f = i / n.toFloat()
-            val amp = if (wave == null) 0.04f else wave[(f * wave.size).toInt().coerceIn(0, wave.size - 1)] * grow.value
-            val h = (amp * top).coerceAtLeast(1.dp.toPx())
-            val c = if (f <= shown) accent else unplayed
-            val x = i * step
-            drawRect(c, Offset(x, top - h), Size(bar.toPx(), h))
-            if (reflection) drawRect(c.copy(alpha = 0.28f), Offset(x, top + 1.dp.toPx()), Size(bar.toPx(), (h * 0.38f).coerceAtMost(size.height - top)))
+            val h = (barHeight(wave, f, grow.value) * size.height).coerceAtLeast(1.dp.toPx())
+            drawRect(if (f <= progress) played else unplayed, Offset(i * step, size.height - h), Size(bar.toPx(), h))
         }
-        if (scrub != null) drawRect(ink, Offset(shown * size.width, 0f), Size(1.dp.toPx(), size.height))
+    }
+}
+
+/** How tall the bar at [f] (0 to 1) of the song is. */
+private fun barHeight(wave: FloatArray?, f: Float, grown: Float) = if (wave == null) 0.04f else wave[(f * wave.size).toInt().coerceIn(0, wave.size - 1)] * grown
+
+/** Bars rise when a waveform arrives. */
+@Composable
+private fun rememberGrowth(wave: FloatArray?): Animatable<Float, androidx.compose.animation.core.AnimationVector1D> {
+    val grow = remember { Animatable(0f) }
+    LaunchedEffect(wave) { grow.snapTo(0f); if (wave != null) grow.animateTo(1f, Motion.enter(600)) }
+    return grow
+}
+
+/**
+ * Now Playing's waveform, as SoundCloud has it: the song slides past a line that stays in the middle,
+ * played on its left, to come on its right. Drag it to seek (what's under the line plays when it's
+ * let go), or tap a place to go there.
+ */
+@UnstableApi
+@Composable
+private fun SlidingWave(ui: PlayerUi, wave: FloatArray?, height: Dp, onScrub: (Float?) -> Unit) {
+    val grow = rememberGrowth(wave)
+    val d = LocalDensity.current
+    val barPx = with(d) { 2.dp.toPx() }; val step = with(d) { 3.dp.toPx() }
+    // Two bars for each point the waveform has, the second halfway to the next: about three and a half screens a song.
+    val bars = (wave?.size ?: app.playa.playback.Waveforms.BINS) * 2
+    val tall = remember(wave) { wave?.let { w -> FloatArray(bars) { i -> if (i % 2 == 0) w[i / 2] else (w[i / 2] + w[minOf(i / 2 + 1, w.size - 1)]) / 2 } } }
+    val long = bars * step
+    // How far the song has slid, in whole pixels: it's drawn again only when that changes.
+    var slid by remember { mutableIntStateOf(0) }
+    val place = remember(ui.track?.key) { Glide(ui.positionMs.toFloat()) }
+    var held by remember { mutableStateOf(false) }
+    fun show() { if (ui.durationMs > 0) slid = (place.at / ui.durationMs * long).roundToInt() else slid = 0 }
+    fun go(fraction: Float) {
+        if (ui.durationMs <= 0) return
+        val ms = fraction.coerceIn(0f, 1f) * ui.durationMs
+        place.heard(ms, System.nanoTime()); ui.p.seekTo(ms.toLong())
+    }
+    LaunchedEffect(place, ui.positionMs) { if (!held) place.heard(ui.positionMs.toFloat(), System.nanoTime()) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(place, ui.playing && !ui.buffering, if (ui.playing) 0L else ui.positionMs, ui.durationMs, held, long) {
+        if (held) return@LaunchedEffect
+        val runs = ui.playing && !ui.buffering
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            place.resume(System.nanoTime())
+            while (true) {
+                val far = place.step(System.nanoTime(), runs)
+                show()
+                // A jump is glided over frame by frame; ordinary playing moves a dozen pixels a second.
+                if (far) withFrameNanos { } else if (runs) kotlinx.coroutines.delay(40) else break
+            }
+        }
+    }
+    val played = P.accent; val coming = P.off; val line = P.ink
+    Canvas(Modifier.fillMaxWidth().height(height).clipToBounds()
+        .pointerInput(place, long) { detectTapGestures { go((slid + it.x - size.width / 2f) / long) } }
+        .pointerInput(place, long) {
+            var at = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { held = true; at = slid.toFloat(); onScrub(at / long) },
+                onDragEnd = { go(at / long); place.jump(at / long * ui.durationMs); held = false; onScrub(null) },
+                onDragCancel = { held = false; onScrub(null) },
+            ) { c, dx -> c.consume(); at = (at - dx).coerceIn(0f, long); slid = at.roundToInt(); onScrub(at / long) }
+        }) {
+        val mid = (size.width / 2).roundToInt().toFloat()
+        val top = size.height * 0.72f
+        val first = ((slid - mid) / step).toInt().coerceAtLeast(0)
+        val last = ((slid + size.width - mid) / step).toInt().coerceAtMost(bars - 1)
+        for (i in first..last) {
+            val x = mid + i * step - slid
+            val h = ((tall?.let { it[i] * grow.value } ?: 0.04f) * top).coerceAtLeast(1.dp.toPx())
+            val c = if (x < mid) played else coming
+            drawRect(c, Offset(x, top - h), Size(barPx, h))
+            drawRect(c.copy(alpha = 0.28f), Offset(x, top + 1.dp.toPx()), Size(barPx, (h * 0.38f).coerceAtMost(size.height - top)))
+        }
+        drawRect(line, Offset(mid, 0f), Size(1.dp.toPx(), size.height))
+    }
+}
+
+/**
+ * Where a song is between the player's reports, which come a few times a second and a little
+ * unevenly: it runs on by the clock, leans towards what's reported, and glides to a new place.
+ */
+class Glide(var at: Float) {
+    private var told = at
+    private var toldAt = 0L
+    private var last = 0L
+    /** The player says it's at [ms]. */
+    fun heard(ms: Float, now: Long) { told = ms; toldAt = now }
+    fun jump(ms: Float) { at = ms }
+    fun resume(now: Long) { last = now; if (toldAt == 0L) toldAt = now }
+    /** Moves on to [now]; true while it's still gliding somewhere else. */
+    fun step(now: Long, playing: Boolean): Boolean {
+        val dt = (now - last) / 1e6f; last = now
+        val goal = if (playing) told + ((now - toldAt) / 1e6f).coerceIn(0f, 1_000f) else told
+        if (playing) at += dt
+        val off = goal - at
+        if (kotlin.math.abs(off) > 1_500f) { at += off * 0.22f; return true }
+        if (!playing) { at = goal; return false }
+        at += off * 0.06f
+        return false
     }
 }
 
@@ -213,7 +286,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 Artwork(t.artUri, 52.dp)
                 if (ui.buffering && t.isOnline) Box(Modifier.size(52.dp).background(Color(0xAA000000)), contentAlignment = Alignment.Center) { PixelSpinner(Modifier.size(30.dp)) }
                 else if (!ui.playing) Box(Modifier.size(52.dp).background(Color(0x88000000)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Sharp.PlayArrow, "Play", Modifier.size(32.dp), tint = Color.White)
+                    Icon(Glyph.Play, "Play", Modifier.size(32.dp), tint = Color.White)
                 }
             }
             Column(Modifier.weight(1f).tap(onOpen).padding(start = 12.dp)) {
@@ -221,7 +294,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 Text(app.playa.data.Names.shown(t).second, style = Type.name, maxLines = 1, modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 2000, velocity = 24.dp))
                 Text(seekPreview?.let { "${fmt(it)} / ${fmt(ui.durationMs)}" } ?: app.playa.data.Names.shown(t).first, style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            PlusButton(trackOptions(a, t, full = false), size = 44.dp, iconSize = 26.dp, starred = a.starred(t), sign = librarySign(a, t))
+            PlusButton({ songMenu(a, t) }, size = 44.dp, iconSize = 26.dp, starred = a.starred(t), sign = librarySign(a, t))
         }
         // Grey-black waveform, bottom-most. Dragging it seeks back or ahead from where it was.
         var startPos by remember { mutableLongStateOf(0L) }
@@ -235,7 +308,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 if (ui.durationMs > 0) seekPreview = (startPos + (acc / size.width) * ui.durationMs).toLong().coerceIn(0, ui.durationMs) }
         }, contentAlignment = Alignment.BottomCenter) {
             val f = seekPreview?.let { if (ui.durationMs > 0) it.toFloat() / ui.durationMs else 0f } ?: ui.fraction
-            Waveform(wave, f, height = 22.dp, bar = 1.5.dp, gap = 1.dp, reflection = false, played = P.graphite, unplayedColor = P.hairline)
+            Waveform(wave, f, height = 22.dp, bar = 1.5.dp, gap = 1.dp, played = P.graphite, unplayed = P.hairline)
         }
     }
 }
@@ -276,13 +349,6 @@ private fun QueuePeek(ui: PlayerUi, peek: PeekState) {
         }
     }
 }
-
-/**
- * The + menu for the playing track, the same as any song's; in the full player with the sleep timer too.
- */
-@UnstableApi
-private fun trackOptions(a: Actions, t: Track, full: Boolean, go: () -> Unit = {}, sleep: (() -> Unit)? = null): List<Pair<String, () -> Unit>> =
-    songItems(a, t, info = true, here = listOfNotNull(sleep?.takeIf { full }?.let { "Sleep" to it }), go = { go(); a.nav.stack.clear() })
 
 /** ◇ for a stream that's already in the library, where the button would otherwise be a +. */
 @UnstableApi
@@ -332,6 +398,12 @@ private fun CtlButton(icon: ImageVector, label: String, size: Dp = 56.dp, iconSi
     Box(Modifier.size(size).tap(onClick), contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(iconSize), tint = tint) }
 }
 
+/** A word among the icons at the top. */
+@Composable
+private fun WordButton(word: String, tint: Color, onClick: () -> Unit) {
+    Box(Modifier.height(48.dp).tap(onClick).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) { Text(word, style = Type.action.copy(color = tint, fontSize = 17.sp), maxLines = 1) }
+}
+
 /** Now Playing: edge-to-edge art (or the queue), white controls on black, no circles. */
 @UnstableApi
 @Composable
@@ -339,8 +411,8 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     val onClose = { sheet.hide() }
     val a = LocalActions.current
     val haptic = LocalHapticFeedback.current
-    fun openArtist(t: Track) { sheet.hide(); a.nav.stack.clear(); a.openArtist(t) }
-    fun openAlbum(t: Track) { sheet.hide(); a.nav.stack.clear(); a.openAlbum(t) }
+    // To a page: Back from it comes here again.
+    fun leave(open: () -> Unit) { if (a.nav.leavePlaying(open)) sheet.hide() }
     val t = ui.track
     val wave = rememberWave(t)
     // What fills the space above the controls: the art, the queue or the lyrics.
@@ -370,12 +442,12 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
       CompositionLocalProvider(LocalGround provides P.ground) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                CtlButton(Icons.Sharp.KeyboardArrowDown, "Close", 48.dp, 30.dp, P.ink) { onClose() }
+                CtlButton(Glyph.Down, "Close", 48.dp, 30.dp, P.ink) { onClose() }
                 Spacer(Modifier.weight(1f))
-                if (about) CtlButton(Icons.Sharp.Info, "Description and chapters", 48.dp, 26.dp, if (view == "about") P.accent else P.ink) { view = if (view == "about") "art" else { wantLyrics = false; "about" } }
+                if (about) CtlButton(Glyph.Info, "Description and chapters", 48.dp, 26.dp, if (view == "about") P.accent else P.ink) { view = if (view == "about") "art" else { wantLyrics = false; "about" } }
                 // Grey while looking and when there are none; a tap then says which.
                 val grey = look.state == LyricsLookup.State.Loading || look.state == LyricsLookup.State.None
-                if (t != null) CtlButton(Icons.Sharp.Lyrics, "Lyrics", 48.dp, 26.dp, when { view == "lyrics" -> P.accent; grey -> P.off; else -> P.ink }) {
+                if (t != null) WordButton("Lyrics", when { view == "lyrics" -> P.accent; grey -> P.off; else -> P.ink }) {
                     when (look.state) {
                         LyricsLookup.State.Idle -> wantLyrics = true
                         LyricsLookup.State.Loading -> { wantLyrics = true; a.snack("Looking for the lyrics…") }
@@ -384,7 +456,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                         LyricsLookup.State.Found -> if (view == "lyrics") { view = "art"; wantLyrics = false } else { view = "lyrics"; wantLyrics = true }
                     }
                 }
-                CtlButton(if (view == "queue") Icons.Sharp.Image else Icons.AutoMirrored.Sharp.QueueMusic, if (view == "queue") "Show art" else "Queue", 48.dp, 26.dp,
+                CtlButton(if (view == "queue") Glyph.Picture else Glyph.Queue, if (view == "queue") "Show art" else "Queue", 48.dp, 26.dp,
                     if (view == "queue") P.accent else P.ink) { view = if (view == "queue") "art" else { wantLyrics = false; "queue" } }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -399,36 +471,36 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                 Spacer(Modifier.height(12.dp))
                 // Tap the title for the track and its album.
                 Text(t?.let { app.playa.data.Names.shown(it).second } ?: "", style = Type.nameBig, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.tap { t?.let { sheet.hide(); a.nav.stack.clear(); a.nav.push(Route.TrackInfo(it)) } })
+                    modifier = Modifier.tap { t?.let { leave { a.nav.push(Route.TrackInfo(it)) } } })
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         // Tap the artist for their tracks on the phone, the album for its page.
                         Text(t?.let { app.playa.data.Names.shown(it).first } ?: "", style = Type.name.copy(color = P.accent), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.tap { t?.let { openArtist(it) } })
+                            modifier = Modifier.tap { t?.let { leave { a.openArtist(it) } } })
                         Text(t?.album ?: if (t?.isOnline == true) "streaming" else "", style = Type.nameSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.tap { t?.let { openAlbum(it) } })
+                            modifier = Modifier.tap { t?.let { leave { a.openAlbum(it) } } })
                     }
                     if (t != null) {
                         // One + for everything: tap for the menu, or hold and slide to an option.
-                        PlusButton(modifier = Modifier.offset(x = 10.dp), items = trackOptions(a, t, full = true, go = { sheet.hide() }, sleep = if (sleepOn) ({ sleepAsk = true }) else null), starred = a.starred(t), sign = librarySign(a, t))
+                        PlusButton(modifier = Modifier.offset(x = 10.dp), menu = { songMenu(a, t, playing = true, sleep = if (sleepOn) ({ sleepAsk = true }) else null, go = { leave(it) }) }, starred = a.starred(t), sign = librarySign(a, t))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Waveform(wave, ui.fraction, height = 64.dp, onSeek = { f -> if (ui.durationMs > 0) ui.p.seekTo((f * ui.durationMs).toLong()) }, onScrub = { scrub = it })
+                SlidingWave(ui, wave, 64.dp) { scrub = it }
                 Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(fmtPos(scrub?.let { (it * ui.durationMs).toLong() } ?: ui.positionMs), style = Type.nameSmall)
                     Text(sleepLeft(), style = Type.nameSmall.copy(color = P.graphite), modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     Text(fmt(ui.durationMs), style = Type.nameSmall)
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    CtlButton(Icons.Sharp.Shuffle, "Shuffle", tint = if (ui.shuffle) P.ink else P.off) { ui.p.shuffleModeEnabled = !ui.shuffle }
-                    CtlButton(Icons.Sharp.SkipPrevious, "Previous", 64.dp, 40.dp) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.p.seekToPrevious() }
+                    CtlButton(Glyph.Shuffle, "Shuffle", tint = if (ui.shuffle) P.ink else P.off) { ui.p.shuffleModeEnabled = !ui.shuffle }
+                    CtlButton(Glyph.Previous, "Previous", 64.dp, 40.dp) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.p.seekToPrevious() }
                     Box(Modifier.size(80.dp).tap { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.toggle() }, contentAlignment = Alignment.Center) {
                         if (ui.buffering && t?.isOnline == true) PixelSpinner(Modifier.size(46.dp), P.ink)
-                        else Icon(if (ui.playing) Icons.Sharp.Pause else Icons.Sharp.PlayArrow, "Play or pause", Modifier.size(56.dp), tint = P.ink)
+                        else Icon(if (ui.playing) Glyph.Pause else Glyph.Play, "Play or pause", Modifier.size(56.dp), tint = P.ink)
                     }
-                    CtlButton(Icons.Sharp.SkipNext, "Next", 64.dp, 40.dp) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.p.seekToNext() }
-                    CtlButton(if (ui.repeat == Player.REPEAT_MODE_ONE) Icons.Sharp.RepeatOne else Icons.Sharp.Repeat, "Repeat",
+                    CtlButton(Glyph.Skip, "Next", 64.dp, 40.dp) { haptic.performHapticFeedback(HapticFeedbackType.ContextClick); ui.p.seekToNext() }
+                    CtlButton(if (ui.repeat == Player.REPEAT_MODE_ONE) Glyph.RepeatOne else Glyph.Repeat, "Repeat",
                         tint = if (ui.repeat == Player.REPEAT_MODE_OFF) P.off else P.ink) { ui.cycleRepeat() }
                 }
             }
@@ -601,7 +673,11 @@ private fun QueueList(ui: PlayerUi) {
 }
 
 
-/** The cover in Now Playing: drag it sideways for the next or previous song. */
+/**
+ * The cover in Now Playing: drag it sideways for the next or previous song. Down closes Now Playing
+ * (the root sees to that), and wins unless the finger clearly goes sideways: a thumb's swipe down
+ * starts with a little of both.
+ */
 @UnstableApi
 @Composable
 private fun SwipeCover(ui: PlayerUi) {
@@ -611,17 +687,37 @@ private fun SwipeCover(ui: PlayerUi) {
     val far = with(LocalDensity.current) { 90.dp.toPx() }
     Artwork(ui.track?.artUri, null, Modifier.fillMaxWidth().aspectRatio(1f).offset { IntOffset(shift.value.roundToInt(), 0) }
         .pointerInput(Unit) {
-            var ticked = false
             fun home() { scope.launch { shift.animateTo(0f, Motion.standard(220)) } }
-            detectHorizontalDragGestures(
-                onDragStart = { ticked = false },
-                onDragEnd = { if (shift.value < -far) ui.p.seekToNextMediaItem() else if (shift.value > far) ui.p.seekToPreviousMediaItem(); home() },
-                onDragCancel = { home() },
-            ) { c, d ->
-                c.consume()
-                val to = shift.value + d
-                if (!ticked && kotlin.math.abs(to) > far) { ticked = true; haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
-                scope.launch { shift.snapTo(to) }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val slop = viewConfiguration.touchSlop
+                var off = 0f
+                // Undecided: nothing is taken, so the swipe down behind this can have it.
+                while (true) {
+                    val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                    if (c.isConsumed || !c.pressed) return@awaitEachGesture
+                    val d = c.position - down.position
+                    when (swipeOf(d.x, d.y, slop)) { true -> { c.consume(); off = d.x; break }; false -> return@awaitEachGesture; null -> {} }
+                }
+                var ticked = false
+                var lifted = false
+                while (true) {
+                    val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    val to = c.position.x - down.position.x - off
+                    c.consume()
+                    if (!c.pressed) { lifted = true; break }
+                    if (!ticked && kotlin.math.abs(to) > far) { ticked = true; haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
+                    scope.launch { shift.snapTo(to) }
+                }
+                if (lifted) { if (shift.value < -far) ui.p.seekToNextMediaItem() else if (shift.value > far) ui.p.seekToPreviousMediaItem() }
+                home()
             }
         })
+}
+
+/** Whether a swipe that has gone [dx], [dy] is sideways (true) or up or down (false); null while it's too short to say. */
+fun swipeOf(dx: Float, dy: Float, slop: Float): Boolean? {
+    val x = kotlin.math.abs(dx); val y = kotlin.math.abs(dy)
+    // Past the slop downwards the swipe behind has begun: it isn't taken back from it.
+    return when { y > slop -> false; x > slop * 1.5f && x > y * 1.5f -> true; else -> null }
 }

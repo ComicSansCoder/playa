@@ -185,7 +185,6 @@ fun SharedPage(id: Long, ui: PlayerUi) {
     val tracks by remember(id) { a.dao.sharedTracks(id) }.collectAsStateWithLifecycle(emptyList())
     val busy by a.app.shared.busy.collectAsStateWithLifecycle()
     val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
-    val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
     var sort by rememberSaveable(id) { mutableStateOf("Custom") }
     var down by rememberSaveable(id) { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
@@ -225,10 +224,9 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                 SortButton(sort, down, SYNC_TRACK_SORTS, onSort = { sort = it; down = false }) { down = !down }
                 Spacer(Modifier.weight(1f))
                 ShuffleButton(shown) { a.app.scope.launch { a.dao.playedShared(id) } }
-                val autoDl = "sh:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
-                MoreButton(listItems(a, "sh:$id", l.name, shown, "sh:$id" in pinned, autoDl,
-                    more = listOfNotNull("Link" to { a.copyLink(l.name, l.url) }, ("Check" to { check(true) }).takeIf { !checking }),
-                    last = listOf("Remove" to { removing = true })), tint = P.graphite)
+                val art: @Composable (Modifier) -> Unit = { SharedArt(l, it) }
+                ContextDots({ listMenu(a, "sh:$id", l.name, SharedSync.serviceName(l.service), shown, first = listOf("Remove" to { removing = true }),
+                    last = listOfNotNull(("Check" to { check(true) }).takeIf { !checking }), link = l.url, art = art) })
             }
             val site = SharedSync.serviceName(l.service)
             l.error?.takeIf { !checking }?.let { Empty(it, "Retry") { check(true) } }

@@ -8,9 +8,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.sharp.Close
-import androidx.compose.material.icons.sharp.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -176,7 +173,7 @@ fun SearchScreen(ui: PlayerUi) {
             (have.values.sortedWith(compareBy({ it.lowercase() != q }, { !it.lowercase().startsWith(q) }, { it.length })) + found)
                 .distinctBy { it.lowercase() }.take(if (online) 3 else 5).map { n ->
                     val k = n.lowercase()
-                    ArtistHit(n, lib.albums.count { mainArtist(it.artist).lowercase() == k }, songs.count { mainArtist(it.artist).lowercase() == k })
+                    ArtistHit(n, lib.albums.count { mainArtist(it.artist).lowercase() == k }, songsOnce(songs.filter { mainArtist(it.artist).lowercase() == k }).size)
                 }
         }
     }
@@ -245,7 +242,7 @@ sealed interface AlbumHit {
     val key: String; val name: String; val artist: String; val count: Int; val art: Any?
     data class Local(val album: app.playa.data.Album) : AlbumHit {
         override val key get() = "al:${album.id}"; override val name get() = album.name; override val artist get() = album.artist
-        override val count get() = album.tracks.size; override val art: Any? get() = album.artUri
+        override val count by lazy { oneOfEach(album.tracks, emptySet()).size }; override val art: Any? get() = album.artUri
     }
     data class Online(val album: app.playa.online.OnlineAlbum) : AlbumHit {
         override val key get() = "ol:${album.url}"; override val name get() = album.name; override val artist get() = album.artist
@@ -302,7 +299,7 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
                     Text(h.name, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     val n = listOfNotNull(
                         when (h.albums) { 0 -> null; 1 -> "1 album"; else -> "${h.albums} albums" },
-                        when (h.tracks) { 0 -> null; 1 -> "1 track"; else -> "${h.tracks} tracks" })
+                        h.tracks.takeIf { it > 0 }?.let(::songs))
                     Text((if (n.isEmpty()) "not in your library" else n.joinToString(" · ")) + "  ›", style = Type.meta, modifier = Modifier.padding(start = 10.dp))
                 }
             }
@@ -332,7 +329,7 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
                 }
             }
             if (open == al.key) {
-                val list = when (al) { is AlbumHit.Local -> al.album.tracks; is AlbumHit.Online -> loaded[al.key].orEmpty() }
+                val list = when (al) { is AlbumHit.Local -> oneOfEach(al.album.tracks, a.stars); is AlbumHit.Online -> loaded[al.key].orEmpty() }
                 itemsIndexed(list, key = { i, t -> "${al.key}:$i:${t.key}" }) { i, t ->
                     // An album's tracks play as the album from the one tapped.
                     Box {
@@ -355,9 +352,9 @@ private fun History(items: List<String>, onPick: (String) -> Unit, onForget: (St
         item { Text("RECENT", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(start = 18.dp, top = 12.dp, bottom = 4.dp)) }
         items(items.distinct(), key = { it }) { q ->
             Row(Modifier.fillMaxWidth().tap { onPick(q) }.padding(start = EDGE, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Sharp.History, null, Modifier.size(18.dp), tint = P.graphite)
+                Icon(Glyph.History, null, Modifier.size(18.dp), tint = P.graphite)
                 Text(q, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp))
-                Box(Modifier.size(44.dp).tap { onForget(q) }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.Close, "Forget $q", Modifier.size(16.dp), tint = P.graphite) }
+                Box(Modifier.size(44.dp).tap { onForget(q) }, contentAlignment = Alignment.Center) { Icon(Glyph.Close, "Forget $q", Modifier.size(16.dp), tint = P.graphite) }
             }
         }
     }
@@ -375,7 +372,7 @@ private fun SearchBox(value: String, onChange: (String) -> Unit, hint: String, m
             Row(Modifier.padding(vertical = 4.dp).fillMaxWidth().heightIn(min = CONTROL).border(1.dp, P.graphite).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TypedText(value, hint, inner) }
                 if (value.isNotEmpty()) Box(Modifier.size(38.dp).tap { onChange("") }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Sharp.Close, "Clear", Modifier.size(18.dp), tint = P.graphite)
+                    Icon(Glyph.Close, "Clear", Modifier.size(18.dp), tint = P.graphite)
                 }
             }
         },

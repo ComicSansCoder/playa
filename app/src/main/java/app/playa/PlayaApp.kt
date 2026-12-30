@@ -224,7 +224,6 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
             artists.warm((library.library.value.albums.map { it.artist } + songs.value.map { it.artist.replace(topic, "").trim() })
                 .filter { it.length > 1 && !it.equals("Unknown artist", true) }.distinctBy { it.lowercase() })
         }
-        autoDownloads()
         cache.start()
         scope.launch { autoplay }
         if (BuildConfig.DEBUG) { debugAutoBrowse(); debugStalls() }
@@ -237,31 +236,6 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         lyrics = app.playa.lyrics.LyricsFinder(this, tagWriter)
         // Stream waveforms cost a download each: with Wi-Fi only on, only on Wi-Fi.
         waveforms = app.playa.playback.Waveforms(this, cache::open) { settings.streamWaveforms.value && (!settings.wifiOnly.value || network.unmetered.value) }
-    }
-
-    /**
-     * Playlists set to "Download new tracks": every stream in them that isn't on the phone yet is
-     * downloaded with Playa (Wi-Fi only if that's set), once; a download that failed isn't retried
-     * by itself. Seeker can't be driven this way: it only takes one search at a time, by hand.
-     */
-    private fun autoDownloads() {
-        val dao = db.dao()
-        kotlinx.coroutines.flow.combine(settings.autoDownload, settings.offlineOnly, library.library) { keys, off, _ -> if (off) emptySet() else keys }
-            .flatMapLatestCompat { keys ->
-                val flows = keys.mapNotNull { k ->
-                    when {
-                        k.startsWith("pl:") -> k.removePrefix("pl:").toLongOrNull()?.let { dao.playlistTracks(it) }
-                        k.startsWith("sh:") -> k.removePrefix("sh:").toLongOrNull()?.let { dao.sharedTracks(it) }
-                        else -> null
-                    }
-                }
-                if (flows.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyList()) else kotlinx.coroutines.flow.combine(flows) { it.toList().flatten() }
-            }
-            .onEach { tracks ->
-                val tried = downloads.list.value.map { it.track.key }.toSet()
-                val want = tracks.filter { it.isOnline && library.owned(it) == null && it.key !in tried }.distinctBy { it.key }
-                if (want.isNotEmpty()) downloads.add(want)
-            }.launchIn(scope)
     }
 
     /** Debug builds only: whenever the main thread is held up for over 150 ms, logs for how long and by what (tag PlayaStall). */
@@ -356,7 +330,6 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun <T, R> kotlinx.coroutines.flow.Flow<T>.flatMapLatestCompat(f: (T) -> kotlinx.coroutines.flow.Flow<R>) = flatMapLatest(f)
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)

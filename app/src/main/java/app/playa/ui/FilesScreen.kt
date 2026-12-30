@@ -9,10 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.sharp.Folder
-import androidx.compose.material.icons.sharp.InsertDriveFile
-import androidx.compose.material.icons.sharp.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -185,7 +181,7 @@ fun FilesScreen() {
                         // The chosen folders themselves can't be renamed or moved, only what's inside.
                         onHold = { if (here != null) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); if (sel) selected.remove(d) else selected.add(d) } },
                     ).padding(horizontal = EDGE, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(when { sel -> Icons.Sharp.Folder.takeIf { d.dir } ?: Icons.Sharp.MusicNote; d.dir -> Icons.Sharp.Folder; d.audio -> Icons.Sharp.MusicNote; else -> Icons.Sharp.InsertDriveFile },
+                    Icon(when { sel -> Glyph.Folder.takeIf { d.dir } ?: Glyph.Note; d.dir -> Glyph.Folder; d.audio -> Glyph.Note; else -> Glyph.File },
                         null, Modifier.size(22.dp), tint = when { sel -> P.accent; d.dir -> P.ink; d.audio -> P.graphite; else -> P.hairline })
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(d.name, style = Type.name.copy(color = if (d.dir || d.audio) P.ink else P.graphite), maxLines = 2, overflow = TextOverflow.Ellipsis)

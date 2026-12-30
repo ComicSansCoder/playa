@@ -15,6 +15,8 @@ sealed interface Route {
     /** A shared playlist (mirrored from Spotify, Apple Music or YouTube). */
     data class SharedPage(val id: Long) : Route
     data object BulkTag : Route
+    /** An album, EP or single that isn't in the library. */
+    data class ReleasePage(val release: app.playa.discover.Release) : Route
     /** "New from your artists". */
     data object Releases : Route
     data class Tagger(val tracks: List<Track>) : Route
@@ -28,8 +30,24 @@ sealed interface Route {
 class Nav {
     val stack = mutableStateListOf<Route>()
     val top get() = stack.lastOrNull()
-    fun push(r: Route) { stack += r }
-    fun pop() = stack.removeLastOrNull() != null
+    /** Another page on top; the one that's there already stays as it is. */
+    fun push(r: Route) { if (top != r) stack += r; pushed = true }
+    fun pop(): Boolean {
+        val r = stack.removeLastOrNull() ?: return false
+        if (r === fromPlaying) { fromPlaying = null; backToPlaying() }
+        return true
+    }
+    private var pushed = false
+    /** The page opened from Now Playing: Back from it leads there. */
+    private var fromPlaying: Route? = null
+    /** Shows Now Playing; set by the root. */
+    var backToPlaying: () -> Unit = {}
+    /** Runs [open] for a tap in Now Playing. True if it led to a page (it may only have had something to say). */
+    fun leavePlaying(open: () -> Unit): Boolean {
+        pushed = false; open()
+        if (pushed) fromPlaying = top
+        return pushed
+    }
     val searching get() = Route.Search in stack
     /** Opens search on top of whatever is showing, or closes it (and anything opened from it). */
     fun toggleSearch() {
@@ -62,6 +80,7 @@ fun pageKey(k: Any): String = when (k) {
     is Route.TrackInfo -> "track:${k.track.key.take(300)}"
     is Route.AutoPlaylist -> "auto:${k.kind.take(300)}"
     is Route.ArtistPage -> "artist:${k.name.take(300)}"
+    is Route.ReleasePage -> "release:${k.release.id.take(300)}"
     else -> k.toString()
 }
 
@@ -76,6 +95,7 @@ object RouteText {
             is Route.AutoPlaylist -> a.put(JSONObject().put("t", "auto").put("s", r.kind.take(1000)))
             is Route.TrackInfo -> r.track.let { t -> a.put(JSONObject().put("t", "track").put("k", t.key).put("u", t.uri).put("n", t.title.take(1000)).put("a", t.artist.take(1000))
                 .put("al", t.album?.take(1000)).put("d", t.durationMs).put("art", t.artUri).put("f", t.folder).put("aid", t.albumId).put("y", t.year).put("no", t.trackNo).put("dn", t.discNo)) }
+            is Route.ReleasePage -> r.release.let { x -> a.put(JSONObject().put("t", "release").put("id", x.id).put("n", x.title.take(1000)).put("a", x.artist.take(1000)).put("ty", x.type).put("d", x.date).put("u", x.url).put("art", x.art)) }
             Route.Releases -> a.put(JSONObject().put("t", "releases"))
             Route.BulkTag -> a.put(JSONObject().put("t", "bulk"))
             is Route.Tagger, Route.Search -> {}
@@ -94,6 +114,8 @@ object RouteText {
                 "auto" -> Route.AutoPlaylist(o.getString("s"))
                 "track" -> { fun s(k: String) = o.optString(k).ifEmpty { null }
                     Route.TrackInfo(Track(o.getString("k"), o.getString("u"), o.getString("n"), o.getString("a"), s("al"), o.optLong("d"), s("art"), s("f"), o.optLong("aid"), o.optInt("y"), 0, o.optInt("no"), o.optInt("dn"))) }
+                "release" -> { fun s(k: String) = o.optString(k).ifEmpty { null }
+                    Route.ReleasePage(app.playa.discover.Release(o.getString("id"), o.getString("n"), o.getString("a"), o.optString("ty"), o.optString("d"), s("u"), s("art"))) }
                 "releases" -> Route.Releases
                 "bulk" -> Route.BulkTag
                 else -> null

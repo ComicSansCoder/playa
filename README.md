@@ -60,7 +60,9 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   PLAYLISTS and SYNC tabs (tap a list to open it, ▶ to play it).
 - **Lists**: tap a song to play the list from there; shuffle is the icon beside ⋮. Everything else,
   Edit included, is under ⋮. Search opened from a list looks in it first.
-- **Now Playing**: swipe the cover for the next or previous song.
+- **Getting around**: swipe back for the page before; the house at the top left goes straight home.
+- **Now Playing**: swipe the cover for the next or previous song, or down to close. The waveform slides past
+  a line in its middle: drag it to seek, or tap a place to go there.
 - **Order**: the library sorts A–Z, by release year, or by the artists you played last.
 - **Quick settings** (the gear left of search; hold it for all of Settings): offline, night mode, streams in
   the library, and Import, Equaliser and Sleep timer. Night mode draws everything in the warm
@@ -84,16 +86,21 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
 - **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then in Playa
   the gear → Import → NewPipe, and pick the zip. Bookmarked remote playlists are fetched too (when online).
 - **Downloads** go to `Music/Playa`, M4A where available so they can be tagged.
-- **Artist pages**: tap an artist's name, or an artist in search. What you have by them, then the
-  rest of their releases with covers, to stream or download, then similar artists. Releases come
+- **Artist pages**: tap an artist's name, or an artist in search. What you play most, your albums and other
+  songs, then the albums, EPs and singles you don't have (tap one for its songs; nothing plays until
+  you ask), then similar artists. Releases come
   from ListenBrainz and MusicBrainz, covers from the Cover Art Archive. On Wi-Fi the artists in
   your library are looked up ahead of time, once a week, by name or MusicBrainz id.
 - **Adding streams**: + → + Library opens your playlists; put it in an online one, or download
   it with Playa or Seeker from there. A stream that's already in the library shows ◇ instead of +.
 - **Track info**: tap the title in Now Playing: the file's format and size (or the stream's site),
-  when you heard it, when it first came out, its genres, and its album's tracklist with ◆ on what you have.
-- **To stream**: on a downloaded song (+ in Now Playing, or ⋮ after selecting): Playa finds
-  the same recording on YouTube Music, shows it, and on Replace deletes the file and keeps the stream
+  when you heard it, and its album. For a file that all comes from the file itself; MusicBrainz is asked only
+  on *More*, and for streams. An album with songs missing shows them pale, in their places, to download.
+- **One menu**: + in Now Playing and on the playing bar, ⋮ on lists and albums. Along the bottom, always the
+  same four: next, queue, download and star. Touch anywhere else to close it.
+- **Downloaded**: when all of a song, album or playlist is on the phone its download icon is a tick. Add a
+  stream to that playlist and the icon is back, for that song alone. Tapping the tick turns files into streams: Playa finds
+  the same recording online, shows it, and on Replace deletes the file and keeps the stream
   in its place in playlists, stars and history.
 - **Star any song**, in search results too: a stream needn't be in a playlist first. It shows in Starred tracks.
 - **Star an artist**: ☆ on their page. Starred artists lead the ★ view on Home, and autoplay leans to them.

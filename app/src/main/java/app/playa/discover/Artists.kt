@@ -123,10 +123,12 @@ class Artists(ctx: Context, private val scope: CoroutineScope, private val mb: M
                 listOfNotNull(
                     if (!all) null else async {
                         val i = orNull { fromListenBrainz(id, name) }
-                        val sim = i?.similar?.ifEmpty { null } ?: orNull { similar(id) }.orEmpty()
-                        add(true) { n -> placed = true; n.copy(discography = merge(i?.discography.orEmpty(), merge(n.discography, listed)), similar = sim.ifEmpty { n.similar }) }
+                        add(true) { n -> placed = true; n.copy(discography = merge(i?.discography.orEmpty(), merge(n.discography, listed))) }
                         i != null
                     },
+                    // Who's heard by the same people. ListenBrainz's page has a list too, but that one puts the
+                    // musicians on their records first (Daft Punk's bass player, before Justice).
+                    async { if (!all && now.similar.isNotEmpty()) true else { val s = orNull { similar(id) }; if (s != null) add(false) { n -> n.copy(similar = s) }; s != null } },
                     async { val more = orNull { discography(id, name) }
                         add(all) { n -> listed = more.orEmpty(); n.copy(discography = merge(n.discography, if (placed) listed else listed.map { it.copy(art = null) })) }
                         more != null },
@@ -148,7 +150,7 @@ class Artists(ctx: Context, private val scope: CoroutineScope, private val mb: M
 
     private fun people(name: String, l: List<Link>) = l.distinctBy { it.name.lowercase() }.filterNot { it.name.equals(name, true) }
 
-    /** Releases with covers, and similar artists, in one answer. */
+    /** Releases with covers, in one answer. */
     private suspend fun fromListenBrainz(id: String, name: String): ArtistInfo {
         val req = okhttp3.Request.Builder().url("https://listenbrainz.org/artist/$id/").header("User-Agent", "Playa/1.4")
             .post(ByteArray(0).toRequestBody()).build()
@@ -291,7 +293,7 @@ class Artists(ctx: Context, private val scope: CoroutineScope, private val mb: M
     }
 
     private fun save(name: String, i: ArtistInfo) = runCatching {
-        val o = JSONObject().put("mbid", i.mbid ?: "").put("at", i.at).put("full", i.full).put("v", 2)
+        val o = JSONObject().put("mbid", i.mbid ?: "").put("at", i.at).put("full", i.full).put("v", 3)
             .put("disc", JSONArray(i.discography.map { JSONObject().put("id", it.id).put("t", it.title).put("a", it.artist).put("ty", it.type).put("d", it.date).put("u", it.url ?: "").put("ar", it.art ?: "") }))
             .put("sim", JSONArray(i.similar))
             .put("app", JSONArray(i.appearsWith.map { JSONObject().put("n", it.name).put("w", it.why) }))
@@ -303,29 +305,42 @@ class Artists(ctx: Context, private val scope: CoroutineScope, private val mb: M
         val d = o.getJSONArray("disc"); val s = o.getJSONArray("sim"); val ap = o.getJSONArray("app")
         ArtistInfo(o.optString("mbid").ifEmpty { null },
             (0 until d.length()).map { d.getJSONObject(it).let { r -> Release(r.getString("id"), r.getString("t"), r.getString("a"), r.getString("ty"), r.getString("d"), r.optString("u").ifEmpty { null }, r.optString("ar").ifEmpty { null }) } },
-            (0 until s.length()).map { s.getString(it) },
+            if (o.optInt("v") < 3) emptyList() else (0 until s.length()).map { s.getString(it) },
             (0 until ap.length()).map { ap.getJSONObject(it).let { l -> Link(l.getString("n"), l.getString("w")) } },
             full = o.optBoolean("full"),
-            // Kept before covers were: shown, but looked up again.
-            at = if (o.optInt("v") < 2) 0 else o.getLong("at"))
+            // Kept by an older Playa: shown, but looked up again.
+            at = if (o.optInt("v") < 3) 0 else o.getLong("at"))
     }.getOrNull()
 
-    /**
-     * The release's tracks to stream: the same album found on YouTube Music. Blocking.
-     */
-    fun tracksOnline(r: Release): List<Track> {
-        val url = r.url ?: Online.searchAlbums("${r.artist} ${r.title}", Source.YT_MUSIC)
-            .filter { MusicBrainz.similarity(it.name, r.title) >= 0.7 }
-            .maxByOrNull { MusicBrainz.similarity(it.name, r.title) + MusicBrainz.similarity(it.artist, r.artist) }?.url
-            ?: throw IllegalStateException("Couldn't find \"${r.title}\" on YouTube Music")
-        return Online.playlist(url, 200).tracks.map { it.copy(album = r.title) }
+    private val lists = ConcurrentHashMap<String, List<Track>>()
+    /** [r]'s songs, to stream or download: the same album found on YouTube Music. Kept for the session. Throws [IllegalStateException] if it isn't there. */
+    suspend fun tracks(r: Release): List<Track> = lists[r.id] ?: withContext(Dispatchers.IO) { tracksOnline(r) }.also { if (it.isNotEmpty()) lists[r.id] = it }
+
+    /** Its songs by name only, from MusicBrainz, for one YouTube Music doesn't have. */
+    suspend fun songNames(r: Release): List<app.playa.tagger.ReleaseTrack> {
+        if (r.id.startsWith("yt:")) return emptyList()
+        val rel = mb.json("release?release-group=${r.id}&limit=1&fmt=json").optJSONArray("releases")?.optJSONObject(0)?.optString("id") ?: return emptyList()
+        return mb.releaseTracks(rel)
+    }
+
+    /** Blocking. */
+    private fun tracksOnline(r: Release): List<Track> {
+        val url = r.url ?: pick(r, Online.searchAlbums("${r.artist} ${r.title}", Source.YT_MUSIC).map { Release(it.url, it.name, it.artist, "", "", it.url) })?.url
+            ?: throw IllegalStateException("YouTube Music doesn't have \"${r.title}\"")
+        return Online.playlist(url, 200).tracks.mapIndexed { i, t -> t.copy(album = r.title, trackNo = i + 1, year = r.year) }.ifEmpty { throw IllegalStateException("\"${r.title}\" is empty on YouTube Music") }
     }
 
     companion object {
+        /** Which of [found] is [r]: its name, by its artist. Another artist's only if the name is the same to the letter (the artist may be written in another script). */
+        fun pick(r: Release, found: List<Release>): Release? {
+            fun name(x: Release) = MusicBrainz.similarity(x.title, r.title)
+            fun by(x: Release) = MusicBrainz.similarity(x.artist, r.artist)
+            return found.filter { name(it) >= 0.7 && (by(it) >= 0.5 || name(it) >= 0.98 && !app.playa.data.Script.comparable(it.artist, r.artist)) }.maxByOrNull { name(it) + by(it) }
+        }
         private const val WEEK = 7L * 24 * 3600_000
         val KEPT = setOf("Album", "EP", "Single")
 
-        /** ListenBrainz's answer for an artist: releases (albums, EPs and singles only) with covers, and similar artists. */
+        /** ListenBrainz's answer for an artist: releases (albums, EPs and singles only) with covers. */
         fun parsePage(o: JSONObject, id: String, name: String): ArtistInfo {
             val g = o.optJSONArray("releaseGroups") ?: JSONArray()
             val disc = (0 until g.length()).mapNotNull { g.optJSONObject(it) }.filter { it.optString("type") in KEPT && (it.optJSONArray("secondary_types")?.length() ?: 0) == 0 }
@@ -334,8 +349,7 @@ class Artists(ctx: Context, private val scope: CoroutineScope, private val mb: M
                     Release(r.getString("mbid"), r.optString("name"), name, r.optString("type"), r.optString("date").takeIf { it != "null" }.orEmpty(),
                         art = if (pic > 0 && rel.length == 36) "https://archive.org/download/mbid-$rel/mbid-$rel-${pic}_thumb250.jpg" else null)
                 }.distinctBy { it.id }.sortedByDescending { it.date }
-            val s = o.optJSONObject("similarArtists")?.optJSONArray("artists") ?: JSONArray()
-            return ArtistInfo(id, disc, (0 until s.length()).mapNotNull { s.optJSONObject(it)?.optString("name")?.ifBlank { null } }.take(20), emptyList(), full = false)
+            return ArtistInfo(id, disc, emptyList(), emptyList(), full = false)
         }
 
         /** Both lists' releases, newest first; where both have one, [known]'s cover is kept. */

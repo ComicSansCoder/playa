@@ -33,7 +33,8 @@ fun AboutView(t: Track, ui: PlayerUi) {
     var about by remember(t.key) { mutableStateOf<About?>(null) }
     var failed by remember(t.key) { mutableStateOf<String?>(null) }
     val length = maxOf(t.durationMs, ui.durationMs)
-    LaunchedEffect(t.key, offline) {
+    var tries by remember(t.key) { mutableIntStateOf(0) }
+    LaunchedEffect(t.key, offline, tries) {
         if (about != null || offline) return@LaunchedEffect
         failed = null
         try { about = withContext(Dispatchers.IO) { About.of(t.uri, length) } }
@@ -42,9 +43,9 @@ fun AboutView(t: Track, ui: PlayerUi) {
     }
     fun go(ms: Long) { ui.p.seekTo(ms); if (!ui.playing) ui.p.play() }
     val x = about
-    if (x == null) return Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
-        if (offline) Text("The description needs a connection; Offline only is on.", style = Type.deck)
-        else failed?.let { Text(it, style = Type.deck) } ?: Loading("Reading the description")
+    if (x == null) return Box(Modifier.fillMaxSize().padding(EDGE), contentAlignment = Alignment.Center) {
+        if (offline) Empty("The description needs a connection, and Playa is in offline mode.", "Online") { a.goOnline() }
+        else failed?.let { Empty(it, "Retry") { failed = null; tries++ } } ?: Loading("Reading the description")
     }
     val current by remember(x) { derivedStateOf { x.chapters.indexOfLast { it.ms <= ui.positionMs + 250 } } }
     val link = TextLinkStyles(SpanStyle(color = P.accent))
@@ -56,7 +57,7 @@ fun AboutView(t: Track, ui: PlayerUi) {
     }
     // Opens at the chapter that's playing.
     val list = remember(x) { LazyListState(if (current > 2) current else 0) }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = EDGE, vertical = 12.dp)) {
         if (x.chapters.isNotEmpty()) item { Text("CHAPTERS", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(vertical = 6.dp)) }
         itemsIndexed(x.chapters) { i, c ->
             Row(Modifier.fillMaxWidth().tap { go(c.ms) }.padding(vertical = 8.dp)) {
@@ -65,7 +66,7 @@ fun AboutView(t: Track, ui: PlayerUi) {
             }
         }
         item {
-            if (x.chapters.isNotEmpty()) Text("DESCRIPTION", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
+            if (x.chapters.isNotEmpty()) Text("DESCRIPTION", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = EDGE, bottom = 6.dp))
             if (x.text.isEmpty()) Text("This video has no description.", style = Type.deck) else Text(text, style = Type.body)
         }
     }

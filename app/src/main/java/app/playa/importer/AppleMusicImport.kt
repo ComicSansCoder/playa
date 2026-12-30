@@ -33,7 +33,7 @@ class AppleMusicImport(private val dao: MusicDao, private val library: LocalLibr
     data class Page(val name: String, val songs: List<Song>, val art: String? = null, val trackCount: Int = 0)
 
     suspend fun import(link: String, name0: String, progress: (Int, Int) -> Unit): ImportResult = coroutineScope {
-        if (NetGate.offline) error("Offline only is on; the playlist page can't be read")
+        NetGate.check()
         val page = withContext(Dispatchers.IO) { fetch(link) }
         if (page.songs.isEmpty()) error("That page lists no songs. Is the playlist shared publicly?")
         val done = AtomicInteger()

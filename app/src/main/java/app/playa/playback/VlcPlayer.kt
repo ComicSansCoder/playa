@@ -102,7 +102,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
                     return@setEventListener
                 }
                 VlcMediaPlayer.Event.EndReached -> { Handler(Looper.getMainLooper()).post { if (player === mp) { if (!(cutShort() && again("the stream stopped at ${heardMs / 1000}s"))) onEnded() } }; return@setEventListener }
-                VlcMediaPlayer.Event.EncounteredError -> { Handler(Looper.getMainLooper()).post { if (player === mp && !again("libVLC error")) fail(IllegalStateException("libVLC couldn't play this track")) }; return@setEventListener }
+                VlcMediaPlayer.Event.EncounteredError -> { Handler(Looper.getMainLooper()).post { if (player === mp && !again("libVLC error")) fail(IllegalStateException("This song couldn't be played: the file may be damaged, or the stream has ended.")) }; return@setEventListener }
                 else -> return@setEventListener
             }
             invalidateState()
@@ -255,8 +255,8 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     private fun openLocal(uri: String): ParcelFileDescriptor {
         val u = Uri.parse(uri)
-        if (!allowLocal(u)) error("This file isn't in a folder Playa was given")
-        return ctx.contentResolver.openFileDescriptor(u, "r") ?: error("File not found")
+        if (!allowLocal(u)) error("This file is in a folder Playa can't open. Add the folder in Settings.")
+        return ctx.contentResolver.openFileDescriptor(u, "r") ?: error("This file isn't there any more: moved or deleted.")
     }
 
     /** The stream address a site gave us, if it's plain http(s); libVLC could otherwise open smb://, file:// and more. */

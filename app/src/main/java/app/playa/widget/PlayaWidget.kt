@@ -1,5 +1,7 @@
 package app.playa.widget
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -35,13 +37,24 @@ import kotlinx.coroutines.withContext
 class PlayaWidget : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
         val app = PlayaApp.get(ctx)
-        render(ctx, app.player.currentTrack, app.player.playWhenReady, null)
+        shown = null   // a new one on the screen has nothing drawn yet
         refresh(ctx, app.player)
     }
 
+    override fun onReceive(ctx: Context, i: Intent) {
+        super.onReceive(ctx, i)
+        if (i.action != PRESS) return
+        val done = goAsync()
+        PlayaApp.get(ctx).scope.launch { try { press(ctx.applicationContext, i.getIntExtra(PRESS, 0)) } finally { done?.finish() } }
+    }
+
     companion object {
-        private var lastKey: String? = null
-        private var lastArt: Bitmap? = null
+        /** What's on the widget now: an update that would change nothing isn't sent, since each one flickers. */
+        private data class Shown(val key: String?, val title: String?, val artist: String?, val playing: Boolean, val art: Bitmap?)
+        private var shown: Shown? = null
+        /** The last cover, and the song it's of. */
+        private var art: Pair<String, Bitmap?>? = null
+        private var job: kotlinx.coroutines.Job? = null
 
         /** Keeps the widget in step with the player. Called once, when the player is created. */
         fun follow(app: PlayaApp, p: VlcPlayer) {
@@ -53,16 +66,24 @@ class PlayaWidget : AppWidgetProvider() {
             })
         }
 
+        /**
+         * Draws what's playing. Title and cover change together, once the cover is read: never a stand-in
+         * for a moment, nor the last song's cover beside this one's name. A slow cover (a stream's, on a
+         * bad connection) is waited for two seconds, then follows by itself.
+         */
         fun refresh(ctx: Context, p: VlcPlayer) {
             val app = PlayaApp.get(ctx)
             val t = p.currentTrack
-            val playing = p.playWhenReady
-            if (t?.key == lastKey) return render(ctx, t, playing, lastArt)
-            render(ctx, t, playing, null)
-            app.scope.launch {
-                val art = t?.let { runCatching { artFor(ctx, it) }.getOrNull() }
-                lastKey = t?.key; lastArt = art
-                render(ctx, p.currentTrack, p.playWhenReady, art)
+            job?.cancel()
+            val have = art?.takeIf { it.first == t?.key }
+            if (t == null || have != null) return render(ctx, t, p.playWhenReady, have?.second)
+            job = app.scope.launch {
+                val loading = app.scope.async { runCatching { artFor(ctx, t) }.getOrNull() }
+                val quick = withTimeoutOrNull(2_000) { loading.await().let { Pair(t.key, it) } }
+                if (quick == null) render(ctx, t, p.playWhenReady, null)
+                val got = quick ?: Pair(t.key, loading.await())
+                art = got
+                render(ctx, t, p.playWhenReady, got.second)
             }
         }
 
@@ -79,24 +100,49 @@ class PlayaWidget : AppWidgetProvider() {
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, PlayaWidget::class.java))
             if (ids.isEmpty()) return
+            // Named as in the app: "Daft Punk", "Veridis Quo", not an upload's whole title.
+            val (artist, title) = t?.let { app.playa.data.Names.shown(it) } ?: (null to null)
+            val now = Shown(t?.key, title, artist, playing, art)
+            if (now == shown) return
+            shown = now
             val v = RemoteViews(ctx.packageName, R.layout.widget)
-            v.setTextViewText(R.id.w_title, t?.title ?: "Playa")
-            v.setTextViewText(R.id.w_artist, t?.artist ?: "Nothing playing")
+            v.setTextViewText(R.id.w_title, title ?: "Playa")
+            v.setTextViewText(R.id.w_artist, artist ?: "Tap to choose something to play")
             if (art != null) v.setImageViewBitmap(R.id.w_art, art) else v.setImageViewResource(R.id.w_art, R.drawable.ic_clef)
             v.setImageViewResource(R.id.w_play, if (playing) R.drawable.w_pause else R.drawable.w_play)
             v.setOnClickPendingIntent(R.id.w_prev, key(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
-            v.setOnClickPendingIntent(R.id.w_play, key(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+            // Nothing queued: Play has nothing to play, so it opens Playa, like the rest of the widget.
+            if (t != null) v.setOnClickPendingIntent(R.id.w_play, key(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
             v.setOnClickPendingIntent(R.id.w_next, key(ctx, KeyEvent.KEYCODE_MEDIA_NEXT))
             val open = Intent(ctx, MainActivity::class.java).putExtra(app.playa.Incoming.NOW_PLAYING, true)
-            v.setOnClickPendingIntent(R.id.w_root, PendingIntent.getActivity(ctx, 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            val app = PendingIntent.getActivity(ctx, 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            v.setOnClickPendingIntent(R.id.w_root, app)
+            if (t == null) v.setOnClickPendingIntent(R.id.w_play, app)
             mgr.updateAppWidget(ids, v)
         }
 
-        /** A media-button press delivered to the session service, which Media3 routes to the player. */
-        private fun key(ctx: Context, code: Int): PendingIntent {
-            val i = Intent(Intent.ACTION_MEDIA_BUTTON).setClass(ctx, PlaybackService::class.java)
-                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, code))
-            return PendingIntent.getService(ctx, code, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        /**
+         * A button's press, sent to this widget. Straight to the playback service, as it used to be, Android
+         * drops it without a word whenever Playa is paused in the background.
+         */
+        private fun key(ctx: Context, code: Int): PendingIntent =
+            PendingIntent.getBroadcast(ctx, code, Intent(ctx, PlayaWidget::class.java).setAction(PRESS).putExtra(PRESS, code), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        private const val PRESS = "app.playa.widget.PRESS"
+
+        private suspend fun press(ctx: Context, code: Int) {
+            val p = PlayaApp.get(ctx).player
+            // Playa may only just have been started for this: the queue is read back first.
+            withTimeoutOrNull(4_000) { while (p.mediaItemCount == 0) kotlinx.coroutines.delay(50) } ?: return
+            when (code) {
+                KeyEvent.KEYCODE_MEDIA_NEXT -> p.seekToNextMediaItem()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> p.seekToPrevious()
+                else -> if (p.playWhenReady && p.playerError == null) p.pause() else {
+                    p.prepare(); p.play()
+                    // A tap on a widget may start music in the background; the service shows it's playing and keeps it going.
+                    val i = Intent(Intent.ACTION_MEDIA_BUTTON).setClass(ctx, PlaybackService::class.java).putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+                    runCatching { ctx.startForegroundService(i) }.onFailure { android.util.Log.w("Playa", "widget: no service", it) }
+                }
+            }
         }
     }
 }

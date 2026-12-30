@@ -206,7 +206,7 @@ object Online {
     fun explain(e: Throwable): String = explain(e, 0)
     private fun explain(e: Throwable, depth: Int): String {
         return when (e) {
-            is OfflineException -> "Offline only is on, so nothing online can load."
+            is OfflineException -> "Playa is in offline mode, so nothing online can load."
             is ReCaptchaException -> "The site wants a captcha or is limiting requests. Wait a while and try again."
             is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException -> "YouTube is asking to confirm you're not a bot and is blocking playback for now. Try again later, or on another network."
             is org.schabi.newpipe.extractor.exceptions.UnsupportedContentInCountryException -> "This isn't available in your country."

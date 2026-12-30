@@ -1,5 +1,7 @@
 package app.playa.ui
 
+import app.playa.Incoming
+import app.playa.Ask
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -43,7 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** "Spotify · 42 tracks", or what's new, or why it couldn't be checked. */
-private fun SharedList.line(count: Int): String = SharedSync.serviceName(service) + " · " + if (count == 1) "1 track" else "$count tracks"
+
 
 /** Short mark for the corner of the art. */
 private fun mark(service: String) = when (service) { "spotify" -> "SPOTIFY"; "apple" -> "APPLE"; else -> "YOUTUBE" }
@@ -75,43 +77,43 @@ fun SharedArt(list: SharedList, modifier: Modifier = Modifier, showMark: Boolean
 /** The Sync tab's row: one square per synced playlist. Nothing is checked until a playlist is opened. */
 @UnstableApi
 @Composable
-fun SharedRow() {
+fun SharedRow(starredOnly: Boolean, onImport: () -> Unit) {
     val a = LocalActions.current
     val lists by remember { a.dao.sharedLists() }.collectAsStateWithLifecycle(null)
-    val all = lists ?: return
-    if (all.isEmpty()) {
-        Text("Import a playlist from Spotify, Apple Music or YouTube Music. It stays as it is there: songs added or removed on the site follow here when you open it. Playlists in Sync aren't part of your library.",
-            style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
-        return
-    }
+    val all = lists?.filter { !starredOnly || "sh:${it.id}" in a.stars } ?: return
+    val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { a.tip("sync", "Playlists here stay in step with Spotify, Apple Music or YouTube.") }
     val sort by a.app.settings.sharedSort.collectAsStateWithLifecycle()
-    val sorted = remember(all, sort) {
+    val sorted = remember(all, sort, pinned) {
         when (sort) {
             "Added" -> all.sortedByDescending { it.createdAt }
             "A–Z" -> all.sortedBy { it.name.lowercase() }
             // Played: lists with new songs first, then the most recently played or added.
             else -> all.sortedWith(compareByDescending<SharedList> { it.fresh > 0 }.thenByDescending { maxOf(it.playedAt, it.createdAt) })
-        }
+        }.let { l -> pinned.mapNotNull { k -> l.firstOrNull { "sh:${it.id}" == k } } + l.filterNot { "sh:${it.id}" in pinned } }
     }
-    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(sorted, key = { it.id }) { l -> SharedSquare(l, Modifier.width(112.dp)) }
+    LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = EDGE, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(sorted, key = { it.id }) { l -> SharedSquare(l, "sh:${l.id}" in pinned, Modifier.width(112.dp)) }
+        item(key = "+") { AddTile("Import a playlist", onAdd = onImport) }
     }
 }
 
 @UnstableApi
 @Composable
-private fun SharedSquare(l: SharedList, modifier: Modifier) {
+private fun SharedSquare(l: SharedList, pinned: Boolean, modifier: Modifier) {
     val a = LocalActions.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val busy by a.app.shared.busy.collectAsStateWithLifecycle()
-    val pick = Pick("sh:${l.id}", l.name, { a.dao.sharedTracksOnce(l.id) }, listKey = "sh:${l.id}")
+    val pick = Pick("sh:${l.id}", l.name, { a.dao.sharedTracksOnce(l.id) }, starKey = "sh:${l.id}", listKey = "sh:${l.id}")
     val selected = a.selection.has(pick.id)
     Column(modifier.tapOrHold(
         onTap = { if (a.selection.active) a.selection.toggle(pick) else a.nav.push(Route.SharedPage(l.id)) },
         onHold = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); a.selection.toggle(pick) })) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             SharedArt(l, Modifier.fillMaxSize())
-            if (selected) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) { Text("✓", style = Type.headline) }
+            if ("sh:${l.id}" in a.stars) Text("★", style = Type.body.copy(color = P.accent, fontSize = 13.sp), modifier = Modifier.align(Alignment.TopEnd).background(P.badge).padding(horizontal = 5.dp))
+            if (pinned) Text("▼", style = Type.body.copy(color = P.accent, fontSize = 11.sp), modifier = Modifier.align(Alignment.TopStart).background(P.badge).padding(horizontal = 4.dp))
+            if (selected) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) { Tick(true) }
         }
         Text(l.name, style = Type.nameSmall.copy(color = P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
         val (sub, hot) = when {
@@ -139,17 +141,17 @@ fun SharedImportPopup(done: () -> Unit) {
         a.app.scope.launch {
             try { a.nav.push(Route.SharedPage(a.app.shared.add(text))) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { a.snack(e.message ?: "Couldn't add that playlist") }
+            catch (e: Exception) { a.offer(e.message ?: "That playlist couldn't be added.", "Retry") { Incoming.ask = Ask.Link(text) } }
         }
     }
     Popup(done) {
         Text("SYNC A PLAYLIST", style = Type.kicker)
-        Text("A link to a public playlist on Spotify, Apple Music or YouTube Music. Playa keeps it as it is there and checks it each time you open it.", style = Type.meta)
+        Text("From Spotify, Apple Music or YouTube. It must be public.", style = Type.meta)
         Field(link, { link = it }, "Playlist link", plain = true, onSubmit = { go() })
-        if (link.isNotBlank() && !ok) Text("That isn't a playlist link from those sites.", style = Type.meta.copy(color = P.accent))
-        Row {
-            LinkText("Add", enabled = ok) { go() }
+        if (link.isNotBlank() && !ok) Text("That isn't a playlist link from Spotify, Apple Music or YouTube. Copy the link from the playlist's Share menu.", style = Type.meta.copy(color = P.accent))
+        PopupButtons {
             LinkText("Cancel", color = P.graphite) { done() }
+            LinkText("Add", enabled = ok) { go() }
         }
     }
 }
@@ -174,12 +176,18 @@ private fun ago(at: Long): String {
 @Composable
 fun SharedPage(id: Long, ui: PlayerUi) {
     val a = LocalActions.current
-    val list by remember(id) { a.dao.sharedListFlow(id) }.collectAsStateWithLifecycle(null)
-    val l = list ?: return
+    val all by remember { a.dao.sharedLists() }.collectAsStateWithLifecycle(null)
+    val l = all?.firstOrNull { it.id == id }
+    if (l == null) {
+        if (all != null) Empty("This playlist isn't in Sync any more.", "Library") { a.section("Library") }
+        return
+    }
     val tracks by remember(id) { a.dao.sharedTracks(id) }.collectAsStateWithLifecycle(emptyList())
     val busy by a.app.shared.busy.collectAsStateWithLifecycle()
     val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
+    var sort by rememberSaveable(id) { mutableStateOf("Custom") }
+    var down by rememberSaveable(id) { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     var showMissing by rememberSaveable(id) { mutableStateOf(false) }
     // Ticks so "checked 2 min ago" stays true while the page is open.
@@ -187,7 +195,7 @@ fun SharedPage(id: Long, ui: PlayerUi) {
     LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); now = System.currentTimeMillis() } }
 
     fun check(always: Boolean) {
-        if (offline) { a.snack("Offline only is on"); return }
+        if (offline) { a.offline(); return }
         a.app.scope.launch {
             val before = a.dao.sharedList(id) ?: return@launch
             if (!always && System.currentTimeMillis() - before.checkedAt < 60_000) return@launch
@@ -196,59 +204,42 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                 a.dao.seenShared(id)
                 val parts = listOfNotNull(c.added.takeIf { it > 0 }?.let { "$it new" }, c.removed.takeIf { it > 0 }?.let { "$it gone" })
                 if (parts.isNotEmpty()) a.snack("${before.name}: ${parts.joinToString(" · ")}")
-                else if (always) a.snack("No changes")
+                else if (always) a.snack("Nothing changed on ${SharedSync.serviceName(before.service)}")
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) { a.snack(Online.explain(e)) }
+            } catch (e: Exception) { a.offer(Online.explain(e), "Retry") { check(always) } }
         }
     }
     LaunchedEffect(id) { a.dao.seenShared(id); if (!offline) check(false) }
 
-    val shown = if (offline) tracks.filter { a.app.cache.offline(it) } else tracks
+    val here = if (offline) tracks.filter { a.app.cache.offline(it) } else tracks
+    val shown = remember(here, sort, down) { sortedIndices(here, here.indices.toList(), sort, down).map { here[it] } }
     val missing = l.missing.lines().filter { it.isNotBlank() }
     val partial = !l.keyed && l.service != "youtube" && l.listed >= 100
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item(key = "header") {
             val checking = id in busy
-            PageHeader(l.name, "sync · " + l.line(tracks.size), shown, onPlay = { a.app.scope.launch { a.dao.playedShared(id) } },
-                artContent = { SharedArt(l, Modifier.fillMaxSize()) }) {
-                Text(if (checking) (if (l.checkedAt == 0L) "Reading the playlist…" else "Checking for changes…") else run { now; ago(l.checkedAt) },
-                    style = Type.meta.copy(color = if (checking) P.accent else P.graphite), modifier = Modifier.weight(1f).padding(vertical = 10.dp))
+            PageHeader(l.name, songs(tracks.size) + (shown.sumOf { it.durationMs }.takeIf { it > 0 }?.let { " · ${span(it)}" } ?: ""),
+                note = if (checking) (if (l.checkedAt == 0L) "Reading the playlist…" else "Checking for changes…") else run { now; ago(l.checkedAt) },
+                mark = { Mark(false, "sh:$id", canStar = true) }, artContent = { SharedArt(l, Modifier.fillMaxSize()) }) {
+                SortButton(sort, down, SYNC_TRACK_SORTS, onSort = { sort = it; down = false }) { down = !down }
+                Spacer(Modifier.weight(1f))
+                ShuffleButton(shown) { a.app.scope.launch { a.dao.playedShared(id) } }
                 val autoDl = "sh:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
-                MoreButton(listOfNotNull(
-                    ("Check now" to { check(true) }).takeIf { !checking },
-                    (if (autoDl) "Stop auto-download" else "Auto-download") to {
-                        a.app.settings.setAutoDownload("sh:$id", !autoDl)
-                        a.snack(if (autoDl) "New tracks won't be downloaded" else "Downloading its songs with Playa")
-                    },
-                    "Copy link" to {
-                        ctx.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText(l.name, l.url))
-                        a.snack("Link copied")
-                    },
-                    "Make a copy" to {
-                        a.app.scope.launch {
-                            val ts = a.dao.sharedTracksOnce(id)
-                            if (ts.isEmpty()) { a.snack("Nothing to copy yet"); return@launch }
-                            a.dao.createWith(a.app.settings.prefixed(l.name), ts, online = ts.any { it.isOnline })
-                            a.snack("Copied to your playlists: you can change that one")
-                        }
-                    },
-                    "Remove" to { removing = true },
-                ), tint = P.graphite)
+                MoreButton(listItems(a, "sh:$id", l.name, shown, "sh:$id" in pinned, autoDl,
+                    more = listOfNotNull("Link" to { a.copyLink(l.name, l.url) }, ("Check" to { check(true) }).takeIf { !checking }),
+                    last = listOf("Remove" to { removing = true })), tint = P.graphite)
             }
-            val notes = listOfNotNull(
-                l.error?.takeIf { !checking },
-                if (partial) "${SharedSync.serviceName(l.service)}'s public page shows the first ${l.listed}" +
-                    (if (l.total > l.listed) " of ${l.total} songs" else " songs") +
-                    ". Add your own key in Settings → Sync to get all of them." else null,
-            )
-            notes.forEach { Text(it, style = Type.meta, modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)) }
+            val site = SharedSync.serviceName(l.service)
+            l.error?.takeIf { !checking }?.let { Empty(it, "Retry") { check(true) } }
+            if (partial) Empty("$site shows only the first ${l.listed}" + (if (l.total > l.listed) " of ${l.total} songs" else " songs") + " to visitors. Your own key gets all of them.", "Key") { a.settings("Accounts") }
         }
         itemsIndexed(shown, key = { i, t -> "$i:${t.key}" }) { i, t ->
             Box { TrackRow(t, shown, i, ui.track?.key == t.key, RowPlace.Shared) }
         }
         if (shown.isEmpty() && id !in busy) item {
-            Text(if (offline && tracks.isNotEmpty()) "None of these songs are on the phone." else "No songs yet.", style = Type.deck, modifier = Modifier.padding(18.dp))
+            if (offline) Empty(if (tracks.isEmpty()) "This playlist hasn't been read yet, and Playa is in offline mode." else "None of these songs are on the phone, and Playa is in offline mode.", "Online") { a.goOnline { check(true) } }
+            else if (l.error == null) Empty("No songs in it yet.", "Check") { check(true) }
         }
         if (missing.isNotEmpty()) {
             item(key = "missing") {
@@ -256,17 +247,19 @@ fun SharedPage(id: Long, ui: PlayerUi) {
                     modifier = Modifier.fillMaxWidth().tap { showMissing = !showMissing }.padding(horizontal = 18.dp, vertical = 14.dp))
             }
             if (showMissing) items(missing.size, key = { "m$it" }) { i ->
-                Text(missing[i], style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 18.dp, vertical = 3.dp))
+                // Looked for by hand: another spelling, or another site.
+                Text(missing[i], style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().tap { a.search(missing[i].replace(" – ", " ")) }.padding(horizontal = EDGE, vertical = 8.dp))
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
     }
     if (removing) Popup({ removing = false }) {
         Text("REMOVE FROM SYNC?", style = Type.kicker)
-        Text("Playa forgets \"${l.name}\". The playlist on ${SharedSync.serviceName(l.service)} isn't touched, and you can add it again from its link.", style = Type.meta)
-        Row {
-            LinkText("Remove") { removing = false; a.nav.pop(); a.app.scope.launch { a.app.shared.remove(id) } }
+        Text("It stays on ${SharedSync.serviceName(l.service)}.", style = Type.meta)
+        PopupButtons {
             LinkText("Cancel", color = P.graphite) { removing = false }
+            LinkText("Remove") { removing = false; a.nav.pop(); a.app.scope.launch { a.app.shared.remove(id); a.dao.unstar(listOf("sh:$id")); a.app.settings.setPinned("sh:$id", false) } }
         }
     }
 }
@@ -282,48 +275,50 @@ fun SharedKeys() {
     val secrets = a.app.secrets
     val names by secrets.names.collectAsStateWithLifecycle()
     var cid by remember { mutableStateOf("") }
-    var sec by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
-    var testing by remember { mutableStateOf(false) }
-    Text("SPOTIFY", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 6.dp))
-    if (Secrets.SPOTIFY_ID in names && Secrets.SPOTIFY_SECRET in names) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Key saved", style = Type.body, modifier = Modifier.weight(1f))
-        LinkText("Remove", color = P.graphite) { secrets.put(Secrets.SPOTIFY_ID, null); secrets.put(Secrets.SPOTIFY_SECRET, null); a.snack("Spotify key removed") }
-    } else {
-        Field(cid, { cid = it }, "Client ID", plain = true)
-        Field(sec, { sec = it }, "Client secret", secret = true)
-        LinkText(if (testing) "Checking…" else "Save", enabled = cid.isNotBlank() && sec.isNotBlank() && !testing) {
-            testing = true
-            val id = cid.trim(); val s = sec.trim()
-            a.app.scope.launch {
-                val ok = withContext(Dispatchers.IO) { runCatching { spotifyKeyWorks(id, s) } }
-                testing = false
-                ok.onSuccess { works ->
-                    if (works) { secrets.put(Secrets.SPOTIFY_ID, id); secrets.put(Secrets.SPOTIFY_SECRET, s); cid = ""; sec = ""; a.snack("Spotify accepted the key") }
-                    else a.snack("Spotify didn't accept that Client ID and secret")
-                }.onFailure { a.snack(Online.explain(it)) }
-            }
+    var testing by remember { mutableStateOf<String?>(null) }
+    var wrong by remember { mutableStateOf<Pair<String, String>?>(null) }
+    /** Tries a key with its site before it's kept, and says what came of it beside it. */
+    fun test(site: String, no: String, works: () -> Boolean, keep: () -> Unit) {
+        testing = site; wrong = null
+        a.app.scope.launch {
+            withContext(Dispatchers.IO) { runCatching { works() } }.onSuccess { ok -> if (ok) { keep(); a.snack("$site accepted the key") } else wrong = site to no }
+                .onFailure { wrong = site to Online.explain(it) }
+            testing = null
         }
     }
-
-    Text("APPLE MUSIC", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 14.dp))
-    if (Secrets.APPLE_TOKEN in names) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Token saved", style = Type.body, modifier = Modifier.weight(1f))
-        LinkText("Remove", color = P.graphite) { secrets.put(Secrets.APPLE_TOKEN, null); a.snack("Apple Music token removed") }
-    } else {
-        Field(token, { token = it }, "Developer token", secret = true)
-        LinkText(if (testing) "Checking…" else "Save", enabled = token.isNotBlank() && !testing) {
-            testing = true
-            val t = token.trim()
-            a.app.scope.launch {
-                val ok = withContext(Dispatchers.IO) { runCatching { appleTokenWorks(t) } }
-                testing = false
-                ok.onSuccess { works ->
-                    if (works) { secrets.put(Secrets.APPLE_TOKEN, t); token = ""; a.snack("Apple Music accepted the token") }
-                    else a.snack("Apple Music didn't accept that token")
-                }.onFailure { a.snack(Online.explain(it)) }
+    @Composable fun note(site: String) {
+        if (testing == site) Loading("Checking with $site") else wrong?.takeIf { it.first == site }?.let { Text(it.second, style = Type.meta.copy(color = P.accent)) }
+    }
+    Text("SPOTIFY", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 6.dp))
+    if (Secrets.SPOTIFY_ID in names && Secrets.SPOTIFY_SECRET in names) KeyLine("Spotify") { secrets.put(Secrets.SPOTIFY_ID, null); secrets.put(Secrets.SPOTIFY_SECRET, null) }
+    else {
+        Field(cid, { cid = it }, "Client ID", plain = true)
+        KeptField("", "Client secret", secret = true) { s ->
+            val id = cid.trim()
+            if (id.isEmpty()) wrong = "Spotify" to "The client ID is needed too: both are on your app's page at developer.spotify.com."
+            else if (s.isNotBlank()) test("Spotify", "Spotify refused this ID and secret. Copy both again from your app's page at developer.spotify.com.", { spotifyKeyWorks(id, s.trim()) }) {
+                secrets.put(Secrets.SPOTIFY_ID, id); secrets.put(Secrets.SPOTIFY_SECRET, s.trim()); cid = ""
             }
         }
+        note("Spotify")
+    }
+    Text("APPLE MUSIC", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(top = 14.dp))
+    if (Secrets.APPLE_TOKEN in names) KeyLine("Apple Music") { secrets.put(Secrets.APPLE_TOKEN, null) }
+    else {
+        KeptField("", "Developer token", secret = true) { t ->
+            if (t.isNotBlank()) test("Apple Music", "Apple Music refused this token. It may have run out: make a new one at developer.apple.com.", { appleTokenWorks(t.trim()) }) { secrets.put(Secrets.APPLE_TOKEN, t.trim()) }
+        }
+        note("Apple Music")
+    }
+}
+
+/** A key that's kept: never shown again, only removed. */
+@Composable
+fun KeyLine(site: String, onRemove: () -> Unit) {
+    val a = LocalActions.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Saved", style = Type.body, modifier = Modifier.weight(1f))
+        LinkText("Remove", color = P.graphite) { onRemove(); a.snack("$site key removed") }
     }
 }
 

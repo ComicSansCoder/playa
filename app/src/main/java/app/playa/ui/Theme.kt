@@ -1,5 +1,7 @@
 package app.playa.ui
 
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.EnterTransition
@@ -69,16 +71,18 @@ object P {
     var onAccent by mutableStateOf(Color.Black); private set
     /** Controls that are off (shuffle, repeat). */
     var off by mutableStateOf(Color(0xFF6A6A68)); private set
+    /** Behind a mark that sits on a picture. */
+    var badge by mutableStateOf(Color(0xAA000000)); private set
     var accent by mutableStateOf(Color(0xFFE8877F))
 
     fun use(light: Boolean) {
         this.light = light
         if (light) {
             ink = Color(0xFF1C1B19); graphite = Color(0xFF5F5D58); hairline = Color(0xFFD3D0C9); scrim = Color(0x88000000)
-            card = Color(0xFFFFFFFF); raised = Color(0xFFE6E3DC); lifted = Color(0xFFEDEAE3); onAccent = Color.White; off = Color(0xFFAAA7A0)
+            card = Color(0xFFFFFFFF); raised = Color(0xFFE6E3DC); lifted = Color(0xFFEDEAE3); onAccent = Color.White; off = Color(0xFF8A877F); badge = Color(0xDDF7F5F0)
         } else {
             ink = Color(0xFFEDEBE6); graphite = Color(0xFFA8A6A0); hairline = Color(0xFF3A3A38); scrim = Color(0xDD000000)
-            card = Color.Black; raised = Color(0xFF2B2B2A); lifted = Color(0xFF1A1A1A); onAccent = Color.Black; off = Color(0xFF6A6A68)
+            card = Color.Black; raised = Color(0xFF2B2B2A); lifted = Color(0xFF1A1A1A); onAccent = Color.Black; off = Color(0xFF757572); badge = Color(0xAA000000)
         }
     }
 }
@@ -228,16 +232,55 @@ fun Kicker(text: String, modifier: Modifier = Modifier, trailing: (@Composable R
     }
 }
 
+/** The space at both edges of every page; what scrolls a long page sits inside it. */
+val EDGE = 18.dp
+/** How tall a button and a typing box are, so they line up side by side. */
+val CONTROL = 40.dp
+
 /**
- * A button: a square outline with its words inside, so it never reads as plain text. Accent for
- * the main action, grey for the others.
+ * A button: a square outline with its word inside, so it never reads as plain text. Accent for
+ * the main action, grey for the others. Side by side they go in [Buttons].
  */
 @Composable
 fun LinkText(text: String, modifier: Modifier = Modifier, color: Color = P.accent, enabled: Boolean = true, onClick: () -> Unit) {
-    val c = if (enabled) color else P.hairline
-    Box(modifier.padding(vertical = 4.dp, horizontal = 3.dp).border(1.dp, if (enabled && color == P.accent) c else P.hairline)
-        .then(if (enabled) Modifier.tap(onClick) else Modifier).padding(horizontal = 12.dp, vertical = 7.dp)) {
-        Text(text, style = Type.action.copy(color = c), maxLines = 1)
+    Box(modifier.padding(vertical = 4.dp).heightIn(min = CONTROL).border(1.dp, if (enabled && color == P.accent) color else P.hairline)
+        .then(if (enabled) Modifier.tap(onClick) else Modifier).padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+        Text(text, style = Type.action.copy(color = if (enabled) color else P.off), maxLines = 1)
+    }
+}
+
+/** Buttons side by side, on more lines if they don't fit; [end] puts them on the right. */
+@Composable
+fun Buttons(modifier: Modifier = Modifier, end: Boolean = false, content: @Composable () -> Unit) =
+    FlowRow(modifier.then(if (end) Modifier.fillMaxWidth() else Modifier), horizontalArrangement = Arrangement.spacedBy(8.dp, if (end) Alignment.End else Alignment.Start)) { content() }
+
+/** What a pop-up can do, always at its bottom right: the way out first, the action last. */
+@Composable
+fun PopupButtons(content: @Composable () -> Unit) = Buttons(Modifier.padding(top = 10.dp), end = true, content = content)
+
+/** One of several words to choose from: filled with the accent when it's chosen. */
+@Composable
+fun LinkChip(text: String, on: Boolean, onTap: () -> Unit) {
+    Box(Modifier.padding(vertical = 3.dp).heightIn(min = 36.dp).border(1.dp, if (on) P.accent else P.hairline).background(if (on) P.accent else Color.Transparent)
+        .toggleable(on, role = androidx.compose.ui.semantics.Role.Checkbox) { onTap() }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+        Text(text, style = Type.action.copy(color = if (on) P.onAccent else P.graphite), maxLines = 1)
+    }
+}
+
+/** An icon to tap; [label] is what a screen reader says. */
+@Composable
+fun IconBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier = Modifier, tint: Color = P.ink, size: androidx.compose.ui.unit.Dp = 44.dp, iconSize: androidx.compose.ui.unit.Dp = 24.dp, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(modifier.size(size).then(if (enabled) Modifier.tap(onClick) else Modifier), contentAlignment = Alignment.Center) {
+        androidx.compose.material3.Icon(icon, label, Modifier.size(iconSize), tint = if (enabled) tint else P.off)
+    }
+}
+
+/** A page or list with nothing in it: why, and the way on. */
+@Composable
+fun Empty(text: String, action: String? = null, modifier: Modifier = Modifier, onAction: () -> Unit = {}) {
+    Column(modifier.padding(horizontal = EDGE, vertical = 14.dp)) {
+        Text(text, style = Type.deck)
+        if (action != null) LinkText(action, Modifier.padding(top = 6.dp), onClick = onAction)
     }
 }
 
@@ -248,8 +291,9 @@ fun Switcher(options: List<String>, selected: String, modifier: Modifier = Modif
         Row(Modifier.border(1.dp, P.hairline)) {
             options.forEach { o ->
                 val on = o == selected
-                Text(o, style = Type.action.copy(color = if (on) P.onAccent else P.graphite), maxLines = 1,
-                    modifier = Modifier.background(if (on) P.accent else Color.Transparent).tap { onSelect(o) }.padding(horizontal = 12.dp, vertical = 7.dp))
+                Box(Modifier.heightIn(min = CONTROL).background(if (on) P.accent else Color.Transparent).tap { onSelect(o) }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Text(o, style = Type.action.copy(color = if (on) P.onAccent else P.graphite), maxLines = 1)
+                }
             }
         }
     }
@@ -277,12 +321,38 @@ fun Field(
         ),
         keyboardActions = KeyboardActions(onSearch = { onSubmit?.invoke() }, onDone = { fm.clearFocus() }),
         decorationBox = { inner ->
-            Box(Modifier.padding(vertical = 5.dp).fillMaxWidth().border(1.dp, P.graphite).padding(horizontal = 10.dp, vertical = 9.dp)) {
-                if (value.isEmpty()) Text(hint, style = style.copy(color = P.graphite), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                inner()
+            Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().heightIn(min = CONTROL).border(1.dp, P.graphite)
+                .padding(horizontal = 10.dp, vertical = if (multiline) 9.dp else 0.dp), contentAlignment = Alignment.CenterStart) {
+                TypedText(value, hint, inner)
             }
         },
     )
+}
+
+/** What's typed, or the [hint] in its place, in the middle of its box. */
+@Composable
+fun TypedText(value: String, hint: String, inner: @Composable () -> Unit) {
+    // Small letters sit low in a line; a hair up, and the words look centred.
+    Box(Modifier.offset(y = (-1).dp)) {
+        if (value.isEmpty()) Text(hint, style = Type.typed.copy(color = P.graphite), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        inner()
+    }
+}
+
+/**
+ * A setting that's typed: kept when Enter is pressed or the box is left, without a button for it.
+ * [keep] gets the words only if they changed.
+ */
+@Composable
+fun KeptField(value: String, hint: String, modifier: Modifier = Modifier, plain: Boolean = false, multiline: Boolean = false, secret: Boolean = false, onEdit: (String) -> Unit = {}, keep: (String) -> Unit) {
+    var text by remember(value) { mutableStateOf(value) }
+    var focused by remember { mutableStateOf(false) }
+    val now by rememberUpdatedState(text); val was by rememberUpdatedState(value); val save by rememberUpdatedState(keep)
+    fun done() { if (now != was) save(now) }
+    // Left by going to another page: that counts too.
+    DisposableEffect(Unit) { onDispose { if (focused) done() } }
+    Field(text, { text = it; onEdit(it) }, hint, modifier.onFocusChanged { s -> if (focused && !s.isFocused) done(); focused = s.isFocused },
+        multiline = multiline, plain = plain, secret = secret)
 }
 
 /** Labelled field: a small serif label over a typing box. */
@@ -294,24 +364,33 @@ fun LabeledField(label: String, value: String, modifier: Modifier = Modifier, nu
     }
 }
 
+/** The square of a setting that's on or off, or of a row that's chosen. */
 @Composable
-fun Check(checked: Boolean, onChange: (Boolean) -> Unit) {
-    val fill = if (checked) P.accent else Color.Transparent
-    Box(Modifier.clickable(remember { MutableInteractionSource() }, ripple(bounded = false)) { onChange(!checked) }.padding(10.dp)) {
-        Box(Modifier.size(20.dp).border(1.5.dp, if (checked) P.accent else P.graphite).background(fill), contentAlignment = Alignment.Center) {
-            if (checked) Text("✓", style = Type.meta.copy(color = P.onAccent))
+fun Tick(on: Boolean, modifier: Modifier = Modifier) {
+    val ink = P.onAccent
+    androidx.compose.foundation.Canvas(modifier.size(20.dp).border(1.5.dp, if (on) P.accent else P.graphite).background(if (on) P.accent else Color.Transparent)) {
+        if (on) {
+            val w = size.width
+            drawLine(ink, androidx.compose.ui.geometry.Offset(w * 0.24f, w * 0.52f), androidx.compose.ui.geometry.Offset(w * 0.43f, w * 0.71f), 2.dp.toPx())
+            drawLine(ink, androidx.compose.ui.geometry.Offset(w * 0.40f, w * 0.71f), androidx.compose.ui.geometry.Offset(w * 0.77f, w * 0.30f), 2.dp.toPx())
         }
     }
 }
 
 @Composable
+fun Check(checked: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
+    Box(modifier.clickable(remember { MutableInteractionSource() }, ripple(bounded = false)) { onChange(!checked) }.padding(vertical = 10.dp).padding(end = 12.dp)) { Tick(checked) }
+}
+
+/** A setting that's on or off: its name on the left, its square on the right, like every other setting. */
+@Composable
 fun Toggle(label: String, on: Boolean, note: String? = null, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().tap { onChange(!on) }, verticalAlignment = Alignment.CenterVertically) {
-        Check(on, onChange)
+    Row(Modifier.fillMaxWidth().toggleable(on, role = androidx.compose.ui.semantics.Role.Checkbox, onValueChange = onChange).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(label, style = Type.body)
             if (note != null) Text(note, style = Type.meta)
         }
+        Tick(on, Modifier.padding(start = 12.dp))
     }
 }
 

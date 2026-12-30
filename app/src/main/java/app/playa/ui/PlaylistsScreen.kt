@@ -1,5 +1,7 @@
 package app.playa.ui
 
+import androidx.compose.material.icons.sharp.Check
+import androidx.compose.material.icons.Icons
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,15 +36,18 @@ fun NamePopup(title: String, initial: String, done: (String?) -> Unit) {
     Popup({ done(null) }) {
         Text(title, style = Type.kicker)
         Field(name, { name = it }, "Name", onSubmit = { if (name.isNotBlank()) done(name.trim()) })
-        Row {
-            LinkText("Save", enabled = name.isNotBlank()) { done(name.trim()) }
+        PopupButtons {
             LinkText("Cancel", color = P.graphite) { done(null) }
+            LinkText("Save", enabled = name.isNotBlank()) { done(name.trim()) }
         }
     }
 }
 
 /** How a playlist page can be ordered. "Custom" is the playlist's own order (and "Added" follows it: tracks are added at the end). */
 val PLAYLIST_TRACK_SORTS = listOf("Custom", "Added", "Released", "Title", "Artist", "Album", "Duration")
+
+/** The same for a synced playlist, whose own order is the site's. */
+val SYNC_TRACK_SORTS = PLAYLIST_TRACK_SORTS - "Added"
 
 /** [tracks] ordered by [sort], ascending unless [down]; returns indices into [tracks]. */
 fun sortedIndices(tracks: List<Track>, idx: List<Int>, sort: String, down: Boolean): List<Int> {
@@ -66,34 +71,29 @@ fun trackStreamCount(tracks: Int, streams: Int, offline: Boolean = false): Strin
     return if (offline) "$t · $st hidden offline" else if (tracks == 0) st else "$t · $st"
 }
 
-/** The sort button (tap or hold-and-slide to choose) and the direction arrow beside it. */
-@Composable
-fun SortControls(sort: String, down: Boolean, options: List<String>, onSort: (String) -> Unit, onFlip: () -> Unit) {
-    MenuButton("Sort: $sort", options.map { o -> o to { onSort(o) } }, color = P.ink, active = sort)
-    LinkText(if (down) "↓" else "↑", color = P.ink) { onFlip() }
-}
-
 /**
- * A playlist. Search narrows it; Sort picks an order and the arrow its direction. Edit (in the
- * custom order) shows ≡ handles to drag tracks into a new order. Offline, an online playlist shows
- * only the songs on the phone; its streams are counted as hidden.
+ * A playlist. The order is one word to tap; shuffle and everything else sit beside it. Edit (under ⋮)
+ * turns the title into a box and shows ≡ handles to drag songs by. Offline, only what's on the phone shows.
  */
 @UnstableApi
 @Composable
 fun PlaylistPage(id: Long, ui: PlayerUi) {
     val a = LocalActions.current
-    val lists by remember { a.dao.playlists() }.collectAsStateWithLifecycle(emptyList())
+    val lists by remember { a.dao.playlists() }.collectAsStateWithLifecycle(null)
     DisposableEffect(id) { a.pagePlaylist = id; onDispose { if (a.pagePlaylist == id) a.pagePlaylist = null } }
-    val summary = lists.firstOrNull { it.id == id } ?: return
+    val summary = lists?.firstOrNull { it.id == id }
+    if (summary == null) {
+        // Deleted while its page was open (from the widget, or with Undo gone): not a blank page.
+        if (lists != null) Empty("This playlist was deleted. History keeps it, if you want it back.", "History") { a.section("History & Stats") }
+        return
+    }
     val stored by remember(id) { a.dao.playlistTracks(id) }.collectAsStateWithLifecycle(emptyList())
     // The app's scope: a new order or name is saved even if the page is left at once.
     val scope = a.app.scope
     val haptic = LocalHapticFeedback.current
-    var renaming by remember { mutableStateOf(false) }
     var sort by rememberSaveable(id) { mutableStateOf("Custom") }
     var down by rememberSaveable(id) { mutableStateOf(false) }
-    var query by rememberSaveable(id) { mutableStateOf("") }
-    var editing by rememberSaveable(id) { mutableStateOf(false) }
+    var editing by remember(id) { mutableStateOf(false) }
     // While editing, the order lives here and is written back when a drag ends.
     val order = remember(id) { mutableStateListOf<Track>() }
     val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
@@ -102,17 +102,18 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     val localCount = order.count { if (offline) a.app.cache.offline(it) else a.isLocal(it) }
     val streamCount = order.size - localCount
     // Positions in the stored order, sorted for display (removing a row needs its stored position).
-    val q = query.trim().lowercase()
-    val idx = sortedIndices(order, order.indices.filter { i ->
-        val t = order[i]
-        (!offline || a.app.cache.offline(t)) && (q.isEmpty() || listOfNotNull(t.title, t.artist, t.album).any { q in it.lowercase() })
-    }, sort, down)
+    // While editing every row shows, in the playlist's own order: that's what's being changed.
+    val idx = if (editing) order.indices.toList() else sortedIndices(order, order.indices.filter { !offline || a.app.cache.offline(order[it]) }, sort, down)
     val shown = idx.map { order[it] }
-    // Dragging moves rows in the full list, so only when every row is showing in its own order.
-    val canDrag = sort == "Custom" && !down && q.isEmpty() && shown.size == order.size
-    // Edit: rename it, and (in its own order) drag tracks; the new name is kept when Done is tapped.
+    // Edit: the title is a box to type in, and tracks have handles; ✓ (or Back) keeps it.
     var nameEdit by remember(id, editing) { mutableStateOf(summary.name) }
-    fun finishEdit() { editing = false; val n = nameEdit.trim(); if (n.isNotEmpty() && n != summary.name) scope.launch { a.dao.rename(id, n) } }
+    fun keepName() { val n = nameEdit.trim(); if (n.isNotEmpty() && n != summary.name) scope.launch { a.dao.rename(id, n) } }
+    // The name first: once editing is over, the box (and what was typed) is gone.
+    fun finish() { keepName(); editing = false }
+    val leave by rememberUpdatedState { if (editing) keepName() }
+    // Left for another page without ✓: that keeps it too.
+    DisposableEffect(id) { onDispose { leave() } }
+    androidx.activity.compose.BackHandler(editing) { finish() }
 
     // Keys that stay with a track as it moves, so the row being dragged keeps its gesture.
     val seen = HashMap<String, Int>()
@@ -129,32 +130,24 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
     }
     // Not under a finger that's dragging: the row it holds would no longer be where it was.
     LaunchedEffect(stored) { if (drag.held == null) { order.clear(); order.addAll(stored) } }
-    LazyColumn(Modifier.fillMaxSize().snakeRail(listState).reorderArea(drag), state = listState) {
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState, on = !editing).reorderArea(drag), state = listState) {
         item(key = "header") {
-            PageHeader(summary.name, (if (summary.online) "online playlist · " else "library playlist · ") + trackStreamCount(localCount, streamCount, offline), shown,
-                mark = { Mark(!summary.online, "pl:$id", canStar = true) }, onPlay = { scope.launch { a.dao.played(id) } },
+            PageHeader(summary.name, listLine(localCount, streamCount, shown, offline),
+                title = if (!editing) null else ({ Field(nameEdit, { nameEdit = it }, "Name") }),
+                mark = { Mark(!summary.online, "pl:$id", canStar = true) },
                 artContent = { PlaylistArt("pl:$id", summary.name, if (summary.online) "online" else "library", Modifier.fillMaxSize()) }) {
-                SortControls(sort, down, PLAYLIST_TRACK_SORTS, { sort = it; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }) { down = !down }
-                Spacer(Modifier.weight(1f))
-                LinkText(if (editing) "Done" else "Edit", color = if (editing) P.accent else P.graphite) { if (editing) finishEdit() else editing = true }
-                val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
-                MoreButton(listOfNotNull(
-                    (if (autoDl) "Stop auto-download" else "Auto-download") to {
-                        a.app.settings.setAutoDownload("pl:$id", !autoDl)
-                        a.snack(if (autoDl) "New tracks won't be downloaded" else "Downloading its streams with Playa")
-                    },
-                    "Rename" to { renaming = true },
-                    (if ("pl:$id" in pinned) "Unpin" else "Pin") to { a.app.settings.setPinned("pl:$id", "pl:$id" !in pinned) },
-                    "New art" to { a.app.settings.newArt("pl:$id") },
-                    "Delete" to { a.deletePlaylists(listOf(id)) },
-                ), tint = P.graphite)
+                if (editing) {
+                    Text("Drag ≡ to move a song", style = Type.meta, modifier = Modifier.weight(1f))
+                    IconBtn(Icons.Sharp.Check, "Done", Modifier.offset(x = (-8).dp), tint = P.accent) { finish() }
+                } else {
+                    SortButton(sort, down, PLAYLIST_TRACK_SORTS, onSort = { sort = it; down = false; haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }) { down = !down }
+                    Spacer(Modifier.weight(1f))
+                    ShuffleButton(shown) { scope.launch { a.dao.played(id) } }
+                    val autoDl = "pl:$id" in a.app.settings.autoDownload.collectAsStateWithLifecycle().value
+                    MoreButton(listItems(a, "pl:$id", summary.name, shown, "pl:$id" in pinned, autoDl,
+                        more = listOf("Edit" to { editing = true }), last = listOf("Delete" to { a.deletePlaylists(listOf(id)) })), tint = P.graphite)
+                }
             }
-            if (editing) Column(Modifier.padding(horizontal = 18.dp)) {
-                Text("Name", style = Type.meta)
-                Field(nameEdit, { nameEdit = it }, "Name", onSubmit = { finishEdit() })
-                if (!canDrag) Text("To drag tracks into a new order, choose Sort: Custom ↑ and clear the search.", style = Type.meta)
-            }
-            if (order.size > 8 || q.isNotEmpty()) Box(Modifier.padding(horizontal = 18.dp)) { Field(query, { query = it }, "Search this playlist") }
         }
         itemsIndexed(shown, key = { i, _ -> rowKeys[i] }) { i, t ->
             val key = rowKeys[i]
@@ -165,20 +158,18 @@ fun PlaylistPage(id: Long, ui: PlayerUi) {
                 .zIndex(if (lifted) 1f else 0f).graphicsLayer { translationY = drag.shift(key) }
                 .background(if (lifted) P.lifted else Color.Transparent)) {
                 // The same list while editing, so a move redraws only the rows that changed places.
-                TrackRow(t, if (editing && canDrag) order else shown, i, ui.track?.key == t.key, RowPlace.InPlaylist(id, idx[i]), trailing = if (!editing || !canDrag) null else ({
-                    Box(Modifier.size(width = 44.dp, height = 46.dp).reorderHandle(drag, key) { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
+                TrackRow(t, if (editing) order else shown, i, ui.track?.key == t.key, RowPlace.InPlaylist(id, idx[i]), trailing = if (!editing) null else ({
+                    Box(Modifier.size(width = 56.dp, height = 46.dp).reorderHandle(drag, key) { haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
                         contentAlignment = Alignment.Center) { Text("≡", style = Type.nameBig.copy(color = if (lifted) P.accent else P.graphite)) }
                 }))
             }
         }
-        if (shown.isEmpty()) item { Text(when {
-            q.isNotEmpty() -> "Nothing here matches \"$query\"."
-            offline && streamCount > 0 -> "Its ${if (streamCount == 1) "stream is" else "$streamCount streams are"} hidden while Offline only is on."
-            summary.online -> "Empty. Add streams or songs with + in Now Playing, or by holding a track and choosing Add to playlist."
-            else -> "Empty. Add songs by holding a track and choosing Add to playlist, or with + in Now Playing."
-        }, style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        if (shown.isEmpty()) item {
+            if (offline && streamCount > 0) Empty("Its ${if (streamCount == 1) "song is" else "$streamCount songs are"} online, and Playa is in offline mode.", "Online") { a.goOnline() }
+            else Empty("Nothing in it yet. Swipe any song left to add it here.", "Search") { a.search() }
+        }
     }
-    if (renaming) NamePopup("RENAME PLAYLIST", summary.name) { n -> renaming = false; if (n != null) scope.launch { a.dao.rename(id, n) } }
+
 }
 
 /** An automatic playlist: most played, starred tracks, new this week, or a folder ("folder:Music/Some folder"). */
@@ -201,27 +192,27 @@ fun AutoPlaylistPage(kind: String, ui: PlayerUi) {
     val name = autoName(kind)
     var sort by rememberSaveable(kind) { mutableStateOf(if (kind == "new") "Added" else "Custom") }
     var down by rememberSaveable(kind) { mutableStateOf(false) }
-    var query by rememberSaveable(kind) { mutableStateOf("") }
-    val q = query.trim().lowercase()
-    val shown = sortedIndices(tracks, tracks.indices.filter { i -> q.isEmpty() || listOfNotNull(tracks[i].title, tracks[i].artist, tracks[i].album).any { q in it.lowercase() } },
-        if (sort == "Added") "Custom" else sort, down).map { tracks[it] }
+    val shown = sortedIndices(tracks, tracks.indices.toList(), if (sort == "Added") "Custom" else sort, down).map { tracks[it] }
     TrackList(shown, ui, header = {
         item {
-            PageHeader(name, when { kind == "most" -> "your 50 most played"; kind == "new" -> "new in the last seven days"; folder != null -> "everything in $folder"; else -> "every starred track" } + " · ${tracks.size} tracks", shown,
+            PageHeader(name, songs(tracks.size) + (tracks.sumOf { it.durationMs }.takeIf { it > 0 }?.let { " · ${span(it)}" } ?: ""),
                 artContent = { PlaylistArt("auto:$kind", name, "auto", Modifier.fillMaxSize()) }) {
-                SortControls(sort, down, listOf(if (kind == "new") "Added" else "Custom") + PLAYLIST_TRACK_SORTS.drop(2), { sort = it }) { down = !down }
+                SortButton(sort, down, listOf(if (kind == "new") "Added" else "Custom") + PLAYLIST_TRACK_SORTS.drop(2), onSort = { sort = it; down = false }) { down = !down }
                 Spacer(Modifier.weight(1f))
+                ShuffleButton(shown)
                 val pinned by a.app.settings.pinned.collectAsStateWithLifecycle()
-                MoreButton(listOfNotNull(
-                    (if ("auto:$kind" in pinned) "Unpin" else "Pin") to { a.app.settings.setPinned("auto:$kind", "auto:$kind" !in pinned) },
-                    "New art" to { a.app.settings.newArt("auto:$kind") },
-                    if (folder != null) "Remove" to { a.app.settings.setFolderPlaylist(folder, false); a.nav.pop() } else null,
-                ), tint = P.graphite)
+                MoreButton(listItems(a, "auto:$kind", name, shown, "auto:$kind" in pinned,
+                    last = listOfNotNull(if (folder != null) "Remove" to { a.app.settings.setFolderPlaylist(folder, false); a.nav.pop(); Unit } else null)), tint = P.graphite)
             }
-            if (tracks.size > 8 || q.isNotEmpty()) Box(Modifier.padding(horizontal = 18.dp)) { Field(query, { query = it }, "Search this playlist") }
         }
-        if (shown.isEmpty() && q.isNotEmpty()) item { Text("Nothing here matches \"$query\".", style = Type.deck, modifier = Modifier.padding(18.dp)) }
-        else if (tracks.isEmpty()) item { Text(when { kind == "most" -> "Nothing played yet."; kind == "new" -> "Nothing new this week."; folder != null -> "No music in this folder."; else -> "No starred tracks yet. Tap ◆ beside a track to star it." }, style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        if (tracks.isEmpty()) item {
+            when {
+                kind == "most" -> Empty("Nothing played yet. What you hear most shows here.", "Library") { a.section("Library") }
+                kind == "new" -> Empty("Nothing new this week.", "Library") { a.section("Library") }
+                folder != null -> Empty("There's no music in this folder.", "Files") { a.section("Files") }
+                else -> Empty("Nothing starred yet. Tap ◆ or ◇ beside a song to star it.", "Library") { a.section("Library") }
+            }
+        }
     })
 }
 
@@ -231,3 +222,10 @@ fun inFolder(songs: List<Track>, folder: String) = songs.filter { it.folder == f
 
 fun autoName(kind: String) = AUTO_LISTS.firstOrNull { it.first == kind }?.second
     ?: if (kind == "new") "New this week" else if (kind.startsWith("folder:")) kind.substringAfterLast('/') else kind
+
+/** "478 songs · 45 h 34 min"; offline, how many of them can play. */
+fun listLine(local: Int, streams: Int, shown: List<Track>, offline: Boolean): String {
+    val n = local + streams
+    val long = shown.sumOf { it.durationMs }.takeIf { it > 0 }?.let { " · ${span(it)}" } ?: ""
+    return if (offline && streams > 0) "$local of ${songs(n)} on the phone" else songs(n) + long
+}

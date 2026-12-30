@@ -82,8 +82,9 @@ fun <T> IndexedList(
     // The rail sits on the edge chosen in Settings (right unless changed).
     val left = LocalActions.current.app.settings.railSide.collectAsStateWithLifecycle().value == "Left"
     val rail: @Composable () -> Unit = {
-        Box(Modifier.width(26.dp).fillMaxHeight()) {
-            Column(Modifier.fillMaxSize().padding(vertical = 6.dp).onSizeChanged { railHeight = it.height.coerceAtLeast(1) }
+        // In the page's margin; what can be touched is a little wider.
+        Box(Modifier.width(24.dp).fillMaxHeight()) {
+            Column(Modifier.fillMaxSize().padding(vertical = 6.dp).padding(start = if (left) 0.dp else 9.dp, end = if (left) 9.dp else 0.dp).onSizeChanged { railHeight = it.height.coerceAtLeast(1) }
                 .pointerInput(groups) {
                     detectTapGestures(onPress = { o -> jump(o.y); tryAwaitRelease(); active = -1 })
                 }
@@ -93,8 +94,10 @@ fun <T> IndexedList(
                 verticalArrangement = Arrangement.SpaceEvenly, horizontalAlignment = Alignment.CenterHorizontally) {
                 // When there are more headings than room, show every nth label; the rail still reaches all of them.
                 val step = ((stops.size + 27) / 28).coerceAtLeast(1)
+                // They have the page's margin and no more, however large the text is.
+                val scale = LocalDensity.current.fontScale.let { if (it > 1.2f) 1.2f / it else 1f }
                 stops.forEachIndexed { i, (h, _) ->
-                    if (i % step == 0) Text(h, style = Type.meta.copy(fontSize = 11.sp, color = if (i == active) P.accent else P.graphite),
+                    if (i % step == 0) Text(h, style = Type.meta.copy(fontSize = 11.sp * scale, lineHeight = 15.sp * scale, color = if (i == active) P.accent else P.graphite),
                         textAlign = TextAlign.Center, maxLines = 1)
                 }
             }
@@ -102,9 +105,7 @@ fun <T> IndexedList(
     }
 
     Box(Modifier.fillMaxSize()) {
-    Row(Modifier.fillMaxSize()) {
-        if (showRail && left) rail()
-        LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = state) {
+        LazyColumn(Modifier.fillMaxSize(), state = state) {
             if (top != null) item(key = "top") { top() }
             var offset = 0
             groups.forEach { (head, items) ->
@@ -114,8 +115,7 @@ fun <T> IndexedList(
                 offset += items.size
             }
         }
-        if (showRail && !left) rail()
-    }
+        if (showRail) Box(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)) { rail() }
     // The landing label: a large square beside the finger.
     if (active >= 0 && showRail) {
         val d = LocalDensity.current

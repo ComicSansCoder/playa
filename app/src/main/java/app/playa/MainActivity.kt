@@ -1,5 +1,14 @@
 package app.playa
 
+import app.playa.online.OtherCopy
+import app.playa.data.Names
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.material.icons.automirrored.sharp.QueueMusic
+import androidx.compose.material.icons.automirrored.sharp.PlaylistPlay
 import android.Manifest
 import android.content.ComponentName
 import android.os.Bundle
@@ -93,9 +102,9 @@ private fun Root(app: PlayaApp) {
     val nav = androidx.lifecycle.viewmodel.compose.viewModel<NavModel>().nav
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var message by remember { mutableStateOf<String?>(null) }
-    // An Undo button on the message, for things that can be put back (queue and playlist removals).
-    var undo by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val actions = remember { Actions(app, nav, { message = it; undo = null }, { m, u -> message = m; undo = u }) }
+    // A button on the message: Undo for what can be put back, or the way on from something that didn't work.
+    var undo by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val actions = remember { Actions(app, nav) { m, label, run -> message = m; undo = if (label != null && run != null) label to run else null } }
     val stars by remember { app.db.dao().starKeys() }.collectAsStateWithLifecycle(emptyList())
     LaunchedEffect(stars) { actions.stars = stars.toSet() }
     // Autoplay's suggestions aren't "in the queue" for the accent elsewhere until they play.
@@ -110,8 +119,8 @@ private fun Root(app: PlayaApp) {
     val offline by app.settings.offlineOnly.collectAsStateWithLifecycle()
     val tagged by app.autoTagged.collectAsStateWithLifecycle()
     val notice by app.notice.collectAsStateWithLifecycle()
-    LaunchedEffect(notice) { notice?.let { message = it; app.notice.value = null } }
-    LaunchedEffect(tagged) { if (tagged > 0) { message = "Tagged $tagged new ${if (tagged == 1) "file" else "files"} with MusicBrainz (see Settings)"; app.autoTagged.value = 0 } }
+    LaunchedEffect(notice) { notice?.let { actions.snack(it); app.notice.value = null } }
+    LaunchedEffect(tagged) { if (tagged > 0) { actions.offer("Tagged $tagged new ${if (tagged == 1) "file" else "files"}", "Show") { actions.settings("Tagging") }; app.autoTagged.value = 0 } }
     // Opens where it was left.
     val section by app.settings.lastSection.collectAsStateWithLifecycle()
     val searching = nav.top == Route.Search
@@ -131,15 +140,16 @@ private fun Root(app: PlayaApp) {
             suspend fun showPlaying() { if (app.player.currentTrack != null) sheet.pos.snapTo(0f) }
             when (ask) {
                 is Ask.Search -> if (ask.play) {
-                    if (ask.query.text.isNotBlank()) message = "Finding ${ask.query.text}…"
+                    if (ask.query.text.isNotBlank()) actions.snack("Finding ${ask.query.text}…")
                     val why = app.requests.play(ask.query)
-                    if (why != null) message = why else showPlaying()
+                    if (why != null) actions.offer(why, "Search") { actions.search(ask.query.text) } else showPlaying()
                 } else {
                     SearchState.reset(); SearchState.query = ask.query.text; SearchState.asked = true
                     sheet.pos.snapTo(1f); if (nav.top != Route.Search) nav.push(Route.Search)
                 }
-                is Ask.AudioFile -> { val why = app.requests.open(ask.uri); if (why != null) message = why else showPlaying() }
+                is Ask.AudioFile -> { val why = app.requests.open(ask.uri); if (why != null) actions.offer(why, "Library") { actions.section("Library") } else showPlaying() }
                 is Ask.OpenList -> {
+                    actions.selection.clear()
                     val (kind, id) = ask.key.split(':', limit = 2)
                     // A widget can be a moment behind.
                     val gone = when (kind) {
@@ -147,7 +157,7 @@ private fun Root(app: PlayaApp) {
                         "sh" -> app.db.dao().sharedListsOnce().none { it.id == id.toLong() }
                         else -> false
                     }
-                    if (gone) { message = "That playlist was deleted"; return@launch }
+                    if (gone) { actions.offer("That playlist was deleted. History keeps it.", "History") { actions.section("History & Stats") }; return@launch }
                     val route = when (kind) { "pl" -> Route.PlaylistPage(id.toLong()); "sh" -> Route.SharedPage(id.toLong()); else -> Route.AutoPlaylist(id) }
                     sheet.pos.snapTo(1f); app.settings.setLastSection("Library"); nav.stack.clear(); nav.push(route)
                     if (ask.play) actions.playList(ask.key)
@@ -190,8 +200,17 @@ private fun Root(app: PlayaApp) {
 
     val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { notif.launch(Manifest.permission.POST_NOTIFICATIONS) }
-    LaunchedEffect(ui.error) { ui.error?.let { message = it; ui.error = null } }
-    LaunchedEffect(message, undo) { if (message != null) { delay(if (undo != null) 5000 else 2600); message = null; undo = null } }
+    LaunchedEffect(ui.error) { ui.error?.let { e ->
+        val failed = ui.track
+        when {
+            app.settings.offlineOnly.value && failed?.isOnline == true -> actions.offline { ui.p.prepare(); ui.p.play() }
+            // Only looked for elsewhere if there's something to look for.
+            failed != null && OtherCopy.NONE in e -> actions.offer(e, "Search") { val (by, title) = Names.shown(failed); actions.search("$by $title") }
+            else -> actions.offer(e, "Retry") { ui.p.prepare(); ui.p.play() }
+        }
+        ui.error = null
+    } }
+    LaunchedEffect(message, undo) { message?.let { m -> delay((if (undo != null) 5000L else 2600L) + (m.length - 40).coerceAtLeast(0) * 45L); message = null; undo = null } }
     // Deleting asks here first; files in chosen folders have no trash, so it can't be undone.
     var deleting by remember { mutableStateOf<List<app.playa.data.Track>?>(null) }
     LaunchedEffect(actions.trashRequest) { actions.trashRequest?.let { deleting = it; actions.trashRequest = null } }
@@ -214,24 +233,25 @@ private fun Root(app: PlayaApp) {
         CompositionLocalProvider(LocalActions provides actions, LocalDither provides offline) {
             Idle.Watch(Modifier.fillMaxSize().nightLight()) {
             Box(Modifier.fillMaxSize().background(P.paper)) {
-                Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                // Under Now Playing this can't be seen or touched, so a screen reader passes it over too.
+                Column(Modifier.fillMaxSize().systemBarsPadding().then(if (sheet.isOpen) Modifier.clearAndSetSemantics { } else Modifier)) {
                     Column(Modifier.padding(horizontal = 6.dp).padding(top = 2.dp)) {
                         Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (actions.selection.active) {
-                                Box(Modifier.size(48.dp).tap { actions.selection.clear() }, contentAlignment = Alignment.Center) { Text("✕", style = Type.headline) }
+                                Box(Modifier.size(48.dp).tap { actions.selection.clear() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.Close, "Unselect", tint = P.ink) }
                                 Text("${actions.selection.picks.size}", style = Type.masthead.copy(fontSize = 24.sp), maxLines = 1, modifier = Modifier.weight(1f))
                                 // The actions chosen in Settings as buttons; everything else under ⋮ (tap, or hold and slide).
                                 val all = selectionItems()
                                 val quick by app.settings.quickActions.collectAsStateWithLifecycle()
                                 val shown = quick.mapNotNull { q -> all.firstOrNull { it.first == q || (q == "Star" && it.first == "Unstar") || (q == "Add to playlist" && it.first == "Add to library") || (q == "Add to library" && it.first == "Add to playlist") } }.distinctBy { it.first }
-                                shown.forEach { (label, run) -> LinkText(when (label) { "Star" -> "★"; "Unstar" -> "☆"; else -> brief(label) }, color = P.ink) { run() } }
+                                shown.forEach { (label, run) -> IconBtn(selectionIcon(label), brief(label)) { run() } }
                                 MoreButton(all.filterNot { it in shown }.map { (label, run) -> brief(label) to run })
                             } else {
                                 if (nav.top != null && !searching) Box(Modifier.size(48.dp).tap { nav.pop() }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.ArrowBack, "Back", tint = P.ink) }
                                 // The title is the menu: tap it, or hold and slide to a section.
-                                Box(Modifier.weight(1f).padding(start = if (nav.top != null) 0.dp else 12.dp)) {
+                                Box(Modifier.weight(1f).padding(start = if (nav.top != null && !searching) 0.dp else 12.dp)) {
                                     MenuTitle(menu) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
                                             if (searching && (SearchState.busy || SearchState.albumLoading)) Searching(Type.masthead)
                                             else Text(when { searching -> "Search"; section == "Library" -> "Playa"; else -> section },
                                                 style = if (nav.top != null && !searching) Type.masthead.copy(fontSize = 22.sp, color = P.graphite) else Type.masthead, maxLines = 1)
@@ -240,9 +260,8 @@ private fun Root(app: PlayaApp) {
                                     }
                                 }
                                 // Quick settings, left of search.
-                                Box(Modifier.size(48.dp).tap { quick = !quick }, contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Sharp.Tune, "Quick settings", tint = if (quick) P.accent else P.ink)
-                                }
+                                Box(Modifier.size(48.dp).tapOrHold(onTap = { quick = !quick }, onHold = { quick = false; actions.section("Settings") })
+                                    .semantics { contentDescription = "Quick settings" }, contentAlignment = Alignment.Center) { Gear(tint = if (quick) P.accent else P.ink) }
                                 Box(Modifier.size(48.dp).tap { nav.toggleSearch() }, contentAlignment = Alignment.Center) {
                                     Icon(if (searching) Icons.Sharp.Close else Icons.Sharp.Search, "Search", tint = if (searching) P.accent else P.ink)
                                 }
@@ -283,7 +302,7 @@ private fun Root(app: PlayaApp) {
                         // Quick settings: over the top of the page, not hiding it.
                         androidx.compose.animation.AnimatedVisibility(quick, Modifier.align(Alignment.TopCenter),
                             enter = androidx.compose.animation.expandVertically(Motion.enter(200)), exit = androidx.compose.animation.shrinkVertically(Motion.exit(150))) {
-                            QuickPanel { quick = false }
+                            QuickPanel()
                         }
                         // With the tabs at the bottom (or the playlists open there, adding to them), messages show at the top.
                         val tabsAt by app.settings.homeTabsAt.collectAsStateWithLifecycle()
@@ -316,13 +335,15 @@ private fun Root(app: PlayaApp) {
                 if (!app.settings.introSeen.collectAsStateWithLifecycle().value) Intro { app.settings.setIntroSeen(true) }
                 RenamePopup()
                 StreamSwapPopup()
+                ImportPopup()
+                AskPopup()
                 UpdatePopup()
                 actions.confirming?.let { (text, yes, then) ->
                     Popup({ actions.confirming = null }) {
                         Text(text, style = Type.body)
-                        Row {
-                            LinkText(yes) { actions.confirming = null; then() }
+                        PopupButtons {
                             LinkText("Cancel", color = P.graphite) { actions.confirming = null }
+                            LinkText(yes) { actions.confirming = null; then() }
                         }
                     }
                 }
@@ -331,18 +352,19 @@ private fun Root(app: PlayaApp) {
                         Text(if (list.size == 1) "DELETE THIS FILE?" else "DELETE ${list.size} FILES?", style = Type.kicker)
                         Text("Can't be undone.", style = Type.body)
                         Text(list.take(6).joinToString("\n") { it.title } + if (list.size > 6) "\n…" else "", style = Type.nameSmall, modifier = Modifier.padding(vertical = 6.dp))
-                        Row {
+                        PopupButtons {
+                            LinkText("Cancel", color = P.graphite) { deleting = null }
                             LinkText("Delete") {
                                 deleting = null
                                 app.scope.launch {
                                     val failed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                         list.count { t -> runCatching { app.tagWriter.delete(android.net.Uri.parse(t.uri)) }.getOrDefault(false) != true }
                                     }
-                                    message = if (failed == 0) "Deleted" else "$failed couldn't be deleted"
+                                    if (failed == 0) actions.snack("Deleted")
+                                    else actions.offer("${if (failed == 1) "1 file" else "$failed files"} couldn't be deleted: Playa may have lost access to the folder.", "Folders") { actions.settings("Library") }
                                     app.library.refresh()
                                 }
                             }
-                            LinkText("Cancel", color = P.graphite) { deleting = null }
                         }
                     }
                 }
@@ -365,17 +387,42 @@ private fun Searching(style: androidx.compose.ui.text.TextStyle) {
 
 /** A message at the edge it is put on; it leaves on its own. */
 @Composable
-private fun MessageBar(message: String?, undo: (() -> Unit)?, modifier: Modifier, dismiss: () -> Unit) {
+private fun MessageBar(message: String?, undo: Pair<String, () -> Unit>?, modifier: Modifier, dismiss: () -> Unit) {
     var last by remember { mutableStateOf("") }
-    var lastUndo by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var lastUndo by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     if (message != null) { last = message; lastUndo = undo }
     AnimatedVisibility(message != null, modifier,
         enter = EnterTransition.None, exit = ExitTransition.None) {
-        Row(Modifier.padding(14.dp).fillMaxWidth().background(P.lifted).border(0.5.dp, P.accent).tap(dismiss).padding(start = 14.dp, end = 4.dp),
+        Row(Modifier.padding(horizontal = EDGE, vertical = 12.dp).fillMaxWidth().background(P.lifted).border(0.5.dp, P.accent).tap(dismiss).padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(last, style = Type.body, modifier = Modifier.weight(1f).padding(vertical = 14.dp))
-            lastUndo?.let { u -> LinkText("Undo", Modifier.padding(horizontal = 8.dp)) { u(); dismiss() } }
+            Text(last, style = Type.body, modifier = Modifier.weight(1f).padding(vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite })
+            lastUndo?.let { (label, run) -> LinkText(label, Modifier.padding(horizontal = 10.dp)) { dismiss(); run() } }
         }
     }
 }
 
+/** The picture for a selection button; the words are under ⋮ and read out by a screen reader. */
+private fun selectionIcon(action: String) = when (action) {
+    "Play" -> Icons.Sharp.PlayArrow
+    "Shuffle" -> Icons.Sharp.Shuffle
+    "Play next" -> Icons.AutoMirrored.Sharp.PlaylistPlay
+    "Add to queue" -> Icons.AutoMirrored.Sharp.QueueMusic
+    "Star" -> Icons.Sharp.StarBorder
+    "Unstar" -> Icons.Sharp.Star
+    "Tag with MusicBrainz" -> Icons.Sharp.Sell
+    "Remove from playlist" -> Icons.Sharp.Remove
+    "Delete files" -> Icons.Sharp.Delete
+    else -> Icons.Sharp.Add
+}
+
+/** A question with a few answers, each a button. */
+@UnstableApi
+@Composable
+private fun AskPopup() {
+    val a = LocalActions.current
+    val (question, answers) = a.asking ?: return
+    Popup({ a.asking = null }) {
+        Text(question, style = Type.kicker)
+        PopupButtons { answers.forEach { (label, run) -> LinkText(label) { a.asking = null; run() } } }
+    }
+}

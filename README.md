@@ -43,28 +43,31 @@ it with OkHttp through NetGate a few megabytes at a time. Each stream gets an un
 nothing else is served. HLS streams (rare) still go to libVLC directly.
 
 ## Using it
-- **Offline only** (Settings) blocks every network request; the Search tab disappears. Cached
+- **Offline mode** (the gear, or Settings → Streaming) blocks every network request; the Search tab disappears. Cached
   streams still show and play.
 - **Links from other apps**: YouTube, YouTube Music, SoundCloud and Bandcamp links to a track, album
   or playlist open in Playa to play now, queue, star or add to a playlist. Share the link to Playa,
-  or (Settings → Online → *Open links*) have them open there by themselves.
+  or (Settings → Streaming → *Open links*) have them open there by themselves.
 - **Sharing playlists to Playa**: a Spotify, Apple Music or YouTube playlist link can be kept as it
   is on the site (**Sync**, in the Sync tab on Home, checked when opened) or copied as your own.
 - **Music player for the phone**: apps that ask Android to play a song by name can use Playa: it
   plays from your library if it's there, else from YouTube Music. Audio files opened in a file
   manager play in it too. (Pixel's Now Playing only connects to a fixed list of services.)
-- **Stream cache** (Settings → Online): keeps the streams you play, up to the size you choose
+- **Stream cache** (Settings → Streaming): keeps the streams you play, up to the size you choose
   (1 GB unless changed). On Wi-Fi it also fetches the next 15 in the queue, the 10 latest played, 25
   latest starred, 25 most played and 25 latest added. Cached songs need no connection.
-- **Widgets**: what's playing, and your playlists with the PLAYLISTS and SYNC tabs (tap a list to
-  open it, ▶ to play it).
+- **Widgets**: what's playing (its buttons work with Playa closed too), and your playlists with the
+  PLAYLISTS and SYNC tabs (tap a list to open it, ▶ to play it).
+- **Lists**: tap a song to play the list from there; shuffle is the icon beside ⋮. Everything else,
+  Edit included, is under ⋮. Search opened from a list looks in it first.
+- **Now Playing**: swipe the cover for the next or previous song.
 - **Order**: the library sorts A–Z, by release year, or by the artists you played last.
-- **Quick settings** (the sliders button left of search): offline, Light / Dark / Night, streams in
-  the library, and Import, Equaliser and Sleep timer. Night light draws everything in the warm
+- **Quick settings** (the gear left of search; hold it for all of Settings): offline, night mode, streams in
+  the library, and Import, Equaliser and Sleep timer. Night mode draws everything in the warm
   light of a 1,000 K lamp (adjustable), always on, or on a routine (Settings → Look).
 - **Autoplay**: tap the line at the end of the queue (○ off, ∞ on). Near the end of the queue
   Playa adds about eight more, grey until they play, chosen from the last few tracks with YouTube
-  Music's radio and ListenBrainz's similar artists (and, with your keys in Settings → Online, your
+  Music's radio and ListenBrainz's similar artists (and, with your keys in Settings → Accounts, your
   ListenBrainz token and a Last.fm API key). One song per artist per batch; Settings → Playback sets
   how much leans to artists new to you (Discover by default) and the order.
 - **Equaliser** (Quick settings, or Settings → Playback): libVLC's ten bands as sliders
@@ -78,8 +81,8 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   Debug builds: `adb shell am broadcast -a app.playa.DEBUG_AUTO` logs that tree (tag PlayaAuto).
 - **Backup** (Settings → Backup): playlists, stars, Sync, history and settings in one file,
   optionally locked with a password (AES-256-GCM). Spotify/Apple keys are never included.
-- **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then Playlists →
-  Import from NewPipe and pick the zip. Bookmarked remote playlists are fetched too (when online).
+- **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then in Playa
+  the gear → Import → NewPipe, and pick the zip. Bookmarked remote playlists are fetched too (when online).
 - **Downloads** go to `Music/Playa`, M4A where available so they can be tagged.
 - **Artist pages**: tap an artist's name, or an artist in search. What you have by them, then the
   rest of their releases with covers, to stream or download, then similar artists. Releases come
@@ -94,14 +97,14 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   in its place in playlists, stars and history.
 - **Star any song**, in search results too: a stream needn't be in a playlist first. It shows in Starred tracks.
 - **Star an artist**: ☆ on their page. Starred artists lead the ★ view on Home, and autoplay leans to them.
-- **Descriptions and chapters**: for a YouTube stream of ten minutes or more, ABOUT in Now Playing shows the
+- **Descriptions and chapters**: for a YouTube stream of ten minutes or more, ⓘ in Now Playing shows the
   video's description; tap a chapter, or any time in the text, to go there.
 - **Age-restricted songs**: when YouTube only plays a song to people signed in and over 18, Playa plays or
   downloads another copy of the same recording (another upload, SoundCloud or Bandcamp), and says so.
 - **Any script**: import and Sync match songs whether a site writes them in their own script or in Latin
   letters, with or without accents.
 - **Updates**: once a day Playa asks GitHub whether a newer version is out and offers it (Update, Later or Skip).
-  Nothing is downloaded by itself, and with Offline only on it doesn't look.
+  Nothing is downloaded by itself, and with offline mode on it doesn't look.
 - **Autoplay** prefers less-played songs, follows what you keep in your library, and never brings back
   a song it played that you didn't keep.
 - **Tagger**: ⋮ on a song → Tag, or ⋮ on an album/folder/artist header for album mode.

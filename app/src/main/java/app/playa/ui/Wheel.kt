@@ -76,9 +76,9 @@ fun WheelSetting(label: String, value: Int, options: List<Int>, show: (Int) -> S
         Popup({ open = false }) {
             Text(label.uppercase(), style = Type.kicker)
             NumberWheel(options, pick, { pick = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp), label = show)
-            Row {
-                LinkText("Done") { onSet(pick); open = false }
+            PopupButtons {
                 LinkText("Cancel", color = P.graphite) { open = false }
+                LinkText("Set") { onSet(pick); open = false }
             }
         }
     }

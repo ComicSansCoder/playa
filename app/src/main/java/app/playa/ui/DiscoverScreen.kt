@@ -1,5 +1,9 @@
 package app.playa.ui
 
+import androidx.compose.material.icons.sharp.StarBorder
+import androidx.compose.material.icons.sharp.Star
+import androidx.compose.material.icons.sharp.Download
+import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -30,31 +34,21 @@ fun shortDate(d: String): String {
 }
 
 /**
- * A release you don't have, greyed: its title, artist, date and type, and three buttons: Stream
- * (found on YouTube Music), Playa (downloaded in the app) and Seeker (searched on Soulseek).
+ * A release you don't have, greyed: tap it to stream it (found on YouTube Music), or download it
+ * the way Settings says (with Playa or Seeker).
  */
 @UnstableApi
 @Composable
 fun ReleaseRow(r: Release, showArtist: Boolean, fresh: Boolean = false) {
     val a = LocalActions.current
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 8.dp)) {
-        Box(Modifier.padding(top = 2.dp, end = 12.dp).alpha(0.8f)) { Artwork(r.art, 72.dp) }
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).alpha(0.6f)) {
-                    Text(r.title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(if (showArtist) r.artist else null).joinToString(""), style = Type.nameSmall, maxLines = 1)
-                }
-                if (fresh) Text("●", style = Type.meta.copy(color = P.accent), modifier = Modifier.padding(horizontal = 6.dp))
-                Text(listOf(shortDate(r.date), r.type).filter { it.isNotBlank() }.joinToString(" · "), style = Type.meta)
-            }
-            Row {
-                LinkText("Stream", color = P.graphite) { a.getRelease(r, download = false) }
-                LinkText("Playa", color = P.graphite) { a.getRelease(r, download = true) }
-                LinkText("Seeker", color = P.graphite) { a.soulseekQuery("${r.artist} ${r.title}") }
-            }
-            Rule(modifier = Modifier.padding(top = 4.dp))
+    Row(Modifier.fillMaxWidth().tap { a.getRelease(r, download = false) }.padding(horizontal = EDGE, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.alpha(0.8f)) { Artwork(r.art, 56.dp) }
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp).alpha(0.75f)) {
+            Text(r.title, style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(r.artist.takeIf { showArtist }, shortDate(r.date).takeIf { it.isNotBlank() }, r.type.takeIf { it.isNotBlank() }).joinToString(" · "), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (fresh) Text("●", style = Type.meta.copy(color = P.accent), modifier = Modifier.padding(end = 4.dp))
+        IconBtn(Icons.Sharp.Download, "Download ${r.title}", Modifier.offset(x = 10.dp), tint = P.graphite) { a.download(r) }
     }
 }
 
@@ -63,9 +57,9 @@ fun ReleaseRow(r: Release, showArtist: Boolean, fresh: Boolean = false) {
 @Composable
 fun NameRow(names: List<Pair<String, String?>>) {
     val a = LocalActions.current
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = EDGE, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         names.forEach { (n, why) ->
-            Column(Modifier.padding(4.dp).border(1.dp, P.hairline).tap { a.nav.push(Route.ArtistPage(n)) }.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Column(Modifier.border(1.dp, P.hairline).tap { a.nav.push(Route.ArtistPage(n)) }.padding(horizontal = 10.dp, vertical = 6.dp)) {
                 Text(n, style = Type.name, maxLines = 1)
                 if (why != null) Text(why, style = Type.meta, maxLines = 1)
             }
@@ -109,23 +103,24 @@ fun ArtistPage(name: String, ui: PlayerUi) {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Text(name, style = Type.nameBig, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    // ☆ / ★: starred artists lead the ★ feed on Home, and autoplay leans to them.
-                    val starred = a.artistStarred(name)
-                    Text(if (starred) "★" else "☆", style = Type.nameBig.copy(color = if (starred) P.accent else P.graphite),
-                        modifier = Modifier.tap { a.toggleArtistStar(name) }.padding(start = 10.dp, end = 4.dp))
+            Row(Modifier.padding(horizontal = EDGE).padding(top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = Type.nameBig, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(if (tracks.isEmpty()) "Not in your library yet" else listOfNotNull(
+                        albums.size.takeIf { it > 0 }?.let { if (it == 1) "1 album" else "$it albums" }, songs(tracks.size)).joinToString(" · "), style = Type.meta)
                 }
-                Text(if (tracks.isEmpty()) "Nothing by them in your library" else (if (albums.isEmpty()) "" else "${albums.size} ${if (albums.size == 1) "album" else "albums"} · ") + "${tracks.size} ${if (tracks.size == 1) "track" else "tracks"} · ${fmt(tracks.sumOf { it.durationMs })}", style = Type.meta)
-                if (tracks.isNotEmpty()) PlayShuffle(tracks)
+                // Its songs here are only the ones outside your albums, so all of it has a Play of its own.
+                if (tracks.isNotEmpty()) { PlayAllButton(tracks); ShuffleButton(tracks) }
+                // ☆ / ★: starred artists lead the ★ feed on Home, and autoplay leans to them.
+                val starred = a.artistStarred(name)
+                IconBtn(if (starred) Icons.Sharp.Star else Icons.Sharp.StarBorder, if (starred) "Unstar" else "Star", Modifier.offset(x = 10.dp), tint = if (starred) P.accent else P.graphite) { a.toggleArtistStar(name) }
             }
             Rule()
         }
         if (albums.isNotEmpty()) item { ListHeading("In your library") }
         albums.chunked(2).forEach { row ->
             item(key = "al:" + row.joinToString { it.id.toString() }) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { al -> AlbumSquare(al, Modifier.weight(1f)) { a.nav.push(Route.AlbumPage(al.id)) } }
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
@@ -135,9 +130,9 @@ fun ArtistPage(name: String, ui: PlayerUi) {
             item { ListHeading(if (albums.isEmpty()) "In your library" else "Other tracks") }
             itemsIndexed(loose, key = { i, t -> "t:$i:${t.key}" }) { i, t -> TrackRow(t, loose, i, ui.track?.key == t.key, sub = featuring(t.artist, name)) }
         }
-        if (offline) item { Text("More when online.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        if (offline) item { Empty("The rest of their releases need a connection, and Playa is in offline mode.", "Online") { a.goOnline() } }
         if (loading && info == null) item { Loading("Looking up their releases", Modifier.padding(horizontal = 18.dp)) }
-        err?.let { e -> item { Text(e, style = Type.deck, modifier = Modifier.padding(18.dp)) } }
+        err?.let { e -> if (!loading && !offline) item { Empty(e, "Retry") { a.app.artists.open(name, again = true) } } }
         info?.let { i ->
             if (missing.isNotEmpty()) {
                 item { ListHeading("Not in your library · ${missing.size}") }
@@ -147,11 +142,7 @@ fun ArtistPage(name: String, ui: PlayerUi) {
             if (similar.isNotEmpty()) { item { ListHeading("Similar") }; item { NameRow(similar) } }
             if (i.appearsWith.isNotEmpty()) { item { ListHeading("Appears with") }; item { NameRow(i.appearsWith.map { it.name to it.why }) } }
             if (loading) item { Loading("Looking again", Modifier.padding(horizontal = 18.dp)) }
-            else item {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    LinkText("Look up again", color = P.graphite, enabled = !offline) { a.app.artists.open(name, again = true) }
-                }
-            }
+            else if (err == null) item { LinkText("Refresh", Modifier.padding(horizontal = EDGE, vertical = 8.dp), color = P.graphite, enabled = !offline) { a.app.artists.open(name, again = true) } }
         }
         item { Spacer(Modifier.height(30.dp)) }
     }
@@ -172,17 +163,15 @@ fun ReleasesPage(ui: PlayerUi) {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+            Column(Modifier.padding(horizontal = EDGE, vertical = 10.dp)) {
                 Text("New from your artists", style = Type.nameBig)
                 Text("Last ${if (weeks == 1) "week" else "$weeks weeks"}", style = Type.meta)
-                Row {
-                    LinkText("Check now", color = P.graphite, enabled = !checking) { r.check(force = true) }
-                }
+                LinkText("Check", color = P.graphite, enabled = !checking) { if (a.app.settings.offlineOnly.value) a.offline { r.check(force = true) } else r.check(force = true) }
             }
             Rule()
             if (checking) Loading("Checking", Modifier.padding(horizontal = 18.dp))
         }
-        if (list.isEmpty() && !checking) item { Text("Nothing new yet.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
+        if (list.isEmpty() && !checking) item { Empty("Nothing new from artists in your library in the last ${if (weeks == 1) "week" else "$weeks weeks"}.", if (weeks < 4) "Longer" else null) { a.app.settings.setReleaseWeeks(4) } }
         itemsIndexed(list, key = { n, r -> "$n:" + r.id }) { _, rel -> ReleaseRow(rel, showArtist = true, fresh = rel.id !in seenAtOpen) }
     }
 }

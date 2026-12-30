@@ -1,5 +1,8 @@
 package app.playa.ui
 
+import androidx.compose.material.icons.sharp.PlayArrow
+import androidx.compose.material.icons.sharp.Download
+import androidx.compose.material.icons.Icons
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -92,11 +95,12 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
     var info by remember(t.key) { mutableStateOf<RecordingInfo?>(null) }
     var looking by remember(t.key) { mutableStateOf(!offline) }
     var failed by remember(t.key) { mutableStateOf<String?>(null) }
-    LaunchedEffect(t.key, offline) {
+    var tries by remember(t.key) { mutableIntStateOf(0) }
+    LaunchedEffect(t.key, offline, tries) {
         if (offline) return@LaunchedEffect
-        looking = true
-        runCatching { TrackLookup.find(a.app, local, artist, title) }.onSuccess { info = it; if (it == null) failed = "MusicBrainz doesn't know this track." }
-            .onFailure { failed = Online.explain(it) }
+        looking = true; failed = null
+        runCatching { TrackLookup.find(a.app, local, artist, title) }.onSuccess { info = it; if (it == null) failed = "MusicBrainz doesn't know this song by its title and artist." }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed = Online.explain(it) }
         looking = false
     }
     val heard by produceState(emptyList<Long>(), t.key) { value = (a.dao.playTimes(t.key) + if (local.key != t.key) a.dao.playTimes(local.key) else emptyList()).sorted() }
@@ -112,7 +116,7 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
         item {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+            Column(Modifier.padding(horizontal = EDGE, vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Artwork(t.artUri, 110.dp)
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
@@ -122,10 +126,11 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
                             modifier = Modifier.tap { if (lib.albums.any { it.id == local.albumId }) a.nav.push(Route.AlbumPage(local.albumId)) }) }
                     }
                 }
-                Row(Modifier.padding(top = 8.dp)) {
-                    LinkText("Play") { a.play(listOf(t), 0) }
-                    LinkText("Next", color = P.graphite) { a.playNext(listOf(t)) }
-                    if (t.isOnline) LinkText("Copy link", color = P.graphite) { a.copyLink(t) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    PlayAllButton(listOf(t))
+                    Spacer(Modifier.weight(1f))
+                    Mark(!local.isOnline, a.starKey(t), canStar = true) { a.toggleStar(t) }
+                    MoreButton(songItems(a, t), Modifier.offset(x = EDGE), tint = P.graphite)
                 }
                 Spacer(Modifier.height(6.dp))
                 facts.forEach { (k, v) -> InfoRow(k, v) }
@@ -137,31 +142,29 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
             }
             Rule()
         }
-        if (offline) item { Text("More when online.", style = Type.deck, modifier = Modifier.padding(18.dp)) }
-        if (looking) item { Loading("Looking it up on MusicBrainz", Modifier.padding(horizontal = 18.dp)) }
-        if (!looking && info == null) failed?.let { f -> item { Text(f, style = Type.deck, modifier = Modifier.padding(18.dp)) } }
+        if (offline) item { Empty("Its release and genres need a connection, and Playa is in offline mode.", "Online") { a.goOnline() } }
+        if (looking) item { Loading("Looking it up on MusicBrainz", Modifier.padding(horizontal = EDGE)) }
+        if (!looking && info == null) failed?.let { f -> item { Empty(f, "Retry") { tries++ } } }
         info?.let { i ->
             i.album?.let { al ->
                 item {
                     ListHeading("Album · ${al.title}" + (al.date.take(4).takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""))
-                    Row(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.padding(horizontal = EDGE, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Artwork(al.art, 72.dp)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Text("${al.type} · ${i.albumTracks.size} tracks · ${fmt(i.albumTracks.sumOf { it.lengthMs })}", style = Type.meta)
                             val have = i.albumTracks.count { fileFor(it.tags.title) != null }
                             Text(if (have == 0) "None of it in your library" else "$have of ${i.albumTracks.size} in your library", style = Type.meta)
-                            Row {
-                                LinkText("Stream", color = P.graphite) { a.getRelease(al, download = false) }
-                                LinkText("Playa", color = P.graphite) { a.getRelease(al, download = true) }
-                            }
                         }
+                        IconBtn(Icons.Sharp.PlayArrow, "Stream the album", tint = P.accent, iconSize = 30.dp) { a.getRelease(al, download = false) }
+                        IconBtn(Icons.Sharp.Download, "Download the album", Modifier.offset(x = 10.dp), tint = P.graphite) { a.download(al) }
                     }
                 }
                 itemsIndexed(i.albumTracks, key = { n, _ -> "at:$n" }) { _, rt ->
                     val file = fileFor(rt.tags.title)
                     val thisOne = same(rt.tags.title, title)
                     Row(Modifier.fillMaxWidth().then(if (file != null) Modifier.tap { a.play(listOf(file), 0) } else Modifier)
-                        .padding(horizontal = 18.dp, vertical = 7.dp).alpha(if (file != null || thisOne) 1f else 0.55f), verticalAlignment = Alignment.CenterVertically) {
+                        .padding(horizontal = EDGE, vertical = 7.dp).alpha(if (file != null || thisOne) 1f else 0.55f), verticalAlignment = Alignment.CenterVertically) {
                         Text("%02d".format(rt.tags.track ?: 0), style = Type.meta, modifier = Modifier.width(34.dp))
                         Text(rt.tags.title, style = Type.name.copy(color = if (thisOne) P.accent else P.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(if (file != null) "◆" else "", style = Type.nameSmall, modifier = Modifier.padding(horizontal = 8.dp))

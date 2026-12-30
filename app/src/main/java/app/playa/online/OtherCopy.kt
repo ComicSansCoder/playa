@@ -15,7 +15,8 @@ import kotlin.math.abs
  */
 object OtherCopy {
     /** Nothing else has it. */
-    class None(cause: Throwable) : Exception("YouTube only plays this to people signed in and over 18, and no other copy of it was found.", cause)
+    class None(cause: Throwable) : Exception(NONE, cause)
+    const val NONE = "YouTube only plays this to people signed in and over 18, and no other copy of it was found."
 
     /** YouTube says it in more than one way: mostly as "not available", with the reason only in words. */
     fun isAge(e: Throwable) = e is AgeRestrictedContentException ||

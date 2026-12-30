@@ -1,6 +1,5 @@
 package app.playa.ui
 
-import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,11 +18,11 @@ fun UpdatePopup() {
     val version = v?.takeIf { seen } ?: return
     Popup({ u.later() }) {
         Text("PLAYA $version IS OUT", style = Type.kicker)
-        Text("You have ${app.playa.BuildConfig.VERSION_NAME}. Download it from GitHub and open it to install; everything stays as it is.", style = Type.body)
-        Row {
-            LinkText("Update") { u.later(); a.openUpdate() }
-            LinkText("Later", color = P.graphite) { u.later() }
+        Text("You have ${app.playa.BuildConfig.VERSION_NAME}. Install it over this one; your music and settings stay.", style = Type.body)
+        PopupButtons {
             LinkText("Skip", color = P.graphite) { u.skip() }
+            LinkText("Later", color = P.graphite) { u.later() }
+            LinkText("Update") { u.later(); a.openUpdate() }
         }
     }
 }

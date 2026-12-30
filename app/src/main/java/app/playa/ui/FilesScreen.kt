@@ -86,14 +86,16 @@ fun FilesScreen() {
         items = withContext(Dispatchers.IO) { if (here == null) roots() else children(here) }
     }
     /** After changing files: list again and let the library catch up (moved files keep their playlists). */
-    fun changed(msg: String) { reload++; a.snack(msg); app.library.refresh() }
+    fun changed() { reload++; app.library.refresh() }
 
     fun run(label: String, work: suspend () -> String) {
         busy = label
         // On the app's scope: leaving the page doesn't stop a move or a delete half way.
         app.scope.launch {
-            val msg = try { withContext(Dispatchers.IO) { work() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { "Couldn't: ${e.message ?: e.javaClass.simpleName}" }
-            busy = null; changed(msg)
+            try { val msg = withContext(Dispatchers.IO) { work() }; a.snack(msg) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { a.offer("$label didn't work: ${why(e)}", "Retry") { run(label, work) } }
+            finally { busy = null; changed() }
         }
     }
 
@@ -102,10 +104,10 @@ fun FilesScreen() {
 
     Column(Modifier.fillMaxSize()) {
         // Where we are, as a path you can tap back along.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
             Text("Folders", style = Type.action.copy(color = if (here == null) P.ink else P.accent),
-                modifier = Modifier.tap { st.path.clear() }.padding(vertical = 10.dp, horizontal = 4.dp))
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                modifier = Modifier.tap { st.path.clear() }.padding(vertical = 10.dp))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 st.path.forEachIndexed { i, d ->
                     Text(" / ", style = Type.meta)
                     Text(d.name, style = Type.nameSmall.copy(color = if (i == st.path.lastIndex) P.ink else P.accent), maxLines = 1,
@@ -114,20 +116,20 @@ fun FilesScreen() {
             }
         }
         // What can be done here, or to the selection.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selected.isNotEmpty()) {
-                Text("${selected.size} selected", style = Type.meta, modifier = Modifier.padding(horizontal = 4.dp))
+                Text("${selected.size} selected", style = Type.meta)
                 Spacer(Modifier.weight(1f))
                 if (selected.size == 1) LinkText("Rename") { renaming = selected.first() }
-                LinkText("Cut") { here?.let { p -> st.clipboard.clear(); st.clipboard.addAll(selected.map { it to p }) }; a.snack("Open a folder and Paste"); selected.clear() }
-                MenuButton("More", listOf(
-                        "Rename by naming script" to {
+                LinkText("Cut") { here?.let { p -> st.clipboard.clear(); st.clipboard.addAll(selected.map { it to p }) }; a.snack("Now open the folder it goes in, and tap Paste."); selected.clear() }
+                MoreButton(listOf(
+                        "Rename by script" to {
                             val pick = selected.toList()
                             busy = "Reading tags"
                             scope.launch {
-                                try { scriptPlan = withContext(Dispatchers.IO) { audioIn(pick).map { d -> d to runCatching { app.tagWriter.scriptTarget(d.uri, script, libraryFolder) }.getOrElse { "can't read: ${it.message}" } } } }
+                                try { scriptPlan = withContext(Dispatchers.IO) { audioIn(pick).map { d -> d to runCatching { app.tagWriter.scriptTarget(d.uri, script, libraryFolder) }.getOrElse { "stays as it is: ${why(it)}" } } } }
                                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                                catch (e: Exception) { a.snack("Couldn't: ${e.message ?: e.javaClass.simpleName}") }
+                                catch (e: Exception) { a.offer("The tags couldn't be read: ${why(e)}", "Rescan") { app.library.refresh() } }
                                 finally { busy = null }
                             }
                         },
@@ -135,23 +137,24 @@ fun FilesScreen() {
                         *(selected.singleOrNull()?.takeIf { it.dir }?.let { d ->
                             val path = d.id.substringAfter(':')
                             val on = path in app.settings.folderPlaylists.value
-                            arrayOf((if (on) "Remove from playlists" else "Show as playlist") to {
+                            arrayOf((if (on) "✓ Playlist" else "Playlist") to {
                                 app.settings.setFolderPlaylist(path, !on); selected.clear()
-                                a.snack(if (on) "Removed from playlists" else "\"${d.name}\" is now a playlist on the home page")
+                                if (on) a.undoable("${d.name} is no longer a playlist") { app.settings.setFolderPlaylist(path, true) }
+                                else a.offer("${d.name} is now a playlist on Home", "Open") { a.nav.push(Route.AutoPlaylist("folder:$path")) }
                             })
                         } ?: emptyArray()),
                         "Delete" to { deleting = selected.toList() },
-                        "Clear selection" to { selected.clear() },
-                    ))
+                        "Unselect" to { selected.clear() },
+                    ), Modifier.offset(x = EDGE))
             } else if (here != null) {
-                LinkText("New folder") { creating = true }
+                LinkText("New") { creating = true }
                 if (st.clipboard.isNotEmpty()) {
-                    LinkText("Paste ${st.clipboard.size} here") {
+                    LinkText("Paste") {
                         val target = here; val moves = st.clipboard.toList(); st.clipboard.clear()
                         run("Moving") {
                             var ok = 0
                             for ((d, from) in moves) runCatching { DocumentsContract.moveDocument(cr, d.uri, from.uri, target.uri) }.onSuccess { if (it != null) ok++ }
-                            if (ok == moves.size) "Moved $ok" else "Moved $ok of ${moves.size}"
+                            if (ok == moves.size) "Moved $ok" else if (ok == 0) error("Android refused the move; the folder may be on another drive") else "Moved $ok of ${moves.size}; the rest are where they were"
                         }
                     }
                     LinkText("Cancel", color = P.graphite) { st.clipboard.clear() }
@@ -160,10 +163,11 @@ fun FilesScreen() {
         }
         Rule()
         busy?.let {
-            Loading(it, Modifier.padding(horizontal = 18.dp))
+            Loading(it, Modifier.padding(horizontal = EDGE))
         }
-        if (here == null && items.isEmpty()) Text("No music folders yet. Add one in Settings.", style = Type.deck, modifier = Modifier.padding(18.dp))
-        if (here != null && items.isEmpty() && busy == null) Text("Empty folder.", style = Type.deck, modifier = Modifier.padding(18.dp))
+        val addFolder = rememberAddFolder()
+        if (folders.isEmpty()) Empty("No music folders yet. Pick the one with your music in it.", "Choose") { addFolder() }
+        if (here != null && items.isEmpty() && busy == null) Empty("This folder is empty.", "Back") { st.path.removeLastOrNull() }
         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
         LazyColumn(Modifier.fillMaxSize().snakeRail(listState), state = listState) {
             items(items, key = { it.tree + it.id }) { d ->
@@ -175,19 +179,19 @@ fun FilesScreen() {
                                 selected.isNotEmpty() && here != null -> if (sel) selected.remove(d) else selected.add(d)
                                 d.dir -> st.path.add(d)
                                 d.audio -> app.library.library.value.songs.firstOrNull { it.uri == d.uri.toString() }?.let { t -> a.play(listOf(t), 0) }
-                                    ?: a.snack("Not in the library yet. Rescan in Settings.")
+                                    ?: a.offer("Playa hasn't read this file into the library yet.", "Rescan") { app.library.refresh() }
                             }
                         },
                         // The chosen folders themselves can't be renamed or moved, only what's inside.
                         onHold = { if (here != null) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); if (sel) selected.remove(d) else selected.add(d) } },
-                    ).padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ).padding(horizontal = EDGE, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(when { sel -> Icons.Sharp.Folder.takeIf { d.dir } ?: Icons.Sharp.MusicNote; d.dir -> Icons.Sharp.Folder; d.audio -> Icons.Sharp.MusicNote; else -> Icons.Sharp.InsertDriveFile },
                         null, Modifier.size(22.dp), tint = when { sel -> P.accent; d.dir -> P.ink; d.audio -> P.graphite; else -> P.hairline })
                     Column(Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(d.name, style = Type.name.copy(color = if (d.dir || d.audio) P.ink else P.graphite), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (!d.dir) Text("%.1f MB".format(d.size / 1_048_576.0), style = Type.meta)
                     }
-                    if (sel) Text("✓", style = Type.action)
+                    if (sel) Tick(true)
                 }
             }
         }
@@ -208,14 +212,17 @@ fun FilesScreen() {
         Popup({ deleting = null }) {
             val dirs = list.count { it.dir }
             Text(if (list.size == 1) "DELETE ${if (dirs == 1) "THIS FOLDER" else "THIS FILE"}?" else "DELETE ${list.size} ITEMS?", style = Type.kicker)
-            Text((if (dirs > 0) "Folders are deleted with everything in them. " else "") + "This removes them from the phone for good and can't be undone.", style = Type.body)
+            Text((if (dirs > 0) "Folders are deleted with everything in them. " else "") + "This can't be undone.", style = Type.body)
             Text(list.take(6).joinToString("\n") { (if (it.dir) "▸ " else "") + it.name } + if (list.size > 6) "\n…" else "", style = Type.nameSmall, modifier = Modifier.padding(vertical = 6.dp))
-            Row {
+            PopupButtons {
+                LinkText("Cancel", color = P.graphite) { deleting = null }
                 LinkText("Delete") {
                     deleting = null
-                    run("Deleting") { val ok = list.count { runCatching { DocumentsContract.deleteDocument(cr, it.uri) }.getOrDefault(false) }; "Deleted $ok of ${list.size}" }
+                    run("Deleting") {
+                        val ok = list.count { runCatching { DocumentsContract.deleteDocument(cr, it.uri) }.getOrDefault(false) }
+                        if (ok == list.size) (if (ok == 1) "Deleted" else "Deleted $ok") else if (ok == 0) error("Android refused; the files may be in use or protected") else "Deleted $ok of ${list.size}; the rest are still there"
+                    }
                 }
-                LinkText("Cancel", color = P.graphite) { deleting = null }
             }
         }
     }
@@ -230,8 +237,9 @@ fun FilesScreen() {
                     Text("→ $to", style = Type.nameSmall.copy(color = P.ink), modifier = Modifier.padding(bottom = 6.dp))
                 }
             }
-            Row {
-                LinkText("Apply", enabled = plan.isNotEmpty()) {
+            PopupButtons {
+                LinkText("Cancel", color = P.graphite) { scriptPlan = null }
+                LinkText("Rename", enabled = plan.isNotEmpty()) {
                     scriptPlan = null
                     val emptied = st.path.lastOrNull()
                     run("Renaming by script") {
@@ -250,9 +258,15 @@ fun FilesScreen() {
                     // The folder we were in may be gone now.
                     if (emptied != null) st.path.clear()
                 }
-                LinkText("Cancel", color = P.graphite) { scriptPlan = null }
             }
         }
     }
 }
 
+
+/** What went wrong with a file, in words; Android often gives none. */
+private fun why(e: Throwable) = when (e) {
+    is SecurityException -> "Playa may not change this folder. Choose it again in Settings."
+    is java.io.FileNotFoundException -> "the file isn't there any more."
+    else -> (e.message?.takeIf { it.isNotBlank() } ?: "Android gave no reason").trimEnd('.') + "."
+}

@@ -318,7 +318,7 @@ class TagWriter(private val ctx: Context) {
                 return (it.getString(0) ?: "track") to (if (path.isEmpty()) "" else "$path/")
             }
         }
-        error("File not found")
+        error("The file isn't there any more: moved or deleted")
     }
 
     private fun copyToCache(uri: Uri, ext: String): File {

@@ -91,6 +91,10 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     val introSeen: StateFlow<Boolean> = prefs.map { it[kIntro] ?: !it[kFolders].isNullOrEmpty() }
         .stateIn(scope, SharingStarted.Eagerly, initial[kIntro] ?: !initial[kFolders].isNullOrEmpty())
     fun setIntroSeen(v: Boolean) = set(kIntro, v)
+    private val kTips = stringSetPreferencesKey("tips")
+    /** The one-line hints already shown. */
+    val tips: StateFlow<Set<String>> = prefs.map { it[kTips] ?: emptySet() }.stateIn(scope, SharingStarted.Eagerly, initial[kTips] ?: emptySet())
+    fun setTip(id: String) = change { p -> p[kTips] = (p[kTips] ?: emptySet()) + id }
     /** Optional contact for MusicBrainz's User-Agent. Empty = none sent. */
     val mbContact = pref(kContact, "")
     val accent = pref(kAccent, "red")
@@ -277,13 +281,35 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     private val kNightFrom = intPreferencesKey("night_from")
     private val kNightTo = intPreferencesKey("night_to")
     private val kNightK = intPreferencesKey("night_kelvin")
+    /** What the night light was before it was switched on by hand. */
+    private val kNightBefore = stringPreferencesKey("night_before")
     private val kNightSnooze = longPreferencesKey("night_snooze")
     /** "Dark", "Light" or "System" (follows the phone). */
     val theme = pref(kTheme, "Dark")
     fun setTheme(v: String) = set(kTheme, v)
     /** Night light: "Off", "On" or "Routine" (between [nightFrom] and [nightTo], minutes after midnight). */
     val nightLight = pref(kNight, "Off")
-    fun setNightLight(v: String) { set(kNight, v); set(kNightSnooze, 0L) }
+    fun setNightLight(v: String) = change { p -> p[kNight] = v; p[kNightSnooze] = 0L; p.remove(kNightBefore) }
+    /**
+     * Night mode on or off now, whatever theme is chosen. A routine isn't lost by it: switched off, it
+     * comes back the next evening; switched on early, it's a routine again once it's switched off.
+     */
+    fun toggleNight() {
+        val on = nightOn(); val ends = nightEnds(); val inRoutine = inRoutine()
+        change { p ->
+            val mode = p[kNight] ?: "Off"
+            when {
+                on && mode == "Routine" -> p[kNightSnooze] = ends
+                on -> {
+                    val back = p[kNightBefore] ?: "Off"
+                    p[kNight] = back; p.remove(kNightBefore)
+                    p[kNightSnooze] = if (back == "Routine" && inRoutine) ends else 0L
+                }
+                mode == "Routine" && (p[kNightSnooze] ?: 0L) > System.currentTimeMillis() && inRoutine -> p[kNightSnooze] = 0L
+                else -> { if (mode == "Routine") p[kNightBefore] = mode; p[kNight] = "On"; p[kNightSnooze] = 0L }
+            }
+        }
+    }
     val nightFrom = pref(kNightFrom, 22 * 60)
     fun setNightFrom(v: Int) = set(kNightFrom, v.mod(24 * 60))
     val nightTo = pref(kNightTo, 7 * 60)
@@ -298,13 +324,14 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     /** Whether the night light is on at [now]. */
     fun nightOn(now: java.time.LocalDateTime = java.time.LocalDateTime.now()): Boolean = when (nightLight.value) {
         "On" -> true
-        "Routine" -> {
-            val m = now.hour * 60 + now.minute
-            val from = nightFrom.value; val to = nightTo.value
-            val inside = if (from <= to) m in from until to else m >= from || m < to
-            inside && System.currentTimeMillis() >= nightSnooze.value
-        }
+        "Routine" -> inRoutine(now) && System.currentTimeMillis() >= nightSnooze.value
         else -> false
+    }
+    /** Whether [now] is between the routine's hours. */
+    private fun inRoutine(now: java.time.LocalDateTime = java.time.LocalDateTime.now()): Boolean {
+        val m = now.hour * 60 + now.minute
+        val from = nightFrom.value; val to = nightTo.value
+        return if (from <= to) m in from until to else m >= from || m < to
     }
     /** When the routine's window now running ends (epoch ms), for snoozing it. */
     fun nightEnds(): Long {
@@ -343,7 +370,7 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
 
     // ---- All settings at once: backups and "Restore to defaults" ----
     /** Not settings but the library itself, or places: never reset, never carried to another phone. */
-    private val local = setOf("library_tree", "music_trees", "search_history", "auto_tag_log", "release_seen", "night_snooze", "last_section", "intro_seen")
+    private val local = setOf("library_tree", "music_trees", "search_history", "auto_tag_log", "release_seen", "night_snooze", "last_section", "intro_seen", "tips")
 
     /** Every setting as JSON (typed), for a backup. */
     fun exportJson(): org.json.JSONObject {
@@ -378,6 +405,9 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
         change { p -> good.forEach { (k, v) -> SettingsSchema.put(p, k, v) } }
         return good.size
     }
+
+    /** Takes [resetToDefaults] back: [o] is what [exportJson] gave just before, so every list is still the one it was. */
+    fun undoReset(o: org.json.JSONObject) = importJson(o, Regex("(pl|sh):\\d+").findAll(o.toString()).associate { it.value to it.value })
 
     /** Every setting back to how Playa comes (the music folders, history and logs stay). */
     fun resetToDefaults() = change { p -> p.asMap().keys.filter { it.name !in local }.forEach { p.remove(it) } }

@@ -45,27 +45,27 @@ private fun LazyListState.progress(): Float {
 
 /**
  * A scroll rail for long pages, in the buffering sign's square pixels (the mini player's size), in
- * a strip as wide as the library's letter rail on the side chosen for it. The snake grows down
+ * the margin on the side chosen for it, so the rows are as wide as on any page. The snake grows down
  * from the top to where the page is: three squares at the top, the whole rail at the end, its
  * head (the lowest square) brightest. Drag it up or down and its head follows the finger. It waits
  * for a vertical drag, so a back swipe from the edge passes through. Short pages don't get one.
  */
 @Composable
-fun Modifier.snakeRail(state: LazyListState): Modifier {
+fun Modifier.snakeRail(state: LazyListState, /** Off while rows are being dragged by a handle at that edge. */ on: Boolean = true): Modifier {
     val left = LocalActions.current.app.settings.railSide.collectAsStateWithLifecycle().value == "Left"
     val accent = P.accent
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var dragging by remember { mutableStateOf(false) }
-    // Once a page is long it keeps its strip, so the rows don't reflow back and forth.
+    // Once a page is long it keeps its rail.
     var long by remember(state) { mutableStateOf(false) }
     if (!long && state.long()) long = true
     val active = state.isScrollInProgress || dragging
     val glow by animateFloatAsState(if (active) 1f else 0f, tween(if (active) 120 else 900), label = "rail")
-    val strip = 26.dp
+    val strip = EDGE
     return this.drawWithContent {
         drawContent()
-        if (!long) return@drawWithContent
+        if (!long || !on) return@drawWithContent
         val r = RailGrid(size.height, this)
         val w = strip.toPx()
         val x = if (left) (w - r.cell) / 2 else size.width - w + (w - r.cell) / 2
@@ -74,8 +74,8 @@ fun Modifier.snakeRail(state: LazyListState): Modifier {
             val a = (if (k == len - 1) 1f else 0.9f) * (0.85f + 0.15f * glow)
             drawRect(accent.copy(alpha = a), Offset(x, r.top + k * r.step), Size(r.cell, r.cell))
         }
-    }.pointerInput(state, left, long) {
-        if (!long) return@pointerInput
+    }.pointerInput(state, left, long, on) {
+        if (!long || !on) return@pointerInput
         val slop = viewConfiguration.touchSlop
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -111,5 +111,5 @@ fun Modifier.snakeRail(state: LazyListState): Modifier {
                 }
             } finally { dragging = false }
         }
-    }.then(if (long) Modifier.padding(start = if (left) strip else 0.dp, end = if (left) 0.dp else strip) else Modifier)
+    }
 }

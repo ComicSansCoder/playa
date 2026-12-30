@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import androidx.compose.ui.Alignment
 import android.app.Activity
 import android.net.Uri
 import android.provider.MediaStore
@@ -35,6 +36,7 @@ class LyricsLookup {
     var lyrics by mutableStateOf<Lyrics?>(null)
     /** Found, but marked as an instrumental. */
     val instrumental get() = lyrics?.instrumental == true
+    fun again() { state = State.Idle; lyrics = null }
 }
 
 /**
@@ -72,10 +74,10 @@ fun LyricsView(t: Track, lyrics: Lyrics, ui: PlayerUi) {
     var saved by remember(t.key) { mutableStateOf(false) }
     val canEmbed = !t.isOnline && !lyrics.fromFile && !saved
 
-    fun write() = scope.launch {
+    fun write() { scope.launch {
         val ok = withContext(Dispatchers.IO) { runCatching { a.app.tagWriter.writeLyrics(Uri.parse(t.uri), lyrics.forTag()) } }
-        ok.onSuccess { saved = true; a.snack("Lyrics saved into the file") }.onFailure { a.snack(it.message ?: "Couldn't save the lyrics") }
-    }
+        ok.onSuccess { saved = true; a.snack("Lyrics saved into the file") }.onFailure { a.offer("The lyrics couldn't be written: ${it.message ?: "the file didn't open"}.", "Retry") { write() } }
+    } }
 
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -84,7 +86,7 @@ fun LyricsView(t: Track, lyrics: Lyrics, ui: PlayerUi) {
                 val current = remember(ui.positionMs, lines) { lines.indexOfLast { it.ms <= ui.positionMs + 250 } }
                 val state = rememberLazyListState()
                 LaunchedEffect(current) { if (current >= 0) state.animateScrollToItem(current, -260) }
-                LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 120.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = EDGE, vertical = 120.dp)) {
                     itemsIndexed(lines) { i, line ->
                         val color by animateColorAsState(when { i == current -> P.accent; i < current -> P.graphite; else -> P.ink.copy(alpha = 0.55f) }, Motion.standard(250), label = "lyric")
                         Text(line.text.ifBlank { "·" }, style = Type.body.copy(fontSize = 22.sp, lineHeight = 30.sp, color = color,
@@ -94,22 +96,22 @@ fun LyricsView(t: Track, lyrics: Lyrics, ui: PlayerUi) {
                 }
             } else {
                 Text(lyrics.plain.orEmpty(), style = Type.body.copy(fontSize = 19.sp, lineHeight = 28.sp),
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp))
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = EDGE, vertical = 16.dp))
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-            Text((if (lyrics.synced) "Synced lyrics" else "Lyrics") + " from ${lyrics.source}", style = Type.meta, modifier = Modifier.weight(1f).padding(start = 4.dp, top = 10.dp))
-            if (canEmbed) LinkText("Save to file") { asking = true }
+        Row(Modifier.fillMaxWidth().padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
+            Text((if (lyrics.synced) "Synced lyrics" else "Lyrics") + " from ${lyrics.source}", style = Type.meta, modifier = Modifier.weight(1f))
+            if (canEmbed) LinkText("Save") { asking = true }
         }
     }
 
     if (asking) Popup({ asking = false }) {
         Text("SAVE LYRICS INTO THE FILE?", style = Type.kicker)
-        Text("Playa will write these ${if (lyrics.synced) "synced " else ""}lyrics into the lyrics tag of this file, so other players can show them too.", style = Type.body)
+        Text("Other players can show them then too.", style = Type.body)
         Text(t.title, style = Type.name, modifier = Modifier.padding(top = 6.dp))
-        Row {
-            LinkText("Save") { asking = false; write() }
+        PopupButtons {
             LinkText("Cancel", color = P.graphite) { asking = false }
+            LinkText("Save") { asking = false; write() }
         }
     }
 }

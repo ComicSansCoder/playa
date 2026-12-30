@@ -50,7 +50,7 @@ fun BulkTagScreen() {
     /** On the app's scope; if it fails, says so instead of leaving the page busy for ever. */
     fun work(f: suspend () -> Unit) = app.scope.launch {
         try { f() } catch (e: kotlinx.coroutines.CancellationException) { throw e
-        } catch (e: Exception) { b.log = listOf("Stopped: " + Online.explain(e)); b.stage = "done" }
+        } catch (e: Exception) { b.log = listOf("Stopped. " + Online.explain(e)); b.stage = "done" }
     }
 
     fun find() {
@@ -90,14 +90,14 @@ fun BulkTagScreen() {
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = EDGE, vertical = 8.dp)) {
         item {
-            Text("Tag untagged files", style = Type.headline)
+            Text("Tag files", style = Type.headline)
         }
         when (b.stage) {
             "idle" -> item {
-                if (offline) Text("Offline only is on.", style = Type.deck.copy(color = P.accent))
-                LinkText("Find untagged files", enabled = !offline) { find() }
+                Text("Finds files without MusicBrainz tags. You choose what's saved.", style = Type.meta)
+                if (offline) LinkText("Online") { a.goOnline { find() } } else LinkText("Find") { find() }
             }
             "reading", "matching", "saving" -> item {
                 Loading(b.progress, Modifier.padding(top = 6.dp))
@@ -107,12 +107,12 @@ fun BulkTagScreen() {
                 val ps = b.proposals
                 val n = ps.count { b.ticked[it.track.key] == true }
                 item {
-                    Text("${ps.size} untagged · ${ps.count { it.certain }} certain · ${ps.count { !it.certain && it.tags != null }} likely · ${ps.count { it.tags == null }} not found",
+                    Text("${ps.size} untagged · ${ps.count { it.certain }} certain · ${ps.count { !it.certain && it.tags != null }} likely · ${ps.count { it.tags == null }} not found · $n chosen",
                         style = Type.meta, modifier = Modifier.padding(top = 8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LinkText(if (n == 1) "Save 1 file" else "Save $n files", enabled = n > 0) { save() }
-                        LinkText("Tick all found", color = P.graphite) { ps.filter { it.tags != null }.forEach { b.ticked[it.track.key] = true } }
-                        LinkText("Untick all", color = P.graphite) { ps.forEach { b.ticked[it.track.key] = false } }
+                    Buttons {
+                        LinkText("Save", enabled = n > 0) { save() }
+                        LinkText("All", color = P.graphite) { ps.filter { it.tags != null }.forEach { b.ticked[it.track.key] = true } }
+                        LinkText("None", color = P.graphite) { ps.forEach { b.ticked[it.track.key] = false } }
                     }
                     Toggle("Embed front covers", covers) { covers = it }
                     Rule()
@@ -121,7 +121,7 @@ fun BulkTagScreen() {
                     val on = b.ticked[p.track.key] == true
                     Row(Modifier.fillMaxWidth().then(if (p.tags != null) Modifier.tap { b.ticked[p.track.key] = !on } else Modifier).padding(vertical = 4.dp),
                         verticalAlignment = Alignment.Top) {
-                        if (p.tags != null) Check(on) { b.ticked[p.track.key] = it } else Spacer(Modifier.width(40.dp))
+                        if (p.tags != null) Check(on) { b.ticked[p.track.key] = it } else Spacer(Modifier.width(32.dp))
                         Column(Modifier.weight(1f).padding(top = 6.dp)) {
                             Text(p.tags?.let { "${it.artist} – ${it.title}" } ?: "${p.track.artist} – ${p.track.title}", style = Type.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(p.note, style = Type.nameSmall.copy(color = if (p.certain) P.graphite else P.accent), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -134,7 +134,7 @@ fun BulkTagScreen() {
             "done" -> {
                 item {
                     Kicker("Done")
-                    LinkText("Look again") { b.stage = "idle"; find() }
+                    LinkText("Again") { b.stage = "idle"; find() }
                 }
                 items(b.log) { Text(it, style = Type.nameSmall, modifier = Modifier.padding(vertical = 3.dp)) }
             }

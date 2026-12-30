@@ -151,7 +151,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
 
     Column(Modifier.fillMaxWidth().background(P.card)) {
         Rule()
-        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 6.dp)
+        Row(Modifier.fillMaxWidth().padding(start = EDGE, end = 8.dp, top = 8.dp, bottom = 6.dp)
             .pointerInput(Unit) {
                 // Sideways on the art or text: next / previous. Up: Now Playing rises with the finger.
                 var dx = 0f; var dy = 0f; var axis = 0 // 0 undecided, 1 sideways, 2 up and down
@@ -213,7 +213,7 @@ fun PlayingBar(ui: PlayerUi, sheet: Sheet) {
                 Artwork(t.artUri, 52.dp)
                 if (ui.buffering && t.isOnline) Box(Modifier.size(52.dp).background(Color(0xAA000000)), contentAlignment = Alignment.Center) { PixelSpinner(Modifier.size(30.dp)) }
                 else if (!ui.playing) Box(Modifier.size(52.dp).background(Color(0x88000000)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Sharp.Pause, "Paused", Modifier.size(28.dp), tint = Color.White)
+                    Icon(Icons.Sharp.PlayArrow, "Play", Modifier.size(32.dp), tint = Color.White)
                 }
             }
             Column(Modifier.weight(1f).tap(onOpen).padding(start = 12.dp)) {
@@ -278,27 +278,11 @@ private fun QueuePeek(ui: PlayerUi, peek: PeekState) {
 }
 
 /**
- * The + menu for the playing track. On the playing bar: add to library (streams), add to a
- * playlist, star (files). In the full player also: play again next, add to queue.
+ * The + menu for the playing track, the same as any song's; in the full player with the sleep timer too.
  */
 @UnstableApi
-private fun trackOptions(a: Actions, t: Track, full: Boolean, sleep: (() -> Unit)? = null): List<Pair<String, () -> Unit>> = buildList {
-    val local = a.isLocal(t)
-    val saved = a.inLibrary(t)
-    // Both open the playlists. From there a stream can go into an online one or be downloaded.
-    add((if (saved) "+ Playlist" else "+ Library") to { a.addToPlaylist = listOf(t) })
-    val key = a.starKey(t)
-    add((if (key in a.stars) "Unstar" else "Star") to { a.toggleStar(t) })
-    if (t.isOnline) add("Copy link" to { a.copyLink(t) })
-    if (full) add("Info" to { a.nav.stack.clear(); a.nav.push(Route.TrackInfo(t)) })
-    if (local) add("To stream" to { a.replaceWithStream(listOf(t)) })
-    if (!local && saved) add("Rename" to { a.renaming = t })
-    if (full) {
-        add("Play again" to { a.playNext(listOf(t)) })
-        add("Queue" to { a.enqueue(listOf(t)) })
-        sleep?.let { add("Sleep timer" to it) }
-    }
-}
+private fun trackOptions(a: Actions, t: Track, full: Boolean, go: () -> Unit = {}, sleep: (() -> Unit)? = null): List<Pair<String, () -> Unit>> =
+    songItems(a, t, info = true, here = listOfNotNull(sleep?.takeIf { full }?.let { "Sleep" to it }), go = { go(); a.nav.stack.clear() })
 
 /** ◇ for a stream that's already in the library, where the button would otherwise be a +. */
 @UnstableApi
@@ -314,19 +298,19 @@ fun SleepPopup(onClose: () -> Unit) {
     Popup(onClose) {
         Text("SLEEP", style = Type.kicker)
         MinuteWheel(pick, { pick = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        PopupButtons {
+            if (at != null) LinkText("Off", color = P.graphite) { a.app.sleep.set(null); onClose() } else LinkText("Cancel", color = P.graphite) { onClose() }
             LinkText("Start") { a.app.sleep.set(pick); onClose() }
-            LinkText("End of track") { a.app.sleep.set(0); onClose() }
-            if (at != null) LinkText("Off", color = P.graphite) { a.app.sleep.set(null); onClose() }
         }
     }
 }
 
-private val wheelMinutes = (1..10).toList() + (15..180 step 5)
+/** 0: the end of the track. */
+private val wheelMinutes = listOf(0) + (1..10) + (15..180 step 5)
 
 @Composable
 private fun MinuteWheel(value: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) =
-    NumberWheel(wheelMinutes, value, onChange, modifier, chosen = { "$it min" })
+    NumberWheel(wheelMinutes, value, onChange, modifier, label = { if (it == 0) "End of track" else "$it" }, chosen = { if (it == 0) "End of track" else "$it min" })
 
 /** Time left on the sleep timer ("23:10", or "end of track"); empty when it's off. */
 @UnstableApi
@@ -355,18 +339,8 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
     val onClose = { sheet.hide() }
     val a = LocalActions.current
     val haptic = LocalHapticFeedback.current
-    fun openArtist(t: Track) {
-        // Streams' channels are often "Artist - Topic".
-        val artist = a.localOf(t).artist.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
-        if (artist.isBlank() || artist == "Unknown artist") return a.snack("No artist for this track")
-        sheet.hide(); a.nav.stack.clear(); a.nav.push(Route.ArtistPage(artist))
-    }
-    fun openAlbum(t: Track) {
-        val id = a.localOf(t).albumId
-        // Not on the phone: what's known about it online.
-        if (a.app.library.library.value.albums.none { it.id == id }) { sheet.hide(); a.nav.stack.clear(); a.nav.push(Route.TrackInfo(t)); return }
-        sheet.hide(); a.nav.stack.clear(); a.nav.push(Route.AlbumPage(id))
-    }
+    fun openArtist(t: Track) { sheet.hide(); a.nav.stack.clear(); a.openArtist(t) }
+    fun openAlbum(t: Track) { sheet.hide(); a.nav.stack.clear(); a.openAlbum(t) }
     val t = ui.track
     val wave = rememberWave(t)
     // What fills the space above the controls: the art, the queue or the lyrics.
@@ -397,21 +371,20 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 CtlButton(Icons.Sharp.KeyboardArrowDown, "Close", 48.dp, 30.dp, P.ink) { onClose() }
-                Text("NOW PLAYING", style = Type.kicker, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
+                if (about) CtlButton(Icons.Sharp.Info, "Description and chapters", 48.dp, 26.dp, if (view == "about") P.accent else P.ink) { view = if (view == "about") "art" else { wantLyrics = false; "about" } }
                 // Grey while looking and when there are none; a tap then says which.
                 val grey = look.state == LyricsLookup.State.Loading || look.state == LyricsLookup.State.None
-                if (about) Text("ABOUT", style = Type.kicker.copy(color = if (view == "about") P.accent else P.ink),
-                    modifier = Modifier.tap { view = if (view == "about") "art" else { wantLyrics = false; "about" } }.padding(horizontal = 10.dp, vertical = 14.dp))
-                if (t != null) Text("LYRICS", style = Type.kicker.copy(color = when { view == "lyrics" -> P.accent; grey -> P.graphite.copy(alpha = 0.6f); else -> P.ink }),
-                    modifier = Modifier.tap {
-                        when (look.state) {
-                            LyricsLookup.State.Idle -> wantLyrics = true
-                            LyricsLookup.State.Loading -> { wantLyrics = true; a.snack("Searching lyrics…") }
-                            LyricsLookup.State.None -> a.snack(if (look.instrumental) "Instrumental: no lyrics" else "Lyrics unavailable")
-                            LyricsLookup.State.Found -> if (view == "lyrics") { view = "art"; wantLyrics = false } else { view = "lyrics"; wantLyrics = true }
-                        }
-                    }.padding(horizontal = 10.dp, vertical = 14.dp))
-                CtlButton(if (view == "queue") Icons.Sharp.Image else Icons.AutoMirrored.Sharp.QueueMusic, if (view == "queue") "Show art" else "Show queue", 48.dp, 26.dp,
+                if (t != null) CtlButton(Icons.Sharp.Lyrics, "Lyrics", 48.dp, 26.dp, when { view == "lyrics" -> P.accent; grey -> P.off; else -> P.ink }) {
+                    when (look.state) {
+                        LyricsLookup.State.Idle -> wantLyrics = true
+                        LyricsLookup.State.Loading -> { wantLyrics = true; a.snack("Looking for the lyrics…") }
+                        LyricsLookup.State.None -> if (look.instrumental) a.snack("This one is an instrumental.") else if (a.app.settings.offlineOnly.value) a.offline { look.again(); wantLyrics = true }
+                            else a.offer("LRCLIB has no lyrics for this song yet.", "Web") { a.web("${app.playa.data.Names.shown(t).let { (x, y) -> "$x $y" }} lyrics") }
+                        LyricsLookup.State.Found -> if (view == "lyrics") { view = "art"; wantLyrics = false } else { view = "lyrics"; wantLyrics = true }
+                    }
+                }
+                CtlButton(if (view == "queue") Icons.Sharp.Image else Icons.AutoMirrored.Sharp.QueueMusic, if (view == "queue") "Show art" else "Queue", 48.dp, 26.dp,
                     if (view == "queue") P.accent else P.ink) { view = if (view == "queue") "art" else { wantLyrics = false; "queue" } }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -419,7 +392,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                     view == "queue" -> QueueList(ui)
                     view == "lyrics" && t != null && lyrics != null -> LyricsView(t, lyrics, ui)
                     view == "about" && about && t != null -> AboutView(t, ui)
-                    else -> Artwork(t?.artUri, null, Modifier.fillMaxWidth().aspectRatio(1f))
+                    else -> SwipeCover(ui)
                 }
             }
             Column(Modifier.padding(horizontal = 18.dp)) {
@@ -437,7 +410,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
                     }
                     if (t != null) {
                         // One + for everything: tap for the menu, or hold and slide to an option.
-                        PlusButton(trackOptions(a, t, full = true, sleep = if (sleepOn) ({ sleepAsk = true }) else null), starred = a.starred(t), sign = librarySign(a, t))
+                        PlusButton(modifier = Modifier.offset(x = 10.dp), items = trackOptions(a, t, full = true, go = { sheet.hide() }, sleep = if (sleepOn) ({ sleepAsk = true }) else null), starred = a.starred(t), sign = librarySign(a, t))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -565,7 +538,7 @@ private fun QueueList(ui: PlayerUi) {
                             val at = index; val cur = ui.p.currentMediaItemIndex
                             if (at < ui.p.mediaItemCount && at != cur) {
                                 ui.p.moveMediaItem(at, nextSlot(at, cur))
-                                a.snack("Playing next")
+                                a.snack("Plays next")
                             }
                         },
                     ),
@@ -587,7 +560,10 @@ private fun QueueList(ui: PlayerUi) {
                     })
             }
     }
-    LazyColumn(Modifier.fillMaxSize().snakeRail(state)
+    LaunchedEffect(Unit) { if (a.app.settings.autoplay.value) a.tip("autoplay", "At the end of the queue, ∞ adds more songs by itself. Tap it to stop.") }
+    // The rows leave the rail its margin: their handles would be under the finger there.
+    val railLeft = a.app.settings.railSide.collectAsStateWithLifecycle().value == "Left"
+    LazyColumn(Modifier.fillMaxSize().snakeRail(state).padding(start = if (railLeft) EDGE else 0.dp, end = if (railLeft) 0.dp else EDGE)
         .onGloballyPositioned { box = it.boundsInWindow() }
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -598,9 +574,9 @@ private fun QueueList(ui: PlayerUi) {
             }
         }, state = state) {
         item(key = "queue-head") {
-            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Count and length on one line, even beside both buttons.
-                Text("${queue.size} · ${fmt(queue.sumOf { it.durationMs })}", style = Type.kicker.copy(color = P.graphite), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+                Text("${songs(queue.size)} · ${span(queue.sumOf { it.durationMs })}", style = Type.kicker.copy(color = P.graphite), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                 // Everything but the playing track goes, before and after it; Undo puts it all back.
                 if (queue.size > 1) LinkText("Clear", color = P.graphite) {
                     val all = ui.p.queueTracks
@@ -624,3 +600,28 @@ private fun QueueList(ui: PlayerUi) {
     }
 }
 
+
+/** The cover in Now Playing: drag it sideways for the next or previous song. */
+@UnstableApi
+@Composable
+private fun SwipeCover(ui: PlayerUi) {
+    val shift = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val far = with(LocalDensity.current) { 90.dp.toPx() }
+    Artwork(ui.track?.artUri, null, Modifier.fillMaxWidth().aspectRatio(1f).offset { IntOffset(shift.value.roundToInt(), 0) }
+        .pointerInput(Unit) {
+            var ticked = false
+            fun home() { scope.launch { shift.animateTo(0f, Motion.standard(220)) } }
+            detectHorizontalDragGestures(
+                onDragStart = { ticked = false },
+                onDragEnd = { if (shift.value < -far) ui.p.seekToNextMediaItem() else if (shift.value > far) ui.p.seekToPreviousMediaItem(); home() },
+                onDragCancel = { home() },
+            ) { c, d ->
+                c.consume()
+                val to = shift.value + d
+                if (!ticked && kotlin.math.abs(to) > far) { ticked = true; haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
+                scope.launch { shift.snapTo(to) }
+            }
+        })
+}

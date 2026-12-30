@@ -81,7 +81,7 @@ class SharedSync(
      * Without a key, only the first 100 songs; [named] applies the playlist prefix.
      */
     suspend fun importPlaylist(link: String, name: String, named: (String) -> String, progress: (Int, Int) -> Unit): ImportResult {
-        if (NetGate.offline) error("Offline only is on")
+        NetGate.check()
         val (service, url) = tidy(link) ?: error("That isn't a playlist link")
         val remote = withContext(Dispatchers.IO) { sites.read(service, url) }
         val songs = remote.songs.orEmpty()
@@ -162,15 +162,17 @@ class SharedSync(
         suspend fun one(s: Song): Track? {
             library.owned(probe(s))?.let { return it }
             val m = known[s.id]
+            var was: Track? = null
             if (m != null) {
-                if (m.trackKey != null) dao.track(m.trackKey)?.let { return it }
+                // Found before; but one that isn't the song after all (older versions took the likeliest) is looked for again.
+                if (m.trackKey != null) dao.track(m.trackKey)?.let { t -> if (SongSearch.holds(probe(s), t)) return t; was = t }
                 // Not found a few days ago: don't search again yet.
                 else if (!retryMisses && now - m.at < RETRY_MS) return null
             }
             val t = try { gate.withPermit { search(s) } } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) {
                 if (failed.getAndIncrement() == 0) android.util.Log.w("Playa", "Shared playlist search failed", e)
-                return null
+                return was   // no answer now: the one it had stays until there is
             }
             learned += SharedMatch(service, s.id, t?.key, now)
             return t

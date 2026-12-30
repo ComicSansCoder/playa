@@ -1,5 +1,6 @@
 package app.playa.widget
 
+import app.playa.ui.songs
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -48,7 +49,7 @@ class ListsWidget : AppWidgetProvider() {
     /** The lists are read and drawn off the main thread; the broadcast stays open until they're shown. */
     private fun later(ctx: Context, ids: IntArray) {
         val done = goAsync()
-        PlayaApp.get(ctx).scope.launch { try { ids.forEach { render(ctx.applicationContext, it) } } finally { done?.finish() } }
+        PlayaApp.get(ctx).scope.launch { try { ids.forEach { render(ctx.applicationContext, it, always = true) } } finally { done?.finish() } }
     }
 
     override fun onDeleted(ctx: Context, ids: IntArray) { prefs(ctx).edit().apply { ids.forEach { remove("sync_$it") } }.apply() }
@@ -73,7 +74,10 @@ class ListsWidget : AppWidgetProvider() {
                 }.launchIn(app.scope)
         }
 
-        private suspend fun render(ctx: Context, id: Int) = withContext(Dispatchers.IO) {
+        /** What each widget shows, to tell whether it changed. */
+        private val drawn = java.util.concurrent.ConcurrentHashMap<Int, String>()
+        /** [always]: Android asked for it (a new widget, or the launcher started again). */
+        private suspend fun render(ctx: Context, id: Int, always: Boolean = false) = withContext(Dispatchers.IO) {
             val sync = showsSync(ctx, id)
             val v = RemoteViews(ctx.packageName, R.layout.lists_widget)
             v.setTextColor(R.id.lw_playlists, if (sync) DIM else INK); v.setTextColor(R.id.lw_sync, if (sync) INK else DIM)
@@ -86,14 +90,19 @@ class ListsWidget : AppWidgetProvider() {
             v.setTextViewText(R.id.lw_empty, if (sync) "Nothing synced yet" else "No playlists yet")
             v.setEmptyView(R.id.lw_grid, R.id.lw_empty)
             // Everything goes in one update: tabs, lists and pictures always match.
-            val rows = runCatching { Lists(ctx).let { l -> l.items(sync).map { it.key to l.view(it) } } }
-                .onFailure { android.util.Log.w("Playa", "widget", it) }.getOrNull() ?: return@withContext
+            val lists = Lists(ctx)
+            val items = runCatching { lists.items(sync) }.onFailure { android.util.Log.w("Playa", "widget", it) }.getOrNull() ?: return@withContext
+            // Only sent if something on it changed: a whole new grid jumps back to its top.
+            val now = "$sync ${offline(ctx)} " + items.joinToString("\n") { "${it.key}|${it.name}|${it.sub}|${lists.look(it)}" }
+            if (!always && drawn[id] == now) return@withContext
+            val rows = runCatching { items.map { it.key to lists.view(it) } }.onFailure { android.util.Log.w("Playa", "widget", it) }.getOrNull() ?: return@withContext
             v.setRemoteAdapter(R.id.lw_grid, RemoteViews.RemoteCollectionItems.Builder().setHasStableIds(true).setViewTypeCount(1)
                 .apply { rows.forEach { (k, row) -> addItem(k.hashCode().toLong(), row) } }.build())
             // Each square fills in which list. It can be changed, as filling in needs, but only names Playa's own screen.
             v.setPendingIntentTemplate(R.id.lw_grid, PendingIntent.getActivity(ctx, 100, Intent(ctx, MainActivity::class.java),
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             AppWidgetManager.getInstance(ctx).updateAppWidget(id, v)
+            drawn[id] = now
         }
         private const val INK = 0xFFFFFFFF.toInt()
         private const val DIM = 0x99FFFFFF.toInt()
@@ -109,7 +118,7 @@ private class Lists(private val ctx: Context) {
     /** Android limits how much a widget's pictures may take together; [MOST] fit with room to spare. */
     suspend fun items(sync: Boolean) = (if (sync) synced() else playlists()).take(MOST)
 
-    private fun tracks(n: Int) = if (n == 1) "1 track" else "$n tracks"
+    private fun tracks(n: Int) = songs(n)
 
     private suspend fun playlists(): List<Item> {
         val s = app.settings
@@ -119,7 +128,7 @@ private class Lists(private val ctx: Context) {
             "A–Z" -> all.sortedBy { it.name.lowercase() }
             else -> all.sortedWith(compareByDescending<PlaylistSummary> { it.playedAt }.thenByDescending { it.modifiedAt })
         }.map { Item("pl:${it.id}", it.name, tracks(it.count), if (it.online) "online" else "library") }
-        val auto = listOf(Item("auto:most", "Most played", "your top 50", "auto"),
+        val auto = listOf(Item("auto:most", "Most played", "Your top 50", "auto"),
             Item("auto:starred", "Starred tracks", app.starred.value.size.let { if (it > 0) tracks(it) else "★" }, "auto"))
         val rows = sorted + auto
         val pinned = s.pinned.value; val byKey = rows.associateBy { it.key }
@@ -132,8 +141,13 @@ private class Lists(private val ctx: Context) {
             "Added" -> all.sortedByDescending { it.createdAt }
             "A–Z" -> all.sortedBy { it.name.lowercase() }
             else -> all.sortedWith(compareByDescending<SharedList> { it.fresh > 0 }.thenByDescending { maxOf(it.playedAt, it.createdAt) })
-        }.map { Item("sh:${it.id}", it.name, if (it.fresh > 0) "+${it.fresh} new" else SharedSync.serviceName(it.service), "sync") }
+        }.let { l -> val pinned = app.settings.pinned.value; pinned.mapNotNull { k -> l.firstOrNull { "sh:${it.id}" == k } } + l.filterNot { "sh:${it.id}" in pinned } }
+            .map { Item("sh:${it.id}", it.name, if (it.fresh > 0) "+${it.fresh} new" else SharedSync.serviceName(it.service), "sync") }
     }
+
+    /** What its picture depends on, beside its name. */
+    fun look(i: Item): String = if (i.kind == "sync") app.shared.artFile(i.key.substringAfter(':').toLong()).lastModified().toString()
+        else app.settings.artStyle(i.kind).value + (app.settings.artSeeds.value[i.key] ?: 0)
 
     private fun art(i: Item): Bitmap {
         if (i.kind == "sync") {

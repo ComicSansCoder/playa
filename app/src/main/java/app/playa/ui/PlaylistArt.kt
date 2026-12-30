@@ -64,9 +64,17 @@ fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Mo
         if (grad) Box(Modifier.fillMaxSize().background(gradient(seed)))
         else {
             val bmp = remember(seed) { ArtCache.dither(seed) }
-            Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.None)
+            // On light paper the picture is ink on paper, not white on black.
+            Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.None, colorFilter = if (P.light) INK_ON_PAPER else null)
         }
     }
+}
+
+/** Turns black into the light theme's darker paper, and white into its ink. */
+private val INK_ON_PAPER = run {
+    fun line(paper: Float, ink: Float, at: Int) = FloatArray(5).also { it[at] = (ink - paper) / 255f; it[4] = paper }
+    androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(
+        line(0xE6.toFloat(), 0x3A.toFloat(), 0) + line(0xE2.toFloat(), 0x38.toFloat(), 1) + line(0xD8.toFloat(), 0x34.toFloat(), 2) + floatArrayOf(0f, 0f, 0f, 1f, 0f)))
 }
 
 /**

@@ -58,17 +58,17 @@ fun StatsScreen(ui: PlayerUi) {
     val deleted by a.app.trash.items.collectAsStateWithLifecycle()
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LazyColumn(Modifier.fillMaxSize().snakeRail(listState).padding(horizontal = 18.dp), state = listState) {
+    LazyColumn(Modifier.fillMaxSize().snakeRail(listState).padding(horizontal = EDGE), state = listState) {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Stat("This week", hours(week), Modifier.weight(1f))
                 Stat("All time", hours(all), Modifier.weight(1f))
             }
             Switcher(listOf("Week", "Month", "All time"), span) { span = it }
-            Text("$plays plays", style = Type.meta)
+            Text(if (plays == 1) "1 listen" else "$plays listens", style = Type.meta)
         }
         item { Kicker("Top tracks") }
-        if (topTracks.isEmpty()) item { Text("Nothing yet.", style = Type.deck) }
+        if (topTracks.isEmpty()) item { Text("Songs count here after 30 seconds of listening.", style = Type.deck); LinkText("Library") { a.section("Library") } }
         itemsIndexed(topTracks, key = { i, r -> "tt:$i:" + r.track.key }) { i, r ->
             Row(Modifier.fillMaxWidth().tap { a.play(topTracks.map { it.track }, i) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${i + 1}", style = Type.meta, modifier = Modifier.width(26.dp))
@@ -81,11 +81,11 @@ fun StatsScreen(ui: PlayerUi) {
             }
         }
         item { Kicker("Top albums") }
-        if (topAlbums.isEmpty()) item { Text("No albums yet.", style = Type.deck) }
+        if (topAlbums.isEmpty()) item { Text("Albums you listen to from your files show here.", style = Type.deck) }
         itemsIndexed(topAlbums, key = { i, r -> "tal:$i:" + r.album }) { i, r ->
             val max = topAlbums.first().plays.coerceAtLeast(1)
             val local = lib.albums.firstOrNull { it.id == r.albumId } ?: lib.albums.firstOrNull { it.name == r.album }
-            Row(Modifier.fillMaxWidth().tap { if (local != null) a.nav.push(Route.AlbumPage(local.id)) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().tap { a.nav.push(if (local != null) Route.AlbumPage(local.id) else Route.ArtistPage(r.artist)) }.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${i + 1}", style = Type.meta, modifier = Modifier.width(26.dp))
                 Artwork(r.artUri, 40.dp)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -99,7 +99,7 @@ fun StatsScreen(ui: PlayerUi) {
         item { Kicker("Top artists") }
         itemsIndexed(topArtists, key = { i, r -> "ta:$i:" + r.artist }) { i, r ->
             val max = topArtists.first().plays.coerceAtLeast(1)
-            Column(Modifier.padding(vertical = 5.dp)) {
+            Column(Modifier.fillMaxWidth().tap { a.nav.push(Route.ArtistPage(r.artist)) }.padding(vertical = 5.dp)) {
                 Row {
                     Text("${i + 1}", style = Type.meta, modifier = Modifier.width(26.dp))
                     Text(r.artist, style = Type.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -131,7 +131,7 @@ fun StatsScreen(ui: PlayerUi) {
             @Suppress("UNCHECKED_CAST") val (i, h) = (e as? Pair<Int, app.playa.data.HistoryRow>) ?: return@forEachIndexed
             item(key = "h:${h.playId}:${h.at}") {
                 // Right to left takes this one listen out of the history (and the stats); Undo puts it back.
-                SwipeRow(emptyList(), SwipeAction("Delete") {
+                SwipeRow(emptyList(), SwipeAction("Remove") {
                     a.app.scope.launch {
                         a.dao.deletePlay(h.playId)
                         a.undoable("Deleted from history") { a.app.scope.launch { a.dao.insertPlay(app.playa.data.Play(h.playId, h.track.key, h.at, h.playMs)) } }

@@ -145,16 +145,16 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
                     val req = Request.Builder().url(pick.url).header("User-Agent", NetGate.USER_AGENT)
                         .header("Range", "bytes=$pos-${pos + chunk - 1}").build()
                     NetGate.client.newCall(req).execute().use { r ->
-                        if (r.code != 200 && r.code != 206) error("The server said ${r.code}")
+                        if (r.code != 200 && r.code != 206) error(when (r.code) { 403, 429 -> "The site is refusing downloads just now. Try again in a while."; 404, 410 -> "The site doesn't have this song any more."; else -> "The site had a problem of its own (code ${r.code}). Try again later." })
                         if (r.code == 200 && pos > 0) { out.setLength(0); out.seek(0); pos = 0 }   // no ranges: start over
                         val size = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: r.body.contentLength().takeIf { r.code == 200 } ?: -1L
                         if (total < 0 && size > 0) { total = size; partMeta(d.id).writeText("${pick.suffix}|$total") }
-                        else if (size > 0 && size != total) error("The stream changed; retry to start again")
-                        if (total > Limits.DOWNLOAD) error("This track is too big to save")
+                        else if (size > 0 && size != total) error("The site changed the file half way. Retry starts it again.")
+                        if (total > Limits.DOWNLOAD) error("This is over ${Limits.DOWNLOAD shr 30} GB, too big for Playa to save.")
                         val n = r.body.byteStream().use { Limits.copy(it, java.nio.channels.Channels.newOutputStream(out.channel), Limits.DOWNLOAD - pos, "This track") }
                         pos += n
-                        if (n == 0L) { if (pos == 0L || pos < total) error("The site stopped sending; retry to carry on"); total = pos }
-                        if (r.code == 200) { if (total > 0 && pos < total) error("The connection dropped; retry to start again"); total = pos }   // the whole file came at once
+                        if (n == 0L) { if (pos == 0L || pos < total) error("The site stopped sending. Retry carries on from here."); total = pos }
+                        if (r.code == 200) { if (total > 0 && pos < total) error("The connection dropped. Retry starts it again."); total = pos }   // the whole file came at once
                     }
                     d = d.copy(done = pos, total = total); update(d)
                 }
@@ -224,14 +224,14 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
     private fun saveToFolder(tmp: File, name: String, mime: String): Uri {
         val cr = ctx.contentResolver
         val tree = settings.libraryFolder.value.ifBlank { settings.musicFolders.value.firstOrNull() ?: "" }
-        if (tree.isBlank()) error("Choose a music folder in Settings first")
+        if (tree.isBlank()) error("There's no music folder to save to yet.")
         val treeUri = Uri.parse(tree)
         val root = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
         val dir = child(treeUri, root, FOLDER) ?: DocumentsContract.createDocument(cr, root, Document.MIME_TYPE_DIR, FOLDER)
-            ?: error("Couldn't make the $FOLDER folder")
-        val doc = DocumentsContract.createDocument(cr, dir, mime, name) ?: error("Couldn't create the file")
+            ?: error("Android didn't let Playa make its \"$FOLDER\" folder. Is your music folder still there?")
+        val doc = DocumentsContract.createDocument(cr, dir, mime, name) ?: error("Android didn't let Playa make the file. Is the phone full?")
         // A full phone, or the folder going away: half a song isn't left behind.
-        try { (cr.openOutputStream(doc, "w") ?: error("Couldn't write the file")).use { out -> tmp.inputStream().use { it.copyTo(out) } } }
+        try { (cr.openOutputStream(doc, "w") ?: error("Android didn't let Playa write the file. Is the phone full?")).use { out -> tmp.inputStream().use { it.copyTo(out) } } }
         catch (e: Throwable) { runCatching { DocumentsContract.deleteDocument(cr, doc) }; throw e }
         return doc
     }

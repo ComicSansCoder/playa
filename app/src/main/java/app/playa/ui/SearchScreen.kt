@@ -87,6 +87,8 @@ fun SearchScreen(ui: PlayerUi) {
     val box = remember { FocusRequester() }
     var busy by s::busy
     var err by s::err
+    // Enter was pressed with Offline only on.
+    var offline by remember(query, offlineOnly) { mutableStateOf(false) }
     if (!s.sourceChosen) { s.sourceChosen = true; s.source = Source.entries.firstOrNull { it.label == settings.searchSource.value } ?: Source.YT_MUSIC }
     // The keyboard comes up for a new search, not when coming back to results.
     LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { box.requestFocus() } }
@@ -96,8 +98,9 @@ fun SearchScreen(ui: PlayerUi) {
         query = q
         settings.rememberSearch(q)
         focus.clearFocus()
-        if (offlineOnly) { err = "Offline only: library results only."; return }
-        if (app.playa.importer.AppleMusicImport.linkIn(q) != null) { err = "A playlist: import it in Settings, Playlists."; return }
+        if (offlineOnly) { offline = true; return }
+        // A playlist's link has its own pop-up: play it, sync it or import it.
+        if (app.playa.importer.SharedSync.tidy(q) != null) { app.playa.Incoming.ask = app.playa.Ask.Link(q); return }
         s.job?.cancel()
         submitted = q; busy = true; err = null; results = emptyList(); albums = emptyList()
         // The app's scope, not this screen's: the answer is kept if the screen is left and come back to.
@@ -106,7 +109,7 @@ fun SearchScreen(ui: PlayerUi) {
                 results = if (q.startsWith("http://") || q.startsWith("https://")) {
                     when (val r = withContext(Dispatchers.IO) { Online.openUrl(q) }) {
                         is UrlResult.Single -> listOf(r.track)
-                        is UrlResult.List -> { err = "A playlist: import it in Settings, Playlists."; emptyList() }
+                        is UrlResult.List -> { app.playa.Incoming.ask = app.playa.Ask.Link(q); emptyList() }
                     }
                 } else {
                     // Tracks first, then albums one after the other (the extractor sets itself up on the
@@ -125,7 +128,7 @@ fun SearchScreen(ui: PlayerUi) {
                         }
                     }
                 }
-                if (results.isEmpty() && err == null) err = "Nothing found."
+                if (results.isEmpty() && err == null) err = NOTHING
                 busy = false
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { android.util.Log.w("Playa", "search failed", e); err = Online.explain(e); busy = false }
@@ -139,6 +142,15 @@ fun SearchScreen(ui: PlayerUi) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) emptyList() else lib.albums.filter { q in it.name.lowercase() || q in it.artist.lowercase() }
             .sortedWith(compareBy({ !it.name.lowercase().startsWith(q) }, { it.artist.lowercase() }, { it.year }))
+    }
+    // Opened from a list's page: what matches in it comes first.
+    val under = a.nav.stack.getOrNull(a.nav.stack.indexOf(Route.Search) - 1)
+    val inHere = under?.let { listOfRoute(it) }
+    val here = remember(query, inHere) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty() || inHere == null) null
+        else inHere.second.withIndex().filter { (_, t) -> listOfNotNull(t.title, t.artist, t.album).any { q in it.lowercase() } }.takeIf { it.isNotEmpty() }
+            ?.let { Here(inHere.first, inHere.second, it.map { i -> i.index }) }
     }
     val local = remember(query, songs, localAlbums) {
         val q = query.trim().lowercase()
@@ -157,38 +169,73 @@ fun SearchScreen(ui: PlayerUi) {
         val q = query.trim().lowercase()
         if (q.length < 2) emptyList() else {
             val have = LinkedHashMap<String, String>()
-            (lib.albums.asSequence().map { it.artist } + songs.asSequence().map { it.artist.replace(TOPIC, "") })
+            (lib.albums.asSequence().map { mainArtist(it.artist) } + songs.asSequence().map { mainArtist(it.artist) })
                 .filter { q in it.lowercase() && it != "Unknown artist" }.forEach { have.putIfAbsent(it.trim().lowercase(), it.trim()) }
-            val found = if (!online) emptyList() else (albums.map { it.artist } + results.map { it.artist.replace(TOPIC, "") })
+            val found = if (!online) emptyList() else (albums.map { it.artist } + results.map { mainArtist(it.artist) })
                 .map { it.trim() }.filter { app.playa.tagger.MusicBrainz.similarity(it, q) >= 0.85 }
             (have.values.sortedWith(compareBy({ it.lowercase() != q }, { !it.lowercase().startsWith(q) }, { it.length })) + found)
                 .distinctBy { it.lowercase() }.take(if (online) 3 else 5).map { n ->
                     val k = n.lowercase()
-                    ArtistHit(n, lib.albums.count { it.artist.lowercase() == k }, songs.count { it.artist.replace(TOPIC, "").trim().lowercase() == k })
+                    ArtistHit(n, lib.albums.count { mainArtist(it.artist).lowercase() == k }, songs.count { mainArtist(it.artist).lowercase() == k })
                 }
         }
     }
 
     Column(Modifier.fillMaxSize()) {
         SearchBox(query, { query = it; err = null; if (it.isEmpty()) { s.job?.cancel(); busy = false; results = emptyList(); albums = emptyList(); submitted = null } },
-            if (offlineOnly) "Library" else "Library, or Enter for online", Modifier.padding(horizontal = 18.dp).focusRequester(box), onSubmit = { run() })
-        if (online) Switcher(Source.entries.map { it.label }, s.source.label, Modifier.padding(horizontal = 14.dp)) { l ->
+            inHere?.let { "Search ${it.first}" } ?: if (offlineOnly) "Search your library" else "Library, or Enter for online", Modifier.padding(horizontal = EDGE).focusRequester(box), onSubmit = { run() })
+        if (online) Switcher(Source.entries.map { it.label }, s.source.label, Modifier.padding(horizontal = EDGE)) { l ->
             s.source = Source.entries.first { it.label == l }; run()
         }
         Rule()
-        err?.let { Text(it, style = Type.deck, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
+        if (offline) Empty("Looking online needs a connection, and Playa is in offline mode.", "Online") { a.goOnline { run() } }
+        // Nothing on this site: the next one may have it.
+        else err?.let { e -> if (e == NOTHING) { val next = Source.entries[(s.source.ordinal + 1) % Source.entries.size]; Empty("${s.source.label} has nothing by those words.", next.label.substringAfterLast(' ')) { s.source = next; run() } } else Empty(e, "Retry") { run() } }
         when {
             query.isEmpty() -> History(history, onPick = { query = it; run(it) }, onForget = { settings.forget(it) })
             online -> Results(artists, albums.map { AlbumHit.Online(it) }, results.distinctBy { it.key }, ui, RowPlace.Search, single, null)
-            else -> Results(artists, localAlbums.map { AlbumHit.Local(it) }, local, ui, RowPlace.Library, single,
-                if (local.isEmpty() && localAlbums.isEmpty() && artists.isEmpty()) "Nothing in your library."
-                else null)
+            local.isEmpty() && localAlbums.isEmpty() && artists.isEmpty() && here == null ->
+                if (!offline) Empty("Nothing in your library by those words.", "Online") { if (offlineOnly) a.goOnline { run() } else run() }
+            else -> Results(artists, localAlbums.map { AlbumHit.Local(it) }, local, ui, RowPlace.Library, single, here)
         }
     }
 }
 
 /** YouTube's automatic channels are "Name - Topic". */
 private val TOPIC = Regex("(?i)\\s*-\\s*topic$")
+
+private const val NOTHING = "nothing"
+
+/** What matches in the list Search was opened from: its [name], all its [tracks], and which of them. */
+private data class Here(val name: String, val tracks: List<Track>, val at: List<Int>)
+
+/** The name and songs of the list a page shows; null for a page that isn't a list. */
+@UnstableApi
+@Composable
+private fun listOfRoute(r: Route): Pair<String, List<Track>>? {
+    val a = LocalActions.current
+    val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
+    val lib by a.app.library.library.collectAsStateWithLifecycle()
+    val got by produceState<Pair<String, List<Track>>?>(null, r, offline, lib) {
+        value = when (r) {
+            is Route.PlaylistPage -> a.dao.playlistsById(listOf(r.id)).firstOrNull()?.let { it.name to a.dao.playlistTracksOnce(r.id) }
+            is Route.SharedPage -> a.dao.sharedList(r.id)?.let { it.name to a.dao.sharedTracksOnce(r.id) }
+            is Route.AlbumPage -> lib.albums.firstOrNull { it.id == r.id }?.let { it.name to it.tracks }
+            is Route.AutoPlaylist -> autoName(r.kind) to when {
+                r.kind == "most" -> a.dao.mostPlayedOnce(50).map(a::localOf)
+                r.kind.startsWith("folder:") -> inFolder(lib.songs, r.kind.removePrefix("folder:"))
+                r.kind == "starred" -> a.app.starred.value
+                else -> emptyList()
+            }
+            else -> null
+        }?.let { (n, l) -> n to if (offline) l.filter { a.app.cache.offline(it) } else l }
+    }
+    return got
+}
+
+/** Who a song is by, without who's featured: "Daft Punk feat. Panda Bear" is found under Daft Punk. */
+internal fun mainArtist(artist: String) = artist.replace(TOPIC, "").replace(FEAT, "").trim().ifEmpty { artist }
+private val FEAT = Regex("""(?i)\s*[(\[]?\b(feat|ft|featuring)\b\.?\s.*$""")
 
 /** An artist in search results, and how much of theirs is in the library. */
 data class ArtistHit(val name: String, val albums: Int, val tracks: Int)
@@ -212,7 +259,7 @@ sealed interface AlbumHit {
  */
 @UnstableApi
 @Composable
-private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, place: RowPlace, single: Boolean, heading: String?) {
+private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: List<Track>, ui: PlayerUi, place: RowPlace, single: Boolean, here: Here?) {
     val a = LocalActions.current
     val scope = rememberCoroutineScope()
     var open by androidx.compose.runtime.saveable.rememberSaveable(albums.map { it.key }) { mutableStateOf<String?>(null) }
@@ -233,18 +280,25 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
                 loading = al.key
                 scope.launch {
                     runCatching { withContext(Dispatchers.IO) { Online.playlist(al.album.url, 200).tracks.map { it.copy(album = al.name) } } }
-                        .onSuccess { loaded[al.key] = it; then(it) }.onFailure { a.snack(Online.explain(it)) }
+                        .onSuccess { loaded[al.key] = it; then(it) }.onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) a.trouble(e) { tracksOf(al, then) } }
                     loading = null
                 }
             }
         }
     }
     LazyColumn(Modifier.fillMaxSize().snakeRail(state), state = state) {
-        heading?.let { h -> item { Text(h, style = Type.deck, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) } }
+        here?.let { h ->
+            item { ListHeading("In ${h.name}") }
+            // Tapped, it plays the list it's in from there.
+            itemsIndexed(h.at, key = { n, i -> "here:$n:$i" }) { _, i ->
+                val t = h.tracks[i]
+                TrackRow(t, h.tracks, i, ui.track?.key == t.key, place)
+            }
+        }
         if (artists.isNotEmpty()) {
             item { ListHeading("Artists") }
             items(artists, key = { "ar:" + it.name.lowercase() }) { h ->
-                Row(Modifier.fillMaxWidth().tap { a.nav.push(Route.ArtistPage(h.name)) }.padding(start = 18.dp, end = 18.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().tap { a.nav.push(Route.ArtistPage(h.name)) }.padding(horizontal = EDGE, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(h.name, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     val n = listOfNotNull(
                         when (h.albums) { 0 -> null; 1 -> "1 album"; else -> "${h.albums} albums" },
@@ -262,7 +316,7 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
                     SwipeAction("Next") { tracksOf(al) { a.playNext(it, al is AlbumHit.Online) } },
                     SwipeAction("Queue") { tracksOf(al) { a.enqueue(it, al is AlbumHit.Online) } },
                 ), null) {
-                Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.tap { tracksOf(al) { if (it.isNotEmpty()) a.play(it, 0, al is AlbumHit.Online) } }) { Artwork(al.art, 46.dp) }
                     Row(Modifier.weight(1f).tap {
                         open = if (open == al.key) null else al.key
@@ -288,7 +342,7 @@ private fun Results(artists: List<ArtistHit>, albums: List<AlbumHit>, tracks: Li
                 }
             }
         }
-        if (tracks.isNotEmpty() && (albums.isNotEmpty() || artists.isNotEmpty())) item { ListHeading("Tracks") }
+        if (tracks.isNotEmpty() && (albums.isNotEmpty() || artists.isNotEmpty() || here != null)) item { ListHeading("Songs") }
         itemsIndexed(tracks, key = { i, t -> "t:$i:${t.key}" }) { i, t -> TrackRow(t, tracks, i, ui.track?.key == t.key, place, single = single) }
     }
 }
@@ -300,10 +354,10 @@ private fun History(items: List<String>, onPick: (String) -> Unit, onForget: (St
     LazyColumn(Modifier.fillMaxSize()) {
         item { Text("RECENT", style = Type.kicker.copy(color = P.graphite), modifier = Modifier.padding(start = 18.dp, top = 12.dp, bottom = 4.dp)) }
         items(items.distinct(), key = { it }) { q ->
-            Row(Modifier.fillMaxWidth().tap { onPick(q) }.padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().tap { onPick(q) }.padding(start = EDGE, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Sharp.History, null, Modifier.size(18.dp), tint = P.graphite)
                 Text(q, style = Type.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp, top = 12.dp, bottom = 12.dp))
-                Box(Modifier.size(40.dp).tap { onForget(q) }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.Close, "Forget", Modifier.size(16.dp), tint = P.hairline) }
+                Box(Modifier.size(44.dp).tap { onForget(q) }, contentAlignment = Alignment.Center) { Icon(Icons.Sharp.Close, "Forget $q", Modifier.size(16.dp), tint = P.graphite) }
             }
         }
     }
@@ -318,14 +372,11 @@ private fun SearchBox(value: String, onChange: (String) -> Unit, hint: String, m
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
         decorationBox = { inner ->
-            Row(Modifier.padding(vertical = 5.dp).fillMaxWidth().border(1.dp, P.graphite).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).padding(vertical = 9.dp)) {
-                    if (value.isEmpty()) Text(hint, style = style.copy(color = P.graphite), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    inner()
-                }
+            Row(Modifier.padding(vertical = 4.dp).fillMaxWidth().heightIn(min = CONTROL).border(1.dp, P.graphite).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { TypedText(value, hint, inner) }
                 if (value.isNotEmpty()) Box(Modifier.size(38.dp).tap { onChange("") }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Sharp.Close, "Clear", Modifier.size(18.dp), tint = P.graphite)
-                } else Spacer(Modifier.height(38.dp))
+                }
             }
         },
     )

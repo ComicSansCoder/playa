@@ -56,7 +56,7 @@ fun EqualizerPopup(onClose: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("EQUALISER", style = Type.kicker, modifier = Modifier.weight(1f))
             Text(current ?: "Custom", style = Type.meta, modifier = Modifier.padding(end = 6.dp))
-            Check(on) { s.setEqOn(it) }
+            Check(on, Modifier.offset(x = 12.dp).padding(start = 6.dp)) { s.setEqOn(it) }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             freqs.forEachIndexed { i, f ->
@@ -67,31 +67,25 @@ fun EqualizerPopup(onClose: () -> Unit) {
                 }
             }
         }
-        androidx.compose.foundation.layout.FlowRow {
-            (listOf("Flat") + presets.keys).forEach { name ->
-                val chosen = name == current
-                Text(name, style = Type.action.copy(color = if (chosen) P.onAccent else P.graphite), maxLines = 1,
-                    modifier = Modifier.padding(3.dp).border(1.dp, if (chosen) P.accent else P.hairline).background(if (chosen) P.accent else Color.Transparent)
-                        .tap { load(if (name == "Flat") FloatArray(n) else presets.getValue(name)) }.padding(horizontal = 10.dp, vertical = 6.dp))
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (current == null) LinkText("Save as…") { naming = "new" }
-            if (current != null && current != "Flat") {
-                LinkText("Rename", color = P.graphite) { naming = current }
-                LinkText("Delete", color = P.graphite) { s.setEqPresets(presets.filterKeys { it != current }); a.snack("Deleted $current") }
-            }
-            Spacer(Modifier.weight(1f))
-            LinkText("Done", color = P.graphite) { onClose() }
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (listOf("Flat") + presets.keys).forEach { name -> LinkChip(name, name == current) { load(if (name == "Flat") FloatArray(n) else presets.getValue(name)) } }
         }
         Text("ReplayGain", style = Type.meta, modifier = Modifier.padding(top = 6.dp))
         Switcher(listOf("Off", "Track", "Album"), s.replayGain.collectAsStateWithLifecycle().value) { s.setReplayGain(it) }
+        // Everything here is heard and kept as it changes: a tap outside closes it.
+        if (current != "Flat") PopupButtons {
+            if (current == null) LinkText("Save") { naming = "new" }
+            else {
+                LinkText("Delete", color = P.graphite) { val gone = presets; s.setEqPresets(presets.filterKeys { it != current }); a.undoable("Deleted $current") { s.setEqPresets(gone) } }
+                LinkText("Rename", color = P.graphite) { naming = current }
+            }
+        }
     }
     naming?.let { was ->
         NamePopup(if (was == "new") "SAVE PRESET" else "RENAME PRESET", if (was == "new") "" else was) { name0 ->
             naming = null
             val name = name0?.trim()?.take(30)?.ifBlank { null } ?: return@NamePopup
-            if (name == "Flat") return@NamePopup a.snack("Flat is already there")
+            if (name == "Flat") return@NamePopup a.offer("Flat is the built-in one; this needs another name.", "Rename") { naming = was }
             val next = LinkedHashMap<String, FloatArray>()
             presets.forEach { (k, v) -> if (k == was) next[name] = v else if (k != name) next[k] = v }
             if (was == "new") next[name] = bands.toFloatArray()

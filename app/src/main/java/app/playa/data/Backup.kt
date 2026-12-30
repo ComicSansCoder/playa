@@ -105,9 +105,9 @@ object Backup {
         }
         // Shared playlists are kept as their links: they're read again from the site.
         val shared = JSONArray()
-        dao.sharedListsOnce().forEach { l -> shared.put(JSONObject().put("id", l.id).put("name", l.name).put("url", l.url).put("service", l.service)) }
+        dao.sharedListsOnce().forEach { l -> shared.put(JSONObject().put("id", l.id).put("name", l.name).put("url", l.url).put("service", l.service).put("starred", "sh:${l.id}" in stars)) }
         return JSONObject().put("app", "Playa").put("version", 1).put("exportedAt", System.currentTimeMillis())
-            .put("ids", true).put("playlists", lists).put("shared", shared).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") }))
+            .put("ids", true).put("playlists", lists).put("shared", shared).put("stars", JSONArray(stars.filterNot { it.startsWith("pl:") || it.startsWith("sh:") }))
             // Starred streams that no playlist holds would otherwise come back as a star on nothing.
             .put("starredTracks", JSONArray().also { a -> dao.starredStreams().first().forEach { a.put(trackJson(it)) } }).toString(2)
     }
@@ -169,6 +169,7 @@ object Backup {
                 if (here != null) { ids[was] = "sh:$here"; skipped++; continue }
                 val id = dao.insertShared(SharedList(url = url, service = service, name = e.optString("name").take(200).ifBlank { app.playa.importer.SharedSync.serviceName(service) + " playlist" }))
                 have[url] = id; ids[was] = "sh:$id"
+                if (e.optBoolean("starred")) dao.star(listOf(Star("sh:$id")))
                 added++
             }
         }

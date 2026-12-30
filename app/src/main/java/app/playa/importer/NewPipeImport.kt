@@ -31,8 +31,8 @@ class NewPipeImport(private val ctx: Context, private val dao: MusicDao) {
      */
     suspend fun importLinks(text: String, name: String, progress: (Int, Int) -> Unit): ImportResult = kotlinx.coroutines.coroutineScope {
         val urls = links(text)
-        if (urls.isEmpty()) error("No track links found in that text")
-        if (NetGate.offline) error("Offline only is on")
+        if (urls.isEmpty()) error("There are no links to songs in that text. Paste links from YouTube, SoundCloud, Bandcamp or Apple Music.")
+        NetGate.check()
         val done = java.util.concurrent.atomic.AtomicInteger()
         val gate = kotlinx.coroutines.sync.Semaphore(4)
         val found = urls.map { u ->

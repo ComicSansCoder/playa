@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import app.playa.online.Online
 import android.app.Activity
 import android.net.Uri
 import android.provider.MediaStore
@@ -90,7 +91,7 @@ fun TaggerScreen(tracks: List<Track>) {
                 if (writeCover) (recMatches.firstOrNull()?.tags ?: relMatches.firstOrNull()?.let(::coverOf))?.let(app.musicBrainz::prepareCover)
                 relMatches.firstOrNull()?.let { m -> scope.launch { runCatching { app.musicBrainz.releaseTracks(m.id) } } }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) { err = e.message ?: e.toString() }
+            } catch (e: Exception) { err = Online.explain(e) }
             busy = null
         }
     }
@@ -101,7 +102,7 @@ fun TaggerScreen(tracks: List<Track>) {
             val gate = Semaphore(4)
             tracks.map { t -> async { gate.withPermit { runCatching { FileRow(t, app.tagWriter.read(Uri.parse(t.uri))) }.getOrNull() } } }.awaitAll().filterNotNull()
         }
-        if (loaded.size < tracks.size) err = if (loaded.isEmpty()) "Couldn't read ${if (tracks.size == 1) "this file" else "these files"}. Moved or deleted?" else "${tracks.size - loaded.size} of ${tracks.size} files couldn't be read"
+        if (loaded.size < tracks.size) err = if (loaded.isEmpty()) "${if (tracks.size == 1) "This file" else "These files"} couldn't be opened: moved or deleted, most likely. The library is read again when you go back." else "${tracks.size - loaded.size} of ${tracks.size} files couldn't be read"
         if (loaded.isEmpty()) { busy = null; return@LaunchedEffect }
         rows = loaded
         val first = loaded.first().info.tags
@@ -132,7 +133,7 @@ fun TaggerScreen(tracks: List<Track>) {
                     r[f].tags = rel[t].tags; r[f].confidence = s; r[f].include = s >= 0.5f
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
-            } catch (e: Exception) { err = e.message ?: e.toString() }
+            } catch (e: Exception) { err = Online.explain(e) }
             busy = null
         }
     }
@@ -171,13 +172,13 @@ fun TaggerScreen(tracks: List<Track>) {
     val r = rows
     // "Tagging 24/25 tracks from …": the album's length from the chosen release, or from the tags themselves.
     fun albumLine(on: List<FileRow>) = taggingLine(on.firstOrNull()?.tags?.album.orEmpty(), on.size, if (releaseTotal > 0) releaseTotal else tracksOn(on.map { it.tags }).takeIf { it >= on.size } ?: 0)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = EDGE, vertical = 8.dp)) {
         item {
             Text(if (albumMode) "Tag ${tracks.size} files as one album" else tracks.first().title, style = if (albumMode) Type.headline else Type.nameBig)
-            if (offline) Text("Offline: editing only.", style = Type.deck)
+            if (offline) { Text("Matches from MusicBrainz need a connection; you can still edit by hand.", style = Type.meta); LinkText("Online") { a.goOnline { search() } } }
         }
         busy?.let { item { Loading(it) } }
-        err?.let { item { Text(it, style = Type.deck.copy(color = P.accent)) } }
+        err?.let { item { Text(it, style = Type.deck.copy(color = P.accent)); if (rows == null) LinkText("Library") { app.library.refresh(); a.section("Library") } else if (!offline) LinkText("Retry") { search() } } }
         if (r == null) return@LazyColumn
 
         if (finished) {
@@ -259,8 +260,8 @@ fun TaggerScreen(tracks: List<Track>) {
                 val (dir, name) = TagWriter.plan(script, first.tags, app.tagWriter.rootName(folder), ext)
                 Text("$dir$name", style = Type.nameSmall)
             }
-            LinkText(r.count { it.include }.let { if (it == 1) "Save 1 file" else "Save $it files" }, enabled = busy == null && r.any { it.include }) { save() }
-            Text(if (folder.isBlank()) "No library folder is set, so files are renamed where they are." else "Files are moved into ${app.tagWriter.rootName(folder)}.", style = Type.meta)
+            LinkText("Save", enabled = busy == null && r.any { it.include }) { save() }
+            if (rename) Text(if (folder.isBlank()) "Files keep their folder." else "Moved into ${app.tagWriter.rootName(folder)}.", style = Type.meta)
             Spacer(Modifier.height(30.dp))
         }
     }

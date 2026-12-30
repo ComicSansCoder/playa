@@ -39,7 +39,7 @@ class Requests(private val app: PlayaApp) {
         }
         val mine = songs().let { s -> withContext(Dispatchers.Default) { Incoming.find(q, s) } }
         if (mine.isNotEmpty()) { p.playTracks(mine); return null }
-        if (app.settings.offlineOnly.value) return "\"${q.text}\" isn't in your library, and Offline only is on"
+        if (app.settings.offlineOnly.value) return "\"${q.text}\" isn't in your library, and Playa is in offline mode."
         return try {
             val hits = withContext(Dispatchers.IO) { Online.search(q.text, Source.YT_MUSIC) }
             val t = hits.firstOrNull { q.title.isBlank() || Owned.norm(it.title) == Owned.norm(q.title) } ?: hits.firstOrNull() ?: return "Nothing found for \"${q.text}\""

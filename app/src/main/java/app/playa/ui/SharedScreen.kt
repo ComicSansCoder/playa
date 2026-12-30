@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 
 
 /** Short mark for the corner of the art. */
-private fun mark(service: String) = when (service) { "spotify" -> "SPOTIFY"; "apple" -> "APPLE"; else -> "YOUTUBE" }
+internal fun mark(service: String) = when (service) { "spotify" -> "SPOTIFY"; "apple" -> "APPLE"; else -> "YOUTUBE" }
 
 /**
  * A shared playlist's picture: the site's cover in its own three to five colours, dithered.
@@ -65,7 +65,7 @@ fun SharedArt(list: SharedList, modifier: Modifier = Modifier, showMark: Boolean
         value = withContext(Dispatchers.IO) { if (file.exists()) BitmapFactory.decodeFile(file.path)?.asImageBitmap() else null }
     }
     Box(modifier.background(P.card)) {
-        val pic = bmp ?: remember(list.id) { Dither.generated(list.id * 7919L + 17).asImageBitmap() }
+        val pic = bmp ?: remember(list.name) { Dither.generated(artSeed(list.name)).asImageBitmap() }
         Image(pic, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.None)
         // Being checked against the site: the buffering sign over the picture.
         if (list.id in busy) Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) { PixelSpinner(Modifier.fillMaxSize(0.32f), Color.White) }
@@ -121,9 +121,9 @@ internal fun SharedSquare(l: SharedList, pinned: Boolean, modifier: Modifier) {
             l.id in busy -> "Checking…" to false
             l.fresh > 0 -> "+${l.fresh} new" to true
             l.error != null && l.checkedAt == 0L -> "Couldn't read it" to false
-            else -> SharedSync.serviceName(l.service) to false
+            else -> "" to false
         }
-        Text(sub + if (hot) " ●" else "", style = Type.meta.copy(fontSize = 12.sp, color = if (hot) P.accent else P.graphite), maxLines = 1)
+        if (sub.isNotEmpty()) Text(sub + if (hot) " ●" else "", style = Type.meta.copy(fontSize = 12.sp, color = if (hot) P.accent else P.graphite), maxLines = 1)
     }
 }
 

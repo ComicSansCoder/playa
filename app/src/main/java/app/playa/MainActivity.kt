@@ -201,7 +201,18 @@ private fun Root(app: PlayaApp) {
         activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
 
+    // A picture for a playlist: Android's own picker, which shows Playa only what's picked.
+    var pictureFor by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val pickPicture = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val key = pictureFor; pictureFor = null
+        if (uri != null && key != null) app.scope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { app.pictures.put(key, uri) } }
+                .onFailure { actions.offer("That picture couldn't be read. Another one may work.", "Another") { actions.picturing = key } }
+        }
+    }
+    LaunchedEffect(actions.picturing) { actions.picturing?.let { pictureFor = it; actions.picturing = null; pickPicture.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } }
     val notif = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) { if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Report.fresh(app) }) actions.offer("Playa closed by accident last time. A report helps mend it.", "Report") { actions.report() } }
     LaunchedEffect(Unit) { notif.launch(Manifest.permission.POST_NOTIFICATIONS) }
     LaunchedEffect(ui.error) { ui.error?.let { e ->
         val failed = ui.track

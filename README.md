@@ -76,6 +76,14 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   *Balanced* half and half; *Discover* at little-played songs in the same genres and the ones next to them, by
   artists new to you. It asks YouTube Music's radio, MusicBrainz's credits and ListenBrainz (and Last.fm, with your
   key in Settings → Accounts). Skips fade and are forgotten after 14 days. *Block* in an artist's ⋮ keeps them out for good.
+- **The queue** (≡▸ in Now Playing) says where it's from, and *+ autoplay* once autoplay has added to it. Tap
+  that to go there. Clear and Save stay at its top.
+- **Albums with songs missing** say how many: tap *8 missing* to download them. They're numbered, tagged and filed
+  beside the rest.
+- **Playlist pictures** are drawn from the playlist's name. *Picture* under ⋮ puts one of your own there instead; offline
+  it's shown in dots, like the covers.
+- **Report a problem**, at the end of Settings, writes an email for you to finish and send. It holds the version, the
+  phone's model and, after a crash, where in the code it was; no songs, playlists or files.
 - **The star beside the order** on Home shows only what's starred: all of it, or artists, albums, playlists or songs.
 - **Selecting several songs** (hold one, then tap or slide over others) brings your playlists up in the player's place:
   tap one to put the songs in, again to take them out.
@@ -92,7 +100,8 @@ nothing else is served. HLS streams (rare) still go to libVLC directly.
   optionally locked with a password (AES-256-GCM). Spotify/Apple keys are never included.
 - **NewPipe import**: in NewPipe, Settings → Backup and restore → Export database; then in Playa
   the gear → Import → NewPipe, and pick the zip. Bookmarked remote playlists are fetched too (when online).
-- **Downloads** go to `Music/Playa`, M4A where available so they can be tagged.
+- **Downloads** go to `Music/Playa downloads`, M4A where available so they can be tagged. When the site says there
+  were too many, Playa rests five seconds and tries the same song again before going on.
 - **Artist pages**: tap an artist's name, or an artist in search. What you play most, your albums and other
   songs, then the albums, EPs and singles you don't have (tap one for its songs; nothing plays until
   you ask), then similar artists. Releases come

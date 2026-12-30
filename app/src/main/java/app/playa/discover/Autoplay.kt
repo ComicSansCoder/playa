@@ -236,6 +236,7 @@ class Autoplay(private val app: PlayaApp) {
         picks.forEach { (track, ways) -> came[track.key] = ways }
         added.value = added.value + picks.map { it.first.key }
         player.addMediaItems(picks.map { with(player) { it.first.toItem() } })
+        player.extended.value = true
         if (waiting) { waiting = false; player.seekToNextMediaItem(); player.play() }
     }
 

@@ -211,6 +211,7 @@ fun SettingsScreen() {
 
         val newer by a.app.extractor.newer.collectAsStateWithLifecycle()
         val update by a.app.updates.newer.collectAsStateWithLifecycle()
+        // By itself at the end, where it's looked for when something's wrong.
         Section("Advanced", update?.let { "$it is out" }) {
             update?.let { LinkText("Update") { a.openUpdate() } }
             LinkText("Intro", color = P.graphite) { s.setIntroSeen(false) }
@@ -229,6 +230,7 @@ fun SettingsScreen() {
             Text("libVLC (LGPL 2.1+) · NewPipeExtractor (GPL 3.0) · jaudiotagger (LGPL) · MusicBrainz, ListenBrainz, Cover Art Archive · " +
                 "IBM Plex, Noto Music (OFL)", style = Type.meta)
         }
+        LinkText("Report a problem", Modifier.padding(top = 14.dp)) { a.report() }
         Spacer(Modifier.height(40.dp))
     }
     if (resetting) Popup({ resetting = false }) {
@@ -420,7 +422,7 @@ private fun BackupLinks() {
         try {
             val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 val relink = app.playa.data.Relink(a.app.library.library.value.songs)
-                a.app.db.withTransaction { app.playa.data.Backup.importAll(a.dao, s, text, pass, withSettings, relink::find) }
+                a.app.db.withTransaction { app.playa.data.Backup.importAll(a.dao, s, text, pass, withSettings, { k, jpeg -> if (!a.app.pictures.has(k)) a.app.pictures.put(k, jpeg) }, relink::find) }
             }
             locked = null; unlock = ""
             a.snack("Restored ${r.playlists} ${if (r.playlists == 1) "playlist" else "playlists"}" + (if (r.skipped > 0) " (${r.skipped} already here)" else "") +
@@ -435,7 +437,7 @@ private fun BackupLinks() {
         if (uri == null) return@rememberLauncherForActivityResult
         a.app.scope.launch {
             runCatching {
-                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { app.playa.data.Backup.exportAll(a.dao, s, pass) }
+                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { app.playa.data.Backup.exportAll(a.dao, s, pass, a.app.pictures::bytes) }
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } }
             }.onSuccess { a.snack(if (pass != null) "Backed up, locked with your password" else "Backed up") }.onFailure { a.offer("The backup couldn't be written there: ${it.message ?: "Android gave no reason"}. Another folder may work.", "Retry") { asking = true } }
         }

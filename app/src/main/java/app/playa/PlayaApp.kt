@@ -110,6 +110,8 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
     /** How many files the last automatic tagging wrote (shown once as a message). */
     val autoTagged = kotlinx.coroutines.flow.MutableStateFlow(0)
 
+    /** The user's own pictures for their playlists. */
+    val pictures by lazy { app.playa.ui.Pictures(this) }
     /** The sound of the waveform being moved by hand. */
     val scratch by lazy { app.playa.playback.Scratch(this, scope) { t -> cache.open(t) } }
     /** Listens and the saved queue; made with the player. */
@@ -180,6 +182,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        Report.watch(this)
         settings = Settings(this, scope)
         NetGate.offline = settings.offlineOnly.value
         settings.offlineOnly.onEach { off ->
@@ -230,7 +233,7 @@ class PlayaApp : Application(), SingletonImageLoader.Factory {
         }
         cache.start()
         scope.launch { autoplay }
-        if (BuildConfig.DEBUG) { debugAutoBrowse(); debugStalls() }
+        if (BuildConfig.DEBUG) { debugAutoBrowse(); debugStalls(); downloads.trial = { java.io.File(filesDir, "refuse").delete() } }
         app.playa.widget.ListsWidget.follow(this)
         starred   // read from the start: Android Auto and the widget may ask for it before any screen does
         // Every launch looks for new files (and tags them, if that's on).

@@ -1,5 +1,10 @@
 package app.playa.ui
 
+import app.playa.data.Names
+import app.playa.tagger.TagSet
+import app.playa.data.Album
+import app.playa.Report
+import app.playa.playback.VlcPlayer.Origin
 import app.playa.importer.SongSearch
 import kotlinx.coroutines.flow.first
 import android.content.Intent
@@ -94,10 +99,6 @@ fun Artwork(data: Any?, size: Dp?, modifier: Modifier = Modifier) {
             filterQuality = if (dither) FilterQuality.None else FilterQuality.Low, onError = { failed = true })
     }
 }
-
-/** The made-up one-bit picture for a playlist. */
-@Composable
-fun rememberPlaylistArt(id: Long, name: String): ImageBitmap = remember(id, name) { Dither.generated(id * 31 + name.hashCode()).asImageBitmap() }
 
 @Composable
 private fun Blank() = Box(Modifier.fillMaxSize().background(P.lifted).border(0.5.dp, P.hairline), contentAlignment = Alignment.Center) {
@@ -341,7 +342,41 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
     }
 
     /** [exact]: streams from an online search play as they are, not as a file that looks like them. */
-    fun play(list: List<Track>, i: Int, exact: Boolean = false) = player.playTracks(list, i, exact = exact)
+    fun play(list: List<Track>, i: Int, exact: Boolean = false) = start(list, i, exact = exact)
+    /** Plays [list], noting where it's from ([from]: the page that's open, unless said). */
+    fun start(list: List<Track>, i: Int = 0, shuffled: Boolean = false, exact: Boolean = false, from: Origin = here(list)) {
+        player.playTracks(list, i, shuffled, exact, from)
+        if (from.name.isEmpty()) app.scope.launch {
+            val id = from.key.substringAfter(':').toLongOrNull() ?: return@launch
+            val name = (if (from.key.startsWith("sh:")) dao.sharedList(id)?.name else dao.playlistsById(listOf(id)).firstOrNull()?.name) ?: return@launch
+            if (player.origin.value == from) player.origin.value = from.copy(name = name)
+        }
+    }
+
+    /** Where a queue started here comes from. */
+    private fun here(list: List<Track>): Origin {
+        val album = list.firstOrNull()?.albumId?.takeIf { id -> id > 0 && list.size > 1 && list.all { it.albumId == id && !it.isOnline } }
+        return when (val r = nav.top) {
+            is Route.PlaylistPage -> Origin("pl:${r.id}", "")
+            is Route.SharedPage -> Origin("sh:${r.id}", "")
+            is Route.AutoPlaylist -> Origin("auto:${r.kind}", autoName(r.kind))
+            is Route.ArtistPage -> Origin("ar:${r.name}", r.name)
+            is Route.ReleasePage -> Origin("album", r.release.title)
+            else -> if (album != null) Origin("al:$album", list[0].album.orEmpty())
+                else if (r == Route.Search) Origin("search", SearchState.query.trim().let { if (it.isEmpty()) "Search" else "Search: $it" })
+                else if (r == Route.Releases) Origin("releases", "New from your artists")
+                else app.settings.lastSection.value.let { Origin("section:$it", if (it == "Library" && app.settings.starredOnly.value) "Starred" else it) }
+        }
+    }
+    /** Opens what a queue is from. */
+    fun open(o: Origin) {
+        val id = o.key.substringAfter(':')
+        when (o.key.substringBefore(':')) {
+            "pl" -> nav.push(Route.PlaylistPage(id.toLong())); "sh" -> nav.push(Route.SharedPage(id.toLong())); "auto" -> nav.push(Route.AutoPlaylist(id))
+            "al" -> nav.push(Route.AlbumPage(id.toLong())); "ar" -> nav.push(Route.ArtistPage(id)); "releases" -> nav.push(Route.Releases)
+            "search" -> search(o.name.substringAfter(": ", ""), go = false); "section" -> { section(id); nav.moved() }
+        }
+    }
     fun playNext(t: List<Track>, exact: Boolean = false) { player.playNext(t, exact); app.autoplay.steer(if (exact) t else t.map(::localOf)); snack(if (t.size == 1) "Plays next" else "${t.size} songs play next") }
     /** Added by hand: before autoplay's suggestions waiting at the end, not after them. */
     fun enqueue(t: List<Track>, exact: Boolean = false) {
@@ -360,11 +395,13 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
                 key == "auto:most" -> dao.mostPlayedOnce(50)
                 else -> app.starred.value
             }.map(::localOf).filter { !app.settings.offlineOnly.value || app.cache.offline(it) }
-            if (t.isNotEmpty()) player.playTracks(t)
+            if (t.isNotEmpty()) start(t, from = if (key.startsWith("auto:")) Origin(key, autoName(id0(key))) else Origin(key, ""))
             else if (app.settings.offlineOnly.value) offer("Nothing in this playlist is on the phone.", "Online") { goOnline { playList(key) } }
             else offer("This playlist is empty.", "Search") { search() }
         }
     }
+
+    private fun id0(key: String) = key.substringAfter(':')
 
     /** Stars or unstars [keys] (albums, playlists, tracks already known). */
     fun setStar(keys: List<String>, on: Boolean) {
@@ -390,10 +427,27 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
         if (have.isNotEmpty()) { setStar(have, false); snack("Unstarred $name") } else { setStar(listOf("ar:$name"), true); snack("Starred $name") }
     }
 
+    /** The list a picture is being picked for (the root opens Android's picker for it). */
+    var picturing by mutableStateOf<String?>(null)
+    /** Picks a picture for a playlist, or with one there already, asks whether to change it or go back to the drawn one. */
+    fun picture(key: String) {
+        if (!app.pictures.has(key)) { picturing = key; return }
+        asking = "PICTURE" to listOf("Remove" to {
+            val was = app.pictures.bytes(key); app.pictures.remove(key)
+            if (was != null) undoable("Picture removed") { app.scope.launch(Dispatchers.IO) { runCatching { app.pictures.put(key, was) } } }
+        }, "Change" to { picturing = key })
+    }
+
     /** Keeps an artist out of autoplay, or lets them back in. */
     fun block(name: String, on: Boolean) {
         if (on) { app.autoplay.block(name); undoable("$name won't come up in autoplay") { app.settings.setBlocked(name, false) } }
         else { app.settings.setBlocked(name, false); snack("$name can come up in autoplay again") }
+    }
+
+    /** An email about something that's wrong, written out for the user to finish and send. */
+    fun report() {
+        if (Report.send(app)) Report.forget(app)
+        else offer("There's no mail app on this phone. Reports go to ${Report.TO}.", "Copy") { copyLink("Playa report", Report.TO + "\n\n" + Report.body(Report.last(app))) }
     }
 
     /** A question before something that can't be undone: [text], and [yes] on the button that does it. */
@@ -526,7 +580,12 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
         if (app.settings.offlineOnly.value) return offline { getRelease(r) }
         snack("Finding \"${r.title}\" to download…")
         app.scope.launch {
-            try { downloadInApp(app.artists.tracks(r)) } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            try {
+                val t = app.artists.tracks(r)
+                // Numbered, and filed under whose album it is: else it's a heap of songs, and nothing can tell if one is missing.
+                val n = app.downloads.add(t) { x -> TagSet(title = x.title, artist = x.artist.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim(), album = r.title, albumArtist = r.artist, date = r.date, track = x.trackNo, trackTotal = t.size) }
+                offer(when (n) { 0 -> "Already in Downloads"; 1 -> "Downloading"; else -> "Downloading $n" }, "Show") { section("Downloads") }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: IllegalStateException) { notFound(r)
             } catch (e: Exception) { trouble(e) { getRelease(r) } }
         }
@@ -540,11 +599,42 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
             try {
                 val t = withContext(Dispatchers.IO) { SongSearch.find(Track.web("", title, artist, ms, null, album)) { q -> Online.search(q, Source.YT_MUSIC) } }?.copy(album = album)
                 if (t == null) offer("YouTube Music doesn't have \"$title\" by that name and length.", "Search") { search("$artist $title") }
-                else if (download) download(listOf(t)) else player.playTracks(listOf(t))
+                else if (download) download(listOf(t)) else start(listOf(t), from = Origin("album", album))
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { trouble(e) { getSong(title, artist, album, ms, download) } }
         }
     }
+
+    /**
+     * Downloads what's missing from an album ([which]: only these): its songs as YouTube Music has the
+     * album, each else looked for by itself, tagged and filed as the ones that are here.
+     */
+    fun getMissing(al: Album, gaps: AlbumGaps.Gaps, which: List<app.playa.tagger.ReleaseTrack> = gaps.absent) {
+        if (which.isEmpty()) return
+        if (app.settings.offlineOnly.value) return offline { getMissing(al, gaps, which) }
+        snack(if (which.size == 1) "Finding \"${which[0].tags.title}\"…" else "Finding the ${which.size} missing songs…")
+        app.scope.launch {
+            try {
+                val first = al.tracks.first()
+                val got = withContext(Dispatchers.IO) {
+                    val whole = runCatching { app.artists.tracks(Release("album:${al.id}", al.name, al.artist, "Album", which[0].tags.date)) }.getOrDefault(emptyList())
+                    which.map { g -> g to (whole.firstOrNull { t -> AlbumGaps.same(named(t), g.tags.title) && (g.lengthMs <= 0 || t.durationMs <= 0 || abs(t.durationMs - g.lengthMs) < 20_000) }
+                        ?: SongSearch.find(Track.web("", g.tags.title, al.artist, g.lengthMs, null)) { q -> Online.search(q, Source.YT_MUSIC) }) }
+                }
+                val found = got.mapNotNull { (g, t) -> t?.let { it to g } }.distinctBy { it.first.key }
+                val lost = got.filter { it.second == null }.map { it.first.tags.title }
+                val by = found.associate { (t, g) -> t.key to g.tags.copy(album = al.name, albumArtist = al.artist) }
+                val n = if (found.isEmpty()) 0 else app.downloads.add(found.map { it.first }, beside = first.uri) { by[it.key] }
+                when {
+                    found.isEmpty() -> offer(if (which.size == 1) "YouTube Music doesn't have \"${which[0].tags.title}\"." else "YouTube Music has none of the missing songs.", "Search") { search("${al.artist} ${which[0].tags.title}") }
+                    lost.isEmpty() -> offer(if (n == 0) "Already in Downloads" else if (n == 1) "Downloading" else "Downloading $n", "Show") { section("Downloads") }
+                    else -> offer("Downloading $n. Not on YouTube Music: ${lost.take(3).joinToString(", ")}${if (lost.size > 3) " and ${lost.size - 3} more" else ""}.", "Show") { section("Downloads") }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { trouble(e) { getMissing(al, gaps, which) } }
+        }
+    }
+    /** A stream's title without who's on it ("(feat. …)"), as albums list it. */
+    private fun named(t: Track) = Names.shown(t).second.replace(Regex("""(?i)\s*[(\[](feat|ft|with)\b[^)\]]*[)\]]"""), "").trim()
 
     private fun notFound(r: Release) = offer("YouTube Music doesn't have \"${r.title}\" by that name.", "Search") { search("${r.artist} ${r.title}") }
 
@@ -566,7 +656,7 @@ class Actions(val app: PlayaApp, val nav: Nav, /** Shows a message, with a butto
                 }.filter { t -> Owned.norm(t.artist.replace(Regex("(?i)\\s*-\\s*topic$"), "")).let { a -> a.isNotEmpty() && mine.none { m -> m == a || (m.length > 3 && (m in a || a in m)) } } }
                     .distinctBy { it.uri }.shuffled()
                 if (mix.isEmpty()) return@launch offer("No new artists turned up this time.", "Retry") { discoverMix() }
-                player.playTracks(mix.take(50)); snack("Discovery mix: ${minOf(mix.size, 50)} tracks")
+                start(mix.take(50), from = Origin("discover", "Discover")); snack("Discovery mix: ${minOf(mix.size, 50)} tracks")
             } catch (e: kotlinx.coroutines.CancellationException) { throw e
             } catch (e: Exception) { trouble(e) { discoverMix() } }
         }
@@ -873,7 +963,7 @@ fun addedMessage(total: Int, skipped: Int, name: String): String = when {
 @Composable
 fun ShuffleButton(tracks: List<Track>, onPlay: () -> Unit = {}) {
     val a = LocalActions.current
-    IconBtn(Glyph.Shuffle, "Shuffle", tint = P.accent, enabled = tracks.isNotEmpty()) { onPlay(); a.player.playTracks(tracks, tracks.indices.random(), shuffled = true) }
+    IconBtn(Glyph.Shuffle, "Shuffle", tint = P.accent, enabled = tracks.isNotEmpty()) { onPlay(); a.start(tracks, tracks.indices.random(), shuffled = true) }
 }
 
 /** Play, for a page whose songs don't play all of it (an artist). */
@@ -881,7 +971,7 @@ fun ShuffleButton(tracks: List<Track>, onPlay: () -> Unit = {}) {
 @Composable
 fun PlayAllButton(tracks: List<Track>) {
     val a = LocalActions.current
-    IconBtn(Glyph.Play, "Play", tint = P.accent, iconSize = 30.dp, enabled = tracks.isNotEmpty()) { a.player.playTracks(tracks) }
+    IconBtn(Glyph.Play, "Play", tint = P.accent, iconSize = 30.dp, enabled = tracks.isNotEmpty()) { a.start(tracks) }
 }
 
 /** "2 h 1 min", "45 min": how long a list plays. */

@@ -37,7 +37,8 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 /**
  * A playlist's made-up picture. [kind] is "library", "online" or "auto"; Settings picks a style
  * (one-bit dithered pattern or a two-colour gradient) and an effect (none or holographic) for
- * each kind. [key] seeds it, together with any "New art" presses, so a playlist keeps its picture.
+ * each kind. Its [name] is what it's drawn from: the same name is the same picture, here and in the
+ * widget. A picture of the user's own takes its place, dithered while offline.
  * Offline, online playlists lose the holographic sheen (like dithered covers, it says "offline").
  */
 @androidx.media3.common.util.UnstableApi
@@ -48,9 +49,12 @@ fun PlaylistArt(key: String, name: String, kind: String, modifier: Modifier = Mo
     val effect by s.artEffect(kind).collectAsStateWithLifecycle()
     val motion by s.holoMotion.collectAsStateWithLifecycle()
     val colours by s.holoColours.collectAsStateWithLifecycle()
-    val bumps by s.artSeeds.collectAsStateWithLifecycle()
     val offline by s.offlineOnly.collectAsStateWithLifecycle()
-    val seed = artSeed(key, name, bumps)
+    val pictures = LocalActions.current.app.pictures
+    val made by pictures.made.collectAsStateWithLifecycle()
+    val own = remember(key, made, offline) { pictures.of(key, offline) }
+    if (own != null) return Image(own, null, modifier, contentScale = ContentScale.Crop, filterQuality = if (offline) FilterQuality.None else FilterQuality.Medium)
+    val seed = artSeed(name)
     val holo = effect == "Holographic" && !(offline && kind == "online")
     val grad = style == "Gradient"
     val foil = remember(seed, grad, colours) { ArtCache.foil(seed, grad, colours == "Cover") }
@@ -95,8 +99,8 @@ private object ArtCache {
  * A list's picture as a plain bitmap, [px] square, for the home-screen widget: the same picture
  * as [PlaylistArt] draws, without its sheen.
  */
-fun staticArt(s: app.playa.data.Settings, key: String, name: String, kind: String, px: Int): android.graphics.Bitmap {
-    val seed = artSeed(key, name, s.artSeeds.value)
+fun staticArt(s: app.playa.data.Settings, name: String, kind: String, px: Int): android.graphics.Bitmap {
+    val seed = artSeed(name)
     if (s.artStyle(kind).value != "Gradient") return android.graphics.Bitmap.createScaledBitmap(Dither.generated(seed), px, px, false)
     val (a, b) = gradientColours(seed)
     val flip = java.util.Random(seed).let { it.nextFloat(); it.nextFloat(); it.nextBoolean() }
@@ -110,7 +114,8 @@ fun staticArt(s: app.playa.data.Settings, key: String, name: String, kind: Strin
     return out
 }
 
-private fun artSeed(key: String, name: String, bumps: Map<String, Int>) = key.hashCode().toLong() * 31 + name.hashCode() + (bumps[key] ?: 0) * 7919L
+/** A name as a number, every letter of it counting (FNV-1a): what a playlist's picture, colours and movement are drawn from. */
+fun artSeed(name: String): Long = name.trim().fold(-0x340d631b7bdddcdbL) { h, c -> (h xor c.code.toLong()) * 0x100000001b3L }
 
 /** The gradient's two colours (also what "Cover" sheen colours are taken from). */
 private fun gradientColours(seed: Long): Pair<Color, Color> {
@@ -130,6 +135,8 @@ private fun gradient(seed: Long): Brush {
 /**
  * Everything random about one playlist's sheen, drawn from its seed: two bands of colour that move
  * at their own speed and angle and are mixed into each other, a bright streak, and a few glints.
+ * The bands follow two directions of tilt, not the same two for every playlist, and each playlist's
+ * sheen trails the phone by a time of its own.
  * The mixed foil then tints the picture itself (the white dots of a dithered picture, the colours
  * of a gradient), so the picture shines rather than having a film laid over it.
  */
@@ -138,7 +145,14 @@ private class Foil(
     val b: List<Color>, val angleB: Float, val bandsB: Float, val speedB: Float, val mixB: BlendMode,
     val streakAngle: Float, val streakWidth: Float, val streakSpeed: Float, val streakAlpha: Float,
     val glints: List<FloatArray>, val apply: BlendMode, val still: Float,
+    /** The two directions of tilt (radians: 0 side to side, a quarter turn forward and back) that move it, and how late, in ms. */
+    val axisA: Float, val axisB: Float, val lagMs: Int,
+    /** For Shimmer, which moves by itself: how long each direction takes, and where they begin. */
+    val turnA: Int, val turnB: Int, val begin: Float,
 ) {
+    /** A tilt of [x], [y] along this one's two directions. */
+    fun along(x: Float, y: Float) = (kotlin.math.cos(axisA) * x + kotlin.math.sin(axisA) * y) to (kotlin.math.cos(axisB) * x + kotlin.math.sin(axisB) * y)
+
     companion object {
         fun make(seed: Long, gradient: Boolean, fromCover: Boolean): Foil {
             val r = java.util.Random(seed xor 0x5DEECE66DL)
@@ -162,6 +176,8 @@ private class Foil(
             val a = palette(3 + r.nextInt(3)); val b = palette(2 + r.nextInt(3)).shuffled(r)
             val mixes = listOf(BlendMode.Screen, BlendMode.Lighten, BlendMode.Overlay, BlendMode.Hue, BlendMode.Softlight)
             val glints = List(r.nextInt(14)) { floatArrayOf(r.nextFloat(), r.nextFloat(), f(0.5f, 4f), f(0f, 6.28f), f(0.015f, 0.04f)) }
+            // Any direction, and another at least a sixth of a turn from it, so it always moves both ways.
+            val axes = f(0f, 6.28f).let { listOf(it, it + f(0.8f, 2.3f) * (if (r.nextBoolean()) 1 else -1)) }
             return Foil(
                 a, f(0f, 3.14f), f(0.7f, 2.6f), f(0.6f, 1.6f) * (if (r.nextBoolean()) 1 else -1),
                 b, f(0f, 3.14f), f(0.5f, 2f), f(0.3f, 1.8f) * (if (r.nextBoolean()) 1 else -1), mixes[r.nextInt(mixes.size)],
@@ -170,6 +186,7 @@ private class Foil(
                 // Dots take the foil's colour; a gradient is lit by it.
                 if (gradient) listOf(BlendMode.Overlay, BlendMode.Softlight, BlendMode.Color)[r.nextInt(3)] else BlendMode.Multiply,
                 f(-1f, 1f),
+                axes[0], axes[1], (250 + r.nextInt(2250)), 3200 + r.nextInt(3600), 4100 + r.nextInt(5200), f(0f, 1f),
             )
         }
     }
@@ -191,10 +208,13 @@ private fun Modifier.holographic(foil: Foil, motion: String, moving: Boolean, st
     val last = remember { floatArrayOf(foil.still, -foil.still) }
     val pos: () -> Pair<Float, Float> = when {
         !moving -> { { last[0] to last[1] } }
-        motion == "Tilt" -> { rememberTilt(); { Tilt.x to Tilt.y } }
+        motion == "Tilt" -> { rememberTilt(); { Tilt.at(foil.lagMs).let { (x, y) -> foil.along(x, y) } } }
         motion == "Shimmer" -> {
-            val t = rememberInfiniteTransition(label = "holo").animateFloat(-1f, 1f, infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Reverse), label = "holo")
-            val shimmer: () -> Pair<Float, Float> = { t.value.let { it to it * 0.6f } }
+            // Two swings of different lengths: it never quite repeats, and no two playlists swing together.
+            val t = rememberInfiniteTransition(label = "holo")
+            val a = t.animateFloat(0f, 1f, infiniteRepeatable(tween(foil.turnA * 2, easing = LinearEasing), RepeatMode.Restart), label = "a")
+            val b = t.animateFloat(0f, 1f, infiniteRepeatable(tween(foil.turnB * 2, easing = LinearEasing), RepeatMode.Restart), label = "b")
+            val shimmer: () -> Pair<Float, Float> = { kotlin.math.sin((a.value + foil.begin) * 6.2832f) to kotlin.math.sin((b.value + foil.begin * 0.37f) * 6.2832f) * 0.8f }
             shimmer
         }
         else -> { { foil.still to -foil.still } }
@@ -211,7 +231,7 @@ private fun Modifier.holographic(foil: Foil, motion: String, moving: Boolean, st
         drawIntoCanvas { c ->
             c.saveLayer(rect, Paint().apply { blendMode = foil.apply; alpha = k0 })
             drawRect(band(foil.a, foil.angleA, foil.bandsA, px * foil.speedA, w, h))
-            drawRect(band(foil.b, foil.angleB, foil.bandsB, (py + px * 0.3f) * foil.speedB, w, h), blendMode = foil.mixB)
+            drawRect(band(foil.b, foil.angleB, foil.bandsB, (py + px * 0.15f) * foil.speedB, w, h), blendMode = foil.mixB)
             c.restore()
         }
         // The streak: white light that brightens what's lit and leaves black black.
@@ -237,8 +257,15 @@ private fun rememberTilt() {
 }
 
 private object Tilt : SensorEventListener {
-    var x by mutableFloatStateOf(0f)
-    var y by mutableFloatStateOf(0f)
+    /** Changes whenever what any sheen shows may have: the phone moved, or a move is still on its way to the later ones. */
+    private var tick by mutableIntStateOf(0)
+    /** The tilt [lagMs] ago. */
+    fun at(lagMs: Int): Pair<Float, Float> {
+        tick
+        val t = (pastAt.lastOrNull() ?: return 0f to 0f) - lagMs * 1_000_000L
+        val i = pastAt.indexOfLast { it <= t }.coerceAtLeast(0)
+        return past[i].let { it[0] to it[1] }
+    }
     @Volatile private var users = 0
     private var on = false
     /** Starting and stopping the sensor are calls into the system: they're made off the main thread, in order. */
@@ -263,10 +290,11 @@ private object Tilt : SensorEventListener {
         worker.execute { if (users == 0 && on) { sm?.unregisterListener(this); on = false } }
     }
 
-    /** The sheen trails the phone by this much. */
-    private const val LAG_NS = 1_500_000_000L
-    // Recent readings (time, x, y), oldest first, played back [LAG_NS] late.
+    /** Readings are kept as long as the latest sheen trails. */
+    private const val KEEP_NS = 2_600_000_000L
+    // Recent readings (time, x, y), oldest first.
     private val past = ArrayDeque<FloatArray>(); private val pastAt = ArrayDeque<Long>()
+    private var stirred = 0L
     // Where the phone was when it last counted as moved.
     private var wx = 0f; private var wy = 0f
 
@@ -277,12 +305,12 @@ private object Tilt : SensorEventListener {
         sx += (nx - sx) * 0.25f; sy += (ny - sy) * 0.25f
         // A real turn of the phone (not resting-hand drift) wakes the sheens like a touch, at once.
         if (kotlin.math.abs(sx - wx) > 0.02f || kotlin.math.abs(sy - wy) > 0.02f) { wx = sx; wy = sy; Idle.touched() }
+        val l = past.lastOrNull()
+        // A phone lying still still reads a little noise: only a change that shows counts.
+        if (l == null || kotlin.math.abs(l[0] - sx) > 0.004f || kotlin.math.abs(l[1] - sy) > 0.004f) stirred = e.timestamp
         past.addLast(floatArrayOf(sx, sy)); pastAt.addLast(e.timestamp)
-        var due: FloatArray? = null
-        while (pastAt.isNotEmpty() && e.timestamp - pastAt.first() >= LAG_NS) { due = past.removeFirst(); pastAt.removeFirst() }
-        val (dx, dy) = due ?: return
-        // A phone lying still still reads a little noise: only redraw for a change that shows.
-        if (kotlin.math.abs(dx - x) > 0.004f || kotlin.math.abs(dy - y) > 0.004f) { x = dx; y = dy }
+        while (pastAt.size > 2 && e.timestamp - pastAt.first() > KEEP_NS) { past.removeFirst(); pastAt.removeFirst() }
+        if (e.timestamp - stirred <= KEEP_NS) tick++
     }
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
 }

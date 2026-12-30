@@ -35,7 +35,17 @@ data class TagSet(
     val coverUrl: String? = null,
     /** Picard's %_multiartist%: the release has tracks by different artists. */
     val multiArtist: Boolean = false,
-)
+) {
+    fun toJson(): JSONObject = JSONObject().put("ti", title).put("ar", artist).put("al", album).put("aa", albumArtist).put("da", date).put("tn", track).put("tt", trackTotal).put("dn", disc).put("dt", discTotal)
+        .put("ge", genre).put("mr", mbRecordingId).put("ml", mbReleaseId).put("mg", mbReleaseGroupId).put("ma", mbArtistId).put("mb", mbAlbumArtistId).put("va", multiArtist)
+    companion object {
+        fun from(o: JSONObject): TagSet {
+            fun s(k: String): String? = o.optString(k).ifEmpty { null }
+            fun n(k: String): Int? = o.optInt(k).takeIf { it > 0 }
+            return TagSet(o.optString("ti"), o.optString("ar"), o.optString("al"), o.optString("aa"), o.optString("da"), n("tn"), n("tt"), n("dn"), n("dt"), o.optString("ge"), s("mr"), s("ml"), s("mg"), s("ma"), s("mb"), multiArtist = o.optBoolean("va"))
+        }
+    }
+}
 
 /** A MusicBrainz match for one recording, already shaped as tags. */
 data class RecordingMatch(val score: Int, val tags: TagSet, val lengthMs: Long, val releaseInfo: String)

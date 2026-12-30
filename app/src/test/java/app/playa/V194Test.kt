@@ -55,11 +55,12 @@ class V194Test {
         assertFalse("the last ones are missing", AlbumGaps.complete(all, 1, 16, 1)); assertFalse("a second disc", AlbumGaps.complete(all, 1, 14, 2))
         assertFalse("a gap", AlbumGaps.complete(album(1, "X", listOf(1, 2, 5).map { file("$it", "S$it", it) }), 1, null, null))
         assertTrue("two copies aren't a gap", AlbumGaps.complete(album(1, "X", listOf(1, 1, 2, 2).map { file("$it", "S$it", it) }), 1, 2, 1))
-        assertTrue("unnumbered", AlbumGaps.complete(album(1, "X", listOf(file("a", "A"))), 1, null, null))
+        assertTrue("one unnumbered", AlbumGaps.complete(album(1, "X", listOf(file("a", "A"))), 1, null, null))
+        assertFalse("never numbered: it can't say", AlbumGaps.complete(album(1, "X", listOf(file("a", "A"), file("b", "B"))), 1, null, null))
         val mine = listOf(file("1", "Aerodynamic", 2), file("2", "Harder, Better, Faster, Stronger", 4))
         val list = listOf(named("One More Time", 1), named("Aerodynamic", 2), named("Digital Love", 3), named("Harder, Better, Faster, Stronger", 4))
-        assertEquals(listOf("One More Time", "Digital Love"), AlbumGaps.missing(mine, list).map { it.tags.title })
-        assertEquals("another album altogether", emptyList<ReleaseTrack>(), AlbumGaps.missing(mine, listOf(named("Blue", 1), named("Red", 2))))
+        assertEquals(listOf("One More Time", "Digital Love"), AlbumGaps.compare(mine, list)!!.absent.map { it.tags.title })
+        assertNull("another album altogether", AlbumGaps.compare(mine, listOf(named("Blue", 1), named("Red", 2))))
     }
 
     @Test fun theSongPlayingIsFoundInItsAlbum() {
@@ -90,7 +91,7 @@ class V194Test {
     /** Nothing downloads by itself, and every menu is built with the same four quick actions. */
     @Test fun oneSetOfQuickActions() {
         val src = File("src/main/java/app/playa").walk().filter { it.extension == "kt" }.associate { it.name to it.readText() }
-        assertTrue(src.none { (_, t) -> Regex("(?i)autoDownload|auto-download|auto_download").containsMatchIn(t) })
+        assertTrue(src.none { (n, t) -> n != "SettingsSchema.kt" && Regex("(?i)autoDownload|auto-download|auto_download").containsMatchIn(t) })
         val menus = src.getValue("Menus.kt"); assertEquals(Regex("[^l]MenuOf\\(").findAll(menus.replace("): MenuOf", "")).count(), Regex("quick = quickFour\\(").findAll(menus).count())
         assertTrue("icons come from one place", src.none { (_, t) -> "material.icons" in t })
     }

@@ -1,5 +1,6 @@
 package app.playa
 
+import app.playa.playback.VlcPlayer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -35,15 +36,15 @@ class Requests(private val app: PlayaApp) {
         if (q.text.isBlank()) {
             if (p.mediaItemCount > 0) { p.play(); return null }
             val all = songs().ifEmpty { return "Nothing to play yet" }
-            p.playTracks(all, all.indices.random(), shuffled = true); return null
+            p.playTracks(all, all.indices.random(), shuffled = true, from = VlcPlayer.Origin("section:Library", "Library")); return null
         }
         val mine = songs().let { s -> withContext(Dispatchers.Default) { Incoming.find(q, s) } }
-        if (mine.isNotEmpty()) { p.playTracks(mine); return null }
+        if (mine.isNotEmpty()) { p.playTracks(mine, from = VlcPlayer.Origin("search", "Search: ${q.text}")); return null }
         if (app.settings.offlineOnly.value) return "\"${q.text}\" isn't in your library, and Playa is in offline mode."
         return try {
             val hits = withContext(Dispatchers.IO) { Online.search(q.text, Source.YT_MUSIC) }
             val t = hits.firstOrNull { q.title.isBlank() || Owned.norm(it.title) == Owned.norm(q.title) } ?: hits.firstOrNull() ?: return "Nothing found for \"${q.text}\""
-            p.playTracks(listOf(t), exact = true); null
+            p.playTracks(listOf(t), exact = true, from = VlcPlayer.Origin("search", "Search: ${q.text}")); null
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { Online.explain(e) }
     }
 
@@ -68,7 +69,7 @@ class Requests(private val app: PlayaApp) {
                 } finally { r.release() }
             }.onFailure { android.util.Log.w("Playa", "couldn't open the file", it) }.getOrNull()
         } ?: return "Playa couldn't read that file"
-        app.player.playTracks(listOf(t))
+        app.player.playTracks(listOf(t), from = VlcPlayer.Origin("file", "Another app"))
         return null
     }
 

@@ -29,12 +29,14 @@ object Backup {
     }
 
     /** Everything, as a file's text; sealed with [password] when it isn't blank. */
-    suspend fun exportAll(dao: MusicDao, settings: Settings, password: String?): String {
+    suspend fun exportAll(dao: MusicDao, settings: Settings, password: String?, /** The user's own picture for a list ("pl:12"), if it has one. */ picture: (String) -> ByteArray? = { null }): String {
         val o = JSONObject(export(dao))
         val plays = JSONArray(); dao.allPlays().forEach { plays.put(JSONArray().put(it.trackKey).put(it.at).put(it.ms)) }
         val played = JSONArray(); dao.playedTracks().forEach { played.put(trackJson(it)) }
         val renames = JSONArray(); dao.allRenames().forEach { renames.put(JSONObject().put("key", it.key).put("title", it.title).put("artist", it.artist)) }
         o.put("version", 2).put("plays", plays).put("playedTracks", played).put("renames", renames).put("settings", settings.exportJson())
+        val pictures = JSONObject(); (dao.allPlaylists().map { "pl:${it.id}" } + listOf("auto:most", "auto:starred")).forEach { k -> picture(k)?.let { pictures.put(k, java.util.Base64.getEncoder().encodeToString(it)) } }
+        if (pictures.length() > 0) o.put("pictures", pictures)
         val text = o.toString()
         return if (password.isNullOrEmpty()) o.toString(2) else seal(text, password)
     }
@@ -43,7 +45,7 @@ object Backup {
     data class Restored(val playlists: Int, val skipped: Int, val plays: Int, val settings: Int)
 
     /** Restores from a file's [text] ([password] if it's sealed). */
-    suspend fun importAll(dao: MusicDao, settings: Settings, text: String, password: String?, withSettings: Boolean, relink: (Track) -> Track): Restored {
+    suspend fun importAll(dao: MusicDao, settings: Settings, text: String, password: String?, withSettings: Boolean, putPicture: (String, ByteArray) -> Unit = { _, _ -> }, relink: (Track) -> Track): Restored {
         val outer = JSONObject(text)
         val json = if (outer.optBoolean("sealed")) open(outer, password ?: throw NeedsPassword()) else text
         val o = JSONObject(json)
@@ -61,6 +63,9 @@ object Backup {
         }
         o.optJSONArray("renames")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("key").startsWith("web:") }
             .forEach { dao.putRename(Rename(it.getString("key"), it.optString("title").take(500), it.optString("artist").take(500))) } }
+        o.optJSONObject("pictures")?.let { p -> p.keys().forEach { k -> val here = if (k.startsWith("auto:")) k else ids[k]
+            // One that isn't a picture is left out, not a reason to stop.
+            if (here != null) runCatching { putPicture(here, java.util.Base64.getDecoder().decode(p.getString(k))) } } }
         val n = if (withSettings) o.optJSONObject("settings")?.let { settings.importJson(it, ids.takeIf { o.optBoolean("ids") }) } ?: 0 else 0
         return Restored(added, skipped, plays, n)
     }

@@ -34,6 +34,8 @@ class Nav {
     fun push(r: Route) { if (top != r) stack += r; pushed = true }
     fun pop() = stack.removeLastOrNull() != null
     private var pushed = false
+    /** Another section counts as a page too. */
+    fun moved() { pushed = true }
     /** Runs [open]; true if it led to a page (it may only have had something to say). */
     fun leads(open: () -> Unit): Boolean { pushed = false; open(); return pushed }
     val searching get() = Route.Search in stack

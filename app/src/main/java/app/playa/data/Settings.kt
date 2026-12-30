@@ -177,7 +177,6 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     private val kPinned = stringSetPreferencesKey("pinned_playlists")
     private val kPrefix = stringPreferencesKey("playlist_prefix")
     private val kFolderLists = stringSetPreferencesKey("folder_playlists")
-    private val kArtSeeds = stringPreferencesKey("art_seeds")
     /** The pinned lists in the order they were pinned (newest last); kept beside the old unordered set. */
     private val kPinnedOrder = stringPreferencesKey("pinned_order")
     private fun pinOrder(p: Preferences): List<String> = p[kPinnedOrder]?.split('\n')?.filter { it.isNotBlank() }
@@ -206,11 +205,6 @@ class Settings(private val store: DataStore<Preferences>, private val scope: Cor
     /** Folders shown as automatic playlists (their path, "Music/Some folder"). */
     val folderPlaylists = pref(kFolderLists, emptySet())
     fun setFolderPlaylist(path: String, on: Boolean) = update(kFolderLists) { old -> (old ?: emptySet()).let { if (on) it + path else it - path } }
-    /** Extra seed per playlist key, bumped by "New art" so the picture changes but keeps its style. */
-    val artSeeds = prefs.map { p -> seeds(p[kArtSeeds]) }.stateIn(scope, SharingStarted.Eagerly, seeds(initial[kArtSeeds]))
-    private fun seeds(s: String?) = s?.split('\n')?.mapNotNull { l -> l.split('=').takeIf { it.size == 2 }?.let { it[0] to (it[1].toIntOrNull() ?: 0) } }?.toMap() ?: emptyMap()
-    fun newArt(key: String) = newArt(listOf(key))
-    fun newArt(keys: Collection<String>) = update(kArtSeeds) { old -> seeds(old).let { m -> m + keys.associateWith { (m[it] ?: 0) + 1 } }.entries.joinToString("\n") { "${it.key}=${it.value}" } }
 
     // ---- Playlist art: a style and an effect for each kind of playlist ----
     private fun kArt(kind: String) = stringPreferencesKey("art_$kind")

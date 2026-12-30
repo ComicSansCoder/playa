@@ -36,6 +36,7 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
             val ok = s.tracks.filterNot { it.uri.startsWith("content://media/") }
             if (ok.size == s.tracks.size) p.restore(s.tracks, s.index, s.positionMs, s.repeat, s.shuffle)
             else if (ok.isNotEmpty()) p.restore(ok, 0, 0, s.repeat, s.shuffle)
+            p.origin.value = s.origin; p.extended.value = s.extended
         }
         current = p.currentTrack; wasAt = p.currentMediaItemIndex; begin()
         p.addListener(this)
@@ -108,7 +109,7 @@ class Memory(private val p: VlcPlayer, private val store: QueueStore, private va
         // Files opened from another app can't be read again later, so the saved queue goes without them.
         val all = p.queueTracks; val at = p.currentMediaItemIndex.coerceAtLeast(0)
         fun kept(t: Track) = !t.key.startsWith(app.playa.Requests.OPENED)
-        val s = QueueStore.Saved(all.filter(::kept), all.take(at).count(::kept), if (all.getOrNull(at)?.let(::kept) != false) p.currentPosition else 0, p.repeatMode, p.shuffleModeEnabled)
+        val s = QueueStore.Saved(all.filter(::kept), all.take(at).count(::kept), if (all.getOrNull(at)?.let(::kept) != false) p.currentPosition else 0, p.repeatMode, p.shuffleModeEnabled, p.origin.value, p.extended.value)
         val order = store.order()
         scope.launch(Dispatchers.IO) { runCatching { store.save(s, order) }.onFailure { android.util.Log.w("Playa", "queue not saved", it) } }
     }

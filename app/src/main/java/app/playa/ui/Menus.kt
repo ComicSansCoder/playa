@@ -41,7 +41,7 @@ private fun pin(a: Actions, keys: List<String>): Quick {
 fun listMenu(a: Actions, key: String, name: String, sub: String, tracks: List<Track>, first: List<Pair<String, () -> Unit>> = emptyList(), last: List<Pair<String, () -> Unit>> = emptyList(),
              link: String? = null, art: @Composable (Modifier) -> Unit): MenuOf = MenuOf(name, sub,
     words = first + listOfNotNull(
-        if (!key.startsWith("sh:")) "Redraw" to { a.app.settings.newArt(key) } else null,
+        if (!key.startsWith("sh:")) "Picture" to { a.picture(key) } else null,
         if (tracks.isNotEmpty()) "Copy" to {
             a.app.scope.launch {
                 val called = a.app.settings.prefixed(name)
@@ -84,9 +84,10 @@ fun artistMenu(a: Actions, name: String, tracks: List<Track>, blocked: Boolean, 
 
 /** An album's menu. [tracks]: its songs, once each. */
 @UnstableApi
-fun albumMenu(a: Actions, al: Album, tracks: List<Track>): MenuOf = MenuOf(al.name, al.artist, words = listOf(
+fun albumMenu(a: Actions, al: Album, tracks: List<Track>, gaps: AlbumGaps.Gaps): MenuOf = MenuOf(al.name, al.artist, words = listOf(
     "Delete" to { a.trash(al.tracks) }, "Tag" to { a.tag(al.tracks) }, "Artist" to { a.nav.push(Route.ArtistPage(al.artist)) }, "Playlist" to { a.addToPlaylist = tracks }),
-    quick = quickFour(a, tracks, "al:${al.id}" in a.stars) { a.toggleStar("al:${al.id}") }, art = { Artwork(al.artUri, null, it) })
+    // Songs of it missing: Download gets those, and only then does it turn into a tick.
+    quick = quickFour(a, tracks, "al:${al.id}" in a.stars) { a.toggleStar("al:${al.id}") }.map { q -> if (gaps.absent.isNotEmpty() && q.label == "Downloaded") Quick("Download", Glyph.Download) { a.getMissing(al, gaps) } else q }, art = { Artwork(al.artUri, null, it) })
 
 /** The menu of an album that isn't in the library, with the songs found for it. Its star is on all of them. */
 @UnstableApi
@@ -121,7 +122,7 @@ fun selectionMenu(a: Actions, tracks: List<Track>): MenuOf {
             scope.launch { byList.forEach { (id, r) -> a.removeFromPlaylist(id, r.mapNotNull { it.position }) } }
             Unit
         })
-        if (lists != null && lists.none { it.startsWith("sh:") }) add("Redraw" to { a.selection.clear(); a.app.settings.newArt(lists) })
+        lists?.singleOrNull()?.takeIf { !it.startsWith("sh:") }?.let { k -> add("Picture" to { a.selection.clear(); a.picture(k) }) }
         if (picks.any(::onPhone)) add("Tag" to run { a.tag(it) })
         if (song != null) {
             if (song.stream && !song.outside) add("Rename" to run { it.firstOrNull()?.let { t -> a.renaming = t } })
@@ -129,8 +130,8 @@ fun selectionMenu(a: Actions, tracks: List<Track>): MenuOf {
             if (!song.stream) add("Album" to run { it.firstOrNull()?.let { t -> a.openAlbum(t) } })
             add("Info" to run { it.firstOrNull()?.let { t -> a.nav.push(Route.TrackInfo(t)) } })
         }
-        add("Shuffle" to run { if (it.isNotEmpty()) a.player.playTracks(it, it.indices.random(), shuffled = true) })
-        add("Play" to run { if (it.isNotEmpty()) a.player.playTracks(it) })
+        add("Shuffle" to run { if (it.isNotEmpty()) a.start(it, it.indices.random(), shuffled = true) })
+        add("Play" to run { if (it.isNotEmpty()) a.start(it) })
         // One way in for both: the playlists open, where a stream can also be downloaded. With several songs they're up already.
         if (!a.selectingMany) add((if (picks.any { it.outside || (it.starKey == null && it.playlistId == null) }) "Library" else "Playlist") to run { a.addToPlaylist = it })
     }

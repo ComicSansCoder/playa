@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import app.playa.tagger.TagSet
 import app.playa.tagger.MusicBrainz
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -399,7 +400,7 @@ private fun OpenAlbum(al: Album, tracks: List<Track>, onClose: () -> Unit) {
             if (extra > 0) Text(extraCopies(extra), style = Type.meta.copy(color = P.accent), modifier = Modifier.tap { selectCopies(a, al, tracks) }.padding(vertical = 5.dp))
             Row(Modifier.offset(x = (-10).dp)) {
                 ShuffleButton(tracks)
-                ContextDots({ albumMenu(a, al, tracks) })
+                ContextDots({ albumMenu(a, al, tracks, AlbumGaps.known(al)) })
             }
         }
     }
@@ -871,15 +872,19 @@ fun AlbumPage(id: Long, ui: PlayerUi) {
     }
     val offline by a.app.settings.offlineOnly.collectAsStateWithLifecycle()
     val list = remember(al, a.stars) { oneOfEach(al.tracks, a.stars) }
-    val absent by produceState(AlbumGaps.known(al), al, offline) { if (!offline) value = AlbumGaps.find(a.app, al) }
+    val gaps by produceState(AlbumGaps.known(al), al, offline) { if (!offline) value = AlbumGaps.find(a.app, al) }
+    val absent = gaps.absent
     // Songs and gaps in the album's order.
-    val rows: List<Any> = remember(list, absent) { if (absent.isEmpty()) list else (list + absent).sortedWith(compareBy({ discOf(it) }, { noOf(it) })) }
+    // A file without a number of its own has the one the album gives it.
+    fun discOf(r: Any) = maxOf(1, if (r is Track) (if (r.trackNo > 0) r.discNo else gaps.place[r.key]?.disc ?: 0) else (r as app.playa.tagger.ReleaseTrack).tags.disc ?: 1)
+    fun noOf(r: Any) = if (r is Track) (if (r.trackNo > 0) r.trackNo else gaps.place[r.key]?.track ?: 0) else (r as app.playa.tagger.ReleaseTrack).tags.track ?: 0
+    val rows: List<Any> = remember(list, gaps) { if (absent.isEmpty() && gaps.place.isEmpty()) list else (list + absent).sortedWith(compareBy({ discOf(it) }, { noOf(it) })) }
     val playing = remember(list, ui.track?.key) { ui.track?.let { t -> playingIn(list, a.localOf(t)) } ?: -1 }
     val state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (playing - 2).coerceAtLeast(0))
     // The gaps come in a moment later. A list keeps the row at its top where it is, which would leave
     // the first songs out of sight above it.
     remember(rows) { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) state.requestScrollToItem(0) } }
-    val discs = list.map { it.discNo }.distinct().size > 1
+    val discs = rows.map { discOf(it) }.distinct().size > 1
     fun number(disc: Int, no: Int) = (if (no > 0) "%02d".format(no) else "–").let { if (discs && disc > 0) "$disc-$it" else it }
     // The rest by the same artist: yours, then what's known of the others.
     val more = remember(lib.albums, al) { if (al.artist.equals("Various Artists", true)) emptyList() else lib.albums.filter { it.id != al.id && it.artist.equals(al.artist, true) }.sortedByDescending { it.year } }
@@ -890,21 +895,29 @@ fun AlbumPage(id: Long, ui: PlayerUi) {
     }
     val extra = al.tracks.size - list.size
     // What the artist's releases say this one is, if they're known; the files only know the year.
-    val same = remember(look.info?.discography, al) { look.info?.discography?.firstOrNull { MusicBrainz.similarity(it.title, al.name) >= 0.9 && (al.year == 0 || it.year == 0 || it.year == al.year) } }
+    val same = remember(look.info?.discography, al, gaps) { look.info?.discography?.firstOrNull { MusicBrainz.similarity(it.title, al.name) >= 0.9 && (al.year == 0 || it.year == 0 || it.year == al.year || gaps.place.isNotEmpty()) } }
     // The header stays put; only the tracks scroll.
     Column(Modifier.fillMaxSize()) {
-        PageHeader(al.name, al.artist, art = al.artUri, mark = { Mark(true, "al:${al.id}") }, onSub = { a.nav.push(Route.ArtistPage(al.artist)) },
-            info = releaseLine(same?.type, same?.date ?: al.year.takeIf { it > 0 }?.toString().orEmpty()), note = if (extra == 0) null else extraCopies(extra), onNote = { selectCopies(a, al, list) }) {
-            Text("${songs(list.size)} · ${span(list.sumOf { it.durationMs })}", style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        AlbumHeader(al.name, al.artist, al.artUri, listOf(releaseLine(same?.type, same?.date ?: gaps.date ?: al.year.takeIf { it > 0 }?.toString().orEmpty()), span(list.sumOf { it.durationMs })),
+            corner = { Mark(true, "al:${al.id}") }) {
+            // What there's to do about this album, if anything: songs missing, or there twice.
+            when {
+                absent.isNotEmpty() -> Row(Modifier.weight(1f).tap { a.getMissing(al, gaps) }, verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Glyph.Download, "Download them", Modifier.size(20.dp), tint = P.accent)
+                    Text("${absent.size} missing", style = Type.action, maxLines = 1, modifier = Modifier.padding(start = 6.dp))
+                }
+                extra > 0 -> Text(extraCopies(extra), style = Type.meta.copy(color = P.accent), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).tap { selectCopies(a, al, list) }.padding(vertical = 10.dp))
+                else -> Spacer(Modifier.weight(1f))
+            }
             ShuffleButton(list)
-            ContextDots({ albumMenu(a, al, list) })
+            ContextDots({ albumMenu(a, al, list, gaps) })
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().snakeRail(state), state = state) {
             itemsIndexed(rows, key = { i, r -> if (r is Track) "t:${r.key}" else "g:$i" }) { _, r ->
-                if (r is Track) { val i = list.indexOf(r); TrackRow(r, list, i, i == playing, sub = featuring(r.artist, al.artist), number = number(r.discNo, r.trackNo)) }
+                if (r is Track) { val i = list.indexOf(r); TrackRow(r, list, i, i == playing, sub = featuring(r.artist, al.artist), number = number(discOf(r), noOf(r))) }
                 else (r as app.playa.tagger.ReleaseTrack).let { g ->
                     val by = g.tags.artist.ifBlank { al.artist }
-                    PaleSong(g, onDownload = { a.getSong(g.tags.title, by, al.name, g.lengthMs, download = true) }) { a.getSong(g.tags.title, by, al.name, g.lengthMs, download = false) }
+                    PaleSong(g, number(discOf(g), noOf(g)), onDownload = { a.getMissing(al, gaps, listOf(g)) }) { a.getSong(g.tags.title, by, al.name, g.lengthMs, download = false) }
                 }
             }
             if (more.isNotEmpty() || others.isNotEmpty()) {
@@ -920,8 +933,32 @@ fun AlbumPage(id: Long, ui: PlayerUi) {
         }
     }
 }
-private fun discOf(r: Any) = maxOf(1, if (r is Track) r.discNo else (r as app.playa.tagger.ReleaseTrack).tags.disc ?: 1)
-private fun noOf(r: Any) = if (r is Track) r.trackNo else (r as app.playa.tagger.ReleaseTrack).tags.track ?: 0
+/**
+ * The top of an album's page, no taller than its cover: the name with the star in the corner, who
+ * it's by, one line of facts, and the controls beside the cover's foot.
+ */
+@UnstableApi
+@Composable
+fun AlbumHeader(name: String, artist: String, art: Any?, facts: List<String>, corner: (@Composable () -> Unit)? = null, controls: @Composable RowScope.() -> Unit) {
+    val a = LocalActions.current
+    Column(Modifier.padding(top = 10.dp)) {
+        Row(Modifier.padding(start = EDGE).height(IntrinsicSize.Min)) {
+            Artwork(art, 116.dp)
+            Column(Modifier.weight(1f).padding(start = 14.dp).heightIn(min = 116.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(name, style = Type.nameBig, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = if (corner == null) EDGE else 0.dp))
+                    // The star's own touch area is bigger than it looks: drawn level with the name.
+                    if (corner != null) Box(Modifier.padding(end = 8.dp).height(27.dp).wrapContentHeight(unbounded = true)) { corner() }
+                }
+                Text(artist, style = Type.name.copy(color = P.accent), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.tap { a.nav.push(Route.ArtistPage(artist)) }.padding(end = EDGE))
+                Text(facts.filter { it.isNotBlank() }.joinToString(" · "), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(end = EDGE))
+                Spacer(Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) { controls() }
+            }
+        }
+        Rule(modifier = Modifier.padding(horizontal = EDGE).padding(top = 8.dp))
+    }
+}
 
 /** Which of [list] is [playing], itself or another copy of it; -1 if none. */
 fun playingIn(list: List<Track>, playing: Track): Int = list.indexOfFirst { it.key == playing.key }.takeIf { it >= 0 }
@@ -939,39 +976,49 @@ private fun selectCopies(a: Actions, al: Album, kept: List<Track>) {
 }
 
 /**
- * The songs of an album that aren't on the phone. Only looked up (on MusicBrainz) when the files
- * themselves show that some are missing: a gap in their numbers, or fewer than their tags say the album has.
+ * An album's own list against the files that are here. Only looked up (on MusicBrainz) when the files
+ * themselves show that some are missing (a gap in their numbers, or fewer than their tags say the
+ * album has), or have no numbers at all, as Playa's own downloads didn't before 1.9.6.
  */
 @UnstableApi
 object AlbumGaps {
-    private val kept = java.util.concurrent.ConcurrentHashMap<String, List<app.playa.tagger.ReleaseTrack>>()
-    private fun key(al: Album) = "${al.id}:${al.tracks.size}"
-    fun known(al: Album) = kept[key(al)].orEmpty()
+    /** [absent]: songs that aren't here. [place]: for files without a number, what the album says they are. [date]: when it came out, for those. */
+    class Gaps(val absent: List<app.playa.tagger.ReleaseTrack>, val place: Map<String, TagSet> = emptyMap(), val date: String? = null)
+    private val NONE = Gaps(emptyList())
+    private val kept = java.util.concurrent.ConcurrentHashMap<String, Gaps>()
+    private fun key(al: Album) = "${al.id}:${al.tracks.size}:${al.tracks.count { it.trackNo > 0 }}"
+    fun known(al: Album) = kept[key(al)] ?: NONE
 
     /** All of it is here, as far as the files say. [total], [discs]: how many songs its disc, and discs the album, has by the tags of one of them on [disc]. */
     fun complete(al: Album, disc: Int, total: Int?, discs: Int?): Boolean {
         val by = al.tracks.filter { it.trackNo > 0 }.groupBy({ maxOf(1, it.discNo) }, { it.trackNo }).mapValues { it.value.toSet() }
-        if (by.isEmpty()) return true   // Unnumbered files say nothing about what's missing.
+        if (by.isEmpty()) return al.tracks.size < 2   // One unnumbered file says nothing; several are an album that was never numbered.
         return by.all { (_, n) -> n.max() == n.size } && (total == null || (by[maxOf(1, disc)]?.size ?: 0) >= total) && by.size >= maxOf(by.keys.max(), discs ?: 1)
     }
 
-    /** What [album] has that [mine] doesn't; nothing if they don't look like the same album. */
-    fun missing(mine: List<Track>, album: List<app.playa.tagger.ReleaseTrack>): List<app.playa.tagger.ReleaseTrack> {
-        fun same(x: String, y: String) = MusicBrainz.similarity(x.replace("&", "and"), y.replace("&", "and")) >= 0.85
-        val gone = album.filter { g -> mine.none { same(it.title, g.tags.title) } }
-        val found = mine.count { t -> album.any { same(t.title, it.tags.title) } }
-        return if (found * 2 <= mine.size) emptyList() else gone
+    fun same(x: String, y: String) = MusicBrainz.similarity(x.replace("&", "and"), y.replace("&", "and")) >= 0.85
+
+    /** What [album] has that [mine] doesn't, and where the unnumbered of [mine] belong; null if they don't look like the same album. */
+    fun compare(mine: List<Track>, album: List<app.playa.tagger.ReleaseTrack>): Gaps? {
+        val of = mine.associateWith { t -> album.firstOrNull { same(t.title, it.tags.title) } }
+        if (of.values.count { it != null } * 2 <= mine.size) return null
+        val place = of.entries.filter { it.key.trackNo == 0 && it.value != null }.associate { it.key.key to it.value!!.tags }
+        return Gaps(album.filter { g -> mine.none { same(it.title, g.tags.title) } }, place, album.firstOrNull()?.tags?.date?.ifBlank { null }.takeIf { place.isNotEmpty() })
     }
 
-    suspend fun find(app: app.playa.PlayaApp, al: Album): List<app.playa.tagger.ReleaseTrack> = kept[key(al)] ?: withContext(Dispatchers.IO) {
-        val first = al.tracks.firstOrNull() ?: return@withContext emptyList()
+    suspend fun find(app: app.playa.PlayaApp, al: Album): Gaps = kept[key(al)] ?: withContext(Dispatchers.IO) {
+        val first = al.tracks.firstOrNull() ?: return@withContext NONE
         val tags = runCatching { app.tagWriter.read(android.net.Uri.parse(first.uri)).tags }.getOrNull()
-        if (complete(al, first.discNo, tags?.trackTotal?.takeIf { it > 0 }, tags?.discTotal?.takeIf { it > 0 })) return@withContext emptyList<app.playa.tagger.ReleaseTrack>().also { kept[key(al)] = it }
+        if (complete(al, first.discNo, tags?.trackTotal?.takeIf { it > 0 }, tags?.discTotal?.takeIf { it > 0 })) return@withContext NONE.also { kept[key(al)] = it }
         try {
-            val id = tags?.mbReleaseId?.ifBlank { null } ?: app.musicBrainz.searchReleases(al.name, al.artist, tags?.trackTotal)
-                .firstOrNull { MusicBrainz.similarity(it.title, al.name) >= 0.85 && MusicBrainz.similarity(it.artist, al.artist) >= 0.7 }?.id
-            (if (id == null) emptyList() else missing(al.tracks, app.musicBrainz.releaseTracks(id))).also { kept[key(al)] = it }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { emptyList() }   // The album still shows; the gaps are asked for again next time.
+            val known = tags?.mbReleaseId?.ifBlank { null }
+            // By name there are often several: the first that has most of these songs is the one.
+            val ids = if (known != null) listOf(known) else app.musicBrainz.searchReleases(al.name, al.artist, tags?.trackTotal)
+                .filter { MusicBrainz.similarity(it.title, al.name) >= 0.85 && MusicBrainz.similarity(it.artist, al.artist) >= 0.7 && it.trackCount >= al.tracks.size }.map { it.id }.take(3)
+            var got: Gaps? = null
+            for (id in ids) { got = compare(al.tracks, app.musicBrainz.releaseTracks(id)); if (got != null) break }
+            (got ?: NONE).also { kept[key(al)] = it }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { NONE }   // The album still shows; the gaps are asked for again next time.
     }
 }
 

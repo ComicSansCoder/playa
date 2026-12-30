@@ -147,7 +147,7 @@ fun TrackInfoPage(t: Track, ui: PlayerUi) {
             val songs = oneOfEach(al.tracks, a.stars)
             item { ListHeading("Album") }
             item { GroupRow(Pick("al:${al.id}", al.name, { al.tracks }, starKey = "al:${al.id}"), al.name, albumLine(al, songs), al.artUri) { a.nav.push(Route.AlbumPage(al.id)) } }
-            itemsIndexed(songs, key = { n, x -> "al:$n:${x.key}" }) { n, x -> TrackRow(x, songs, n, ui.track?.key == x.key, sub = featuring(x.artist, al.artist), number = if (x.trackNo > 0) "%02d".format(x.trackNo) else "–") }
+            itemsIndexed(songs, key = { n, x -> "al:$n:${x.key}" }) { n, x -> TrackRow(x, songs, n, ui.track?.key == x.key, sub = featuring(x.artist, al.artist), number = (if (x.trackNo > 0) "%02d".format(x.trackNo) else "–").let { no -> if (x.discNo > 0 && songs.any { it.discNo != x.discNo }) "${x.discNo}-$no" else no }) }
             if (!ask) item { Empty("MusicBrainz may know when it first came out, and what else it's on.", "More") { if (offline) a.offline { ask = true } else ask = true } }
         }
         if (offline && ask) item { Empty("Its release and genres need a connection, and Playa is in offline mode.", "Online") { a.goOnline() } }

@@ -31,10 +31,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
-/** One in-app download. [state] is "queued", "running", "wifi" (waiting for Wi-Fi), "done" or "failed". */
+/** One in-app download. [state] is "queued", "running", "wifi" (waiting for Wi-Fi), "resting" (the site asked for a break), "done" or "failed". */
 data class Download(
     val id: Long, val track: Track, val state: String = "queued", val done: Long = 0, val total: Long = 0,
     val error: String? = null, val file: String? = null, val name: String? = null, val at: Long = System.currentTimeMillis(),
+    /** What to write into the file, if more is known than the stream says (its place in an album). */
+    val tags: TagSet? = null,
+    /** A file of the same album: its cover is this one's, and this one is filed beside it. */
+    val beside: String? = null,
 ) {
     val fraction get() = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
@@ -84,10 +88,10 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
     }
 
     /** Queues [tracks] (streams). Returns how many were queued (ones already queued are skipped). */
-    fun add(tracks: List<Track>): Int {
+    fun add(tracks: List<Track>, beside: String? = null, tags: (Track) -> TagSet? = { null }): Int {
         val busy = _list.value.filter { it.state in ACTIVE }.map { it.track.key }.toSet()
         val fresh = tracks.filter { it.isOnline && it.key !in busy }
-        val new = fresh.distinctBy { it.key }.map { Download(ids.incrementAndGet(), it) }
+        val new = fresh.distinctBy { it.key }.map { Download(ids.incrementAndGet(), it, tags = tags(it), beside = beside) }
         if (new.isEmpty()) return 0
         _list.update { it + new }; save()
         new.forEach { queue.trySend(it.id) }
@@ -123,8 +127,10 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         update(d)
         val tmp = part(d.id)
         var finished = false
+        var rests = 0
         try {
             val t = d.track
+            while (true) try {
             awaitNetwork { d = d.copy(state = "wifi"); update(d) }
             d = d.copy(state = "running"); update(d)
             // Stream addresses expire, so each try looks the track up again; the partial file is
@@ -144,8 +150,9 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
                     if (d.state != "running") { d = d.copy(state = "running"); update(d) }
                     val req = Request.Builder().url(pick.url).header("User-Agent", NetGate.USER_AGENT)
                         .header("Range", "bytes=$pos-${pos + chunk - 1}").build()
+                    if (trial?.invoke() == true) throw Refused()
                     NetGate.client.newCall(req).execute().use { r ->
-                        if (r.code != 200 && r.code != 206) error(when (r.code) { 403, 429 -> "The site is refusing downloads just now. Try again in a while."; 404, 410 -> "The site doesn't have this song any more."; else -> "The site had a problem of its own (code ${r.code}). Try again later." })
+                        if (r.code != 200 && r.code != 206) error(when (r.code) { 403, 429 -> throw Refused(); 404, 410 -> "The site doesn't have this song any more."; else -> "The site had a problem of its own (code ${r.code}). Try again later." })
                         if (r.code == 200 && pos > 0) { out.setLength(0); out.seek(0); pos = 0 }   // no ranges: start over
                         val size = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: r.body.contentLength().takeIf { r.code == 200 } ?: -1L
                         if (total < 0 && size > 0) { total = size; partMeta(d.id).writeText("${pick.suffix}|$total") }
@@ -166,13 +173,25 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
             val plain = if (pick.suffix == "m4a") remux(tmp) else null
             val uri = try { saveToFolder(plain ?: tmp, name, pick.mime) } finally { plain?.delete() }
             finished = true
+            var saved: Uri = uri
             // Tags and cover, where the format holds them; the name already says who and what.
             runCatching {
-                val cover = t.artUri?.let { cover(it) }
-                writer.write(uri, TagSet(title = t.title, artist = artist, album = t.album ?: ""), cover, null, "")
+                val cover = d.beside?.let { b -> runCatching { writer.cover(Uri.parse(b)) }.getOrNull() } ?: t.artUri?.let { cover(it) }
+                val tags = d.tags ?: TagSet(title = t.title, artist = artist, album = t.album ?: "")
+                // Beside the rest of its album, if that's where the naming script puts them.
+                val filed = d.beside?.let { b -> runCatching { writer.filed(Uri.parse(b), settings.namingScript.value, settings.libraryFolder.value) }.getOrDefault(false) } == true
+                writer.write(uri, tags, cover, settings.namingScript.value.takeIf { filed }, settings.libraryFolder.value.takeIf { filed }.orEmpty()).moved?.let { saved = it }
             }.onFailure { android.util.Log.w("Playa", "download tags not written", it) }
-            d = d.copy(state = "done", file = uri.toString(), name = name, at = System.currentTimeMillis()); update(d)
+            d = d.copy(state = "done", file = saved.toString(), name = name, at = System.currentTimeMillis()); update(d)
             onSaved()
+            break
+            } catch (e: Exception) {
+                // Too many requests: a short rest, then this same song goes on from where it stopped, before any other is begun.
+                if (finished || !(e is Refused || e is org.schabi.newpipe.extractor.exceptions.ReCaptchaException) || rests++ >= RESTS) throw e
+                android.util.Log.i("Playa", "download: the site refused, resting (${rests})")
+                d = d.copy(state = "resting"); update(d)
+                kotlinx.coroutines.delay(REST_MS)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -256,13 +275,20 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         ByteArrayOutputStream().also { sq.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
     }.getOrNull()
 
+    /** Debug builds: true makes the site seem to refuse once, to try what happens then. */
+    var trial: (() -> Boolean)? = null
+
+    /** The site said too many requests. */
+    private class Refused : java.io.IOException("The site is refusing downloads just now, even after a few breaks. Try again in a while.")
+
     private fun load(): List<Download> = runCatching {
         val a = JSONArray(File(ctx.filesDir, "downloads.json").readText())
         (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
             val t = Track.web(o.getString("url"), o.getString("title"), o.getString("artist"), o.optLong("ms"), o.optString("art").ifEmpty { null }, o.optString("album").ifEmpty { null })
             Download(o.getLong("id"), t, o.getString("state"), error = o.optString("error").ifEmpty { null },
-                file = o.optString("file").ifEmpty { null }, name = o.optString("name").ifEmpty { null }, at = o.optLong("at"))
+                file = o.optString("file").ifEmpty { null }, name = o.optString("name").ifEmpty { null }, at = o.optLong("at"),
+                tags = o.optJSONObject("tags")?.let(TagSet::from), beside = o.optString("beside").ifEmpty { null })
         }
     }.getOrElse { emptyList() }
 
@@ -272,13 +298,16 @@ class Downloads(private val ctx: Context, private val scope: CoroutineScope, pri
         _list.value.takeLast(200).forEach { d ->
             a.put(JSONObject().put("id", d.id).put("url", d.track.uri).put("title", d.track.title).put("artist", d.track.artist)
                 .put("ms", d.track.durationMs).put("art", d.track.artUri ?: "").put("album", d.track.album ?: "")
-                .put("state", if (d.state in ACTIVE) "queued" else d.state).put("error", d.error ?: "").put("file", d.file ?: "").put("name", d.name ?: "").put("at", d.at))
+                .put("state", if (d.state in ACTIVE) "queued" else d.state).put("error", d.error ?: "").put("file", d.file ?: "").put("name", d.name ?: "").put("at", d.at).put("tags", d.tags?.toJson()).put("beside", d.beside ?: ""))
         }
         val tmp = File(logFile.path + ".tmp"); tmp.writeText(a.toString()); tmp.renameTo(logFile)
     }.onFailure { android.util.Log.w("Playa", "downloads list not saved", it) } }
 
     companion object {
         const val FOLDER = "Playa downloads"
-        val ACTIVE = setOf("queued", "running", "wifi")
+        /** How long it rests when the site says there were too many requests, and how many times for one song. */
+        const val REST_MS = 5_000L
+        const val RESTS = 3
+        val ACTIVE = setOf("queued", "running", "wifi", "resting")
     }
 }

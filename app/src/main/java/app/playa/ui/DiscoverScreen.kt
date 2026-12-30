@@ -238,10 +238,9 @@ fun ReleasePage(r: Release, ui: PlayerUi) {
         busy = false
     }
     val art = r.art ?: tracks.firstOrNull()?.artUri
-    val line = listOfNotNull(songs(maxOf(tracks.size, names.size)).takeIf { tracks.isNotEmpty() || names.isNotEmpty() }, tracks.sumOf { it.durationMs }.takeIf { it > 0 }?.let(::span)).joinToString(" · ")
     Column(Modifier.fillMaxSize()) {
-        PageHeader(r.title, r.artist, art = art, info = releaseLine(r.type, r.date), onSub = { a.nav.push(Route.ArtistPage(r.artist)) }) {
-            Text(line, style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        AlbumHeader(r.title, r.artist, art, listOf(releaseLine(r.type, r.date), tracks.sumOf { it.durationMs }.takeIf { it > 0 }?.let(::span).orEmpty())) {
+            Spacer(Modifier.weight(1f))
             ShuffleButton(tracks)
             ContextDots({ releaseMenu(a, r, tracks, art) })
         }
@@ -259,9 +258,9 @@ fun ReleasePage(r: Release, ui: PlayerUi) {
 
 /** A song that isn't on the phone, in its place in an album: pale, with what fetches it at its end. */
 @Composable
-fun PaleSong(s: app.playa.tagger.ReleaseTrack, onDownload: (() -> Unit)? = null, onTap: () -> Unit) {
+fun PaleSong(s: app.playa.tagger.ReleaseTrack, number: String = "%02d".format(s.tags.track ?: 0), onDownload: (() -> Unit)? = null, onTap: () -> Unit) {
     Row(Modifier.fillMaxWidth().tap(onTap).padding(horizontal = EDGE, vertical = 7.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("%02d".format(s.tags.track ?: 0), style = Type.body.copy(color = P.off), textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(46.dp))
+        Text(number, style = Type.body.copy(color = P.off), textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(46.dp))
         Text(s.tags.title, style = Type.name.copy(color = P.off), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 14.dp, end = 4.dp))
         if (onDownload != null) IconBtn(Glyph.Download, "Download ${s.tags.title}", tint = P.graphite, size = 40.dp, iconSize = 20.dp, onClick = onDownload)
         Text(if (s.lengthMs > 0) fmt(s.lengthMs) else "", style = Type.nameSmall.copy(color = P.off), textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.widthIn(min = 44.dp))

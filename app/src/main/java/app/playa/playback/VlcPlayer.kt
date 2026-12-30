@@ -298,11 +298,17 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
     }
 
     /** [exact]: play these streams as they are, even where a file on the phone looks like the same song (an online search). */
-    fun playTracks(tracks0: List<Track>, start: Int = 0, shuffled: Boolean = false, exact: Boolean = false) {
+    /** Where a queue is from: [key] leads there ("pl:12", "al:77", "search"…), [name] says it. */
+    data class Origin(val key: String, val name: String)
+    val origin = kotlinx.coroutines.flow.MutableStateFlow<Origin?>(null)
+    /** Autoplay has added to this queue. */
+    val extended = kotlinx.coroutines.flow.MutableStateFlow(false)
+    fun playTracks(tracks0: List<Track>, start: Int = 0, shuffled: Boolean = false, exact: Boolean = false, from: Origin? = null) {
         if (tracks0.isEmpty()) return
         val tracks = own(tracks0, exact)
         shuffleModeEnabled = false
         setMediaItems(tracks.map { it.toItem() }, start.coerceIn(tracks.indices), 0)
+        origin.value = from
         if (shuffled) shuffleModeEnabled = true
         prepare(); play()
     }
@@ -444,6 +450,7 @@ class VlcPlayer(private val ctx: Context, private var replayGain: String = "Off"
 
     override fun handleSetMediaItems(items: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
         queue = entries(items).toMutableList(); unshuffled = null; shuffle = false
+        origin.value = null; extended.value = false
         index = if (startIndex == C.INDEX_UNSET) 0 else startIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
         handleStop()
         pendingSeekMs = if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs

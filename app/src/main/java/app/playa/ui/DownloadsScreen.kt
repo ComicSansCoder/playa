@@ -65,6 +65,7 @@ private fun Row(d: Download, onTap: (() -> Unit)? = null, action: @Composable ()
                 }
                 "queued" -> Text(if (d.done > 0) "Paused · %.1f MB".format(d.done / 1_048_576.0) else "Waiting", style = Type.meta)
                 "wifi" -> Text("Waiting for Wi-Fi", style = Type.meta)
+                "resting" -> Text("The site asked for a break. Trying again in a few seconds.", style = Type.meta, maxLines = 2)
                 "failed" -> Text(d.error ?: "Failed", style = Type.meta.copy(color = P.accent), maxLines = 3)
                 else -> {}
             }

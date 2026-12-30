@@ -106,6 +106,13 @@ class TagWriter(private val ctx: Context) {
         return "$dirPath$newName" to m
     }
 
+    /** The cover inside a file, or null. */
+    fun cover(uri: Uri): ByteArray? = android.media.MediaMetadataRetriever().let { r -> try { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { r.setDataSource(it.fileDescriptor); r.embeddedPicture } } finally { r.release() } }
+
+    /** Whether the file is in the folder the naming script would put it in (so others of its album belong there too). */
+    fun filed(uri: Uri, script: String, libraryFolder: String): Boolean =
+        libraryFolder.isNotBlank() && scriptTarget(uri, script, libraryFolder).substringBeforeLast('/', "") == nameAndPath(uri).second.trimEnd('/')
+
     /** Where [renameByScript] would put the file, without doing it. */
     fun scriptTarget(uri: Uri, script: String, libraryFolder: String): String {
         val name = nameAndPath(uri).first

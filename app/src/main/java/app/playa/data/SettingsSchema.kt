@@ -23,7 +23,7 @@ object SettingsSchema {
         put("night_snooze", T.LONG)
         for (k in listOf("music_trees", "pinned_playlists", "folder_playlists", "autoplay_blocked", "tips")) put(k, T.SET)
         for (k in listOf("naming_script", "library_tree", "mb_contact", "accent", "last_section", "library_tab", "library_sort", "track_sort", "playlist_sort", "search_history",
-            "auto_tag_log", "home_sort", "home_tab", "shared_sort", "home_tabs_at", "playlist_prefix", "art_seeds", "pinned_order", "holo_motion", "download_format", "add_via",
+            "auto_tag_log", "home_sort", "home_tab", "shared_sort", "home_tabs_at", "playlist_prefix", "pinned_order", "holo_motion", "download_format", "add_via",
             "holo_colours", "release_seen", "theme", "night_light", "night_before", "swipe_short", "swipe_long", "edge_speed", "search_source", "rail_side", "replay_gain",
             "equalizer", "eq_bands", "eq_presets", "autoplay_lean", "autoplay_order")) put(k, T.TEXT)
         for (kind in listOf("library", "online", "auto")) { put("art_$kind", T.TEXT); put("fx_$kind", T.TEXT) }
@@ -35,8 +35,11 @@ object SettingsSchema {
 
     val names: Set<String> get() = types.keys
 
+    /** Settings older Playas had: taken out when they're come across. */
+    private val gone = setOf("quick_actions", "auto_download_lists", "art_seeds")
+
     /** [v] as setting [name] may hold it, or null if it's of the wrong type. A name not listed here passes: nothing reads it. */
-    fun clean(name: String, v: Any): Any? = when (types[name]) {
+    fun clean(name: String, v: Any): Any? = if (name in gone) null else when (types[name]) {
         null -> v
         T.BOOL -> v as? Boolean
         T.INT -> (v as? Int)?.let { n -> limits[name]?.let { n.coerceIn(it) } ?: n }
@@ -66,7 +69,6 @@ object SettingsSchema {
         return when (name) {
             "pinned_playlists" -> if (ids == null) null else (v as Set<*>).mapNotNullTo(LinkedHashSet()) { one(it as String) }
             "pinned_order" -> if (ids == null) null else (v as String).split('\n').mapNotNull(::one).joinToString("\n")
-            "art_seeds" -> if (ids == null) null else (v as String).split('\n').mapNotNull { l -> one(l.substringBefore('='))?.let { it + "=" + l.substringAfter('=', "0") } }.joinToString("\n")
             else -> v
         }
     }

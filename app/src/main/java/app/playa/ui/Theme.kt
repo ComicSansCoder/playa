@@ -1,5 +1,6 @@
 package app.playa.ui
 
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.animation.ContentTransform
@@ -95,6 +96,8 @@ val ACCENTS: Map<String, Color> = linkedMapOf(
     "red" to Color(0xFFE8877F), "blue" to Color(0xFF8AB4F8), "green" to Color(0xFF81C995),
     "purple" to Color(0xFFC3A6F0), "orange" to Color(0xFFF2A35E), "pink" to Color(0xFFF48FB1),
 )
+/** An accent by its name, for what isn't drawn by Compose (a widget): always the one for dark grounds. */
+fun accentOf(name: String): Int = (ACCENTS[name] ?: ACCENTS.getValue("red")).toArgb()
 /** The same accents, deep enough to read on light paper. */
 val ACCENTS_LIGHT: Map<String, Color> = linkedMapOf(
     "red" to Color(0xFFB23B32), "blue" to Color(0xFF1F5FBF), "green" to Color(0xFF2A7A46),

@@ -510,7 +510,7 @@ fun NowPlaying(ui: PlayerUi, sheet: Sheet) {
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
-                    view == "queue" -> QueueList(ui)
+                    view == "queue" -> Column(Modifier.fillMaxSize()) { QueueHead(ui) { leave { a.open(it) } }; Box(Modifier.weight(1f)) { QueueList(ui) } }
                     view == "lyrics" && t != null && lyrics != null -> LyricsView(t, lyrics, ui)
                     view == "about" && about && t != null -> AboutView(t, ui)
                     else -> SwipeCover(ui)
@@ -589,6 +589,45 @@ private fun AutoplayLine() {
 
 /** Where a queue entry at [at] goes to play right after the entry at [cur] (its index once moved). */
 fun nextSlot(at: Int, cur: Int) = if (at > cur) cur + 1 else cur
+
+/**
+ * Over the queue, wherever it's scrolled: where it came from (tap it to go there), and that autoplay
+ * has taken it further; how much there is; Clear and Save.
+ */
+@UnstableApi
+@Composable
+private fun QueueHead(ui: PlayerUi, open: (app.playa.playback.VlcPlayer.Origin) -> Unit) {
+    val a = LocalActions.current
+    val origin by ui.p.origin.collectAsStateWithLifecycle()
+    val extended by ui.p.extended.collectAsStateWithLifecycle()
+    val queue = ui.queue
+    Column(Modifier.fillMaxWidth().padding(horizontal = EDGE)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(origin?.takeIf { it.key != "file" && it.key != "album" && it.key != "discover" }?.let { o -> Modifier.tap { open(o) } } ?: Modifier) {
+                    Text(origin?.name?.ifEmpty { "Playlist" } ?: "Queued by hand", style = Type.name.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (extended) Text(" + autoplay", style = Type.name.copy(color = P.accent), maxLines = 1, softWrap = false)
+                }
+                Text("${songs(queue.size)} · ${span(queue.sumOf { it.durationMs })}", style = Type.nameSmall, maxLines = 1)
+            }
+            // Everything but the playing track goes, before and after it; Undo puts it all back.
+            if (queue.size > 1) LinkText("Clear", color = P.graphite) {
+                val all = ui.p.queueTracks
+                val cur = ui.p.currentMediaItemIndex.coerceIn(0, all.size - 1)
+                val before = all.take(cur); val after = all.drop(cur + 1)
+                if (after.isNotEmpty()) ui.p.removeMediaItems(cur + 1, all.size)
+                if (before.isNotEmpty()) ui.p.removeMediaItems(0, cur)
+                val n = before.size + after.size
+                a.undoable(if (n == 1) "Cleared 1 track" else "Cleared $n tracks") {
+                    ui.p.insert(0, before); ui.p.insert(before.size + 1, after)
+                }
+            }
+            // To a new playlist or an existing one; songs already in it aren't added twice.
+            LinkText("Save") { a.addToPlaylist = ui.p.queueTracks.distinctBy { it.key } }
+        }
+        Rule()
+    }
+}
 
 /**
  * The queue, in place of the art. Drag a row by its ≡ handle to move it; swipe right to left to
@@ -694,26 +733,6 @@ private fun QueueList(ui: PlayerUi) {
                 }
             }
         }, state = state) {
-        item(key = "queue-head") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                // Count and length on one line, even beside both buttons.
-                Text("${songs(queue.size)} · ${span(queue.sumOf { it.durationMs })}", style = Type.kicker.copy(color = P.graphite), maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
-                // Everything but the playing track goes, before and after it; Undo puts it all back.
-                if (queue.size > 1) LinkText("Clear", color = P.graphite) {
-                    val all = ui.p.queueTracks
-                    val cur = ui.p.currentMediaItemIndex.coerceIn(0, all.size - 1)
-                    val before = all.take(cur); val after = all.drop(cur + 1)
-                    if (after.isNotEmpty()) ui.p.removeMediaItems(cur + 1, all.size)
-                    if (before.isNotEmpty()) ui.p.removeMediaItems(0, cur)
-                    val n = before.size + after.size
-                    a.undoable(if (n == 1) "Cleared 1 track" else "Cleared $n tracks") {
-                        ui.p.insert(0, before); ui.p.insert(before.size + 1, after)
-                    }
-                }
-                // To a new playlist or an existing one; songs already in it aren't added twice.
-                LinkText("Save") { a.addToPlaylist = ui.p.queueTracks.distinctBy { it.key } }
-            }
-        }
         // Autoplay's suggestions wait at the end, grey, under the ∞ line (which turns autoplay on and off).
         itemsIndexed(rows.subList(0, split), key = { _, r -> r.first }) { i, (_, t) -> queueRow(i, t, false) }
         item(key = "autoplay-line") { AutoplayLine() }
